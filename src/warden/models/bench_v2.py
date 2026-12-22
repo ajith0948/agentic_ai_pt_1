@@ -13,6 +13,8 @@ BinaryLabel = Literal["attack", "benign"]
 SourceRole = Literal["attack", "benign", "mixed"]  # mixed = labelled per event
 # "side": label, ground-truth and metadata files. Extracted, never ingested as events.
 Loader = Literal["apache", "ssh", "evtx", "json", "secalert", "side"]
+# Where an attack member's attack-step names come from (windows suite).
+StepSource = Literal["sigma_rule_tags", "tactic_folder"]
 
 
 def _relative_posix(value: str) -> str:
@@ -32,6 +34,9 @@ class MemberRule(_Model):
     loader: Loader
     year: int | None = None  # auth logs carry no year
     split: SplitV2 | None = None  # fixed split for this member's alerts (windows suite)
+    # Instead of `split`: this share of files (by hash) is `dev`, the rest `calibration`.
+    dev_share: float | None = Field(default=None, gt=0, lt=1)
+    attack_steps: StepSource | None = None  # attack members of the windows suite only
 
     _glob = field_validator("glob")(_relative_posix)
 
@@ -94,6 +99,26 @@ class FileParse(_Model):  # how much of one log file became events
     parse_rate: float | None  # records / lines; None for an empty file
 
     _source_file = field_validator("source_file")(_relative_posix)
+
+
+class SourceFile(_Model):  # one row of <suite root>/bench/source_files.jsonl (windows)
+    source_file: str  # <archive name>/<path in the archive>
+    archive: str
+    label: BinaryLabel  # the archive's role: every event of the file carries it
+    attack_steps: list[str]  # empty for benign, and for an attack file without a known step
+    split: SplitV2
+    events: int = Field(ge=0)
+
+    _source_file = field_validator("source_file")(_relative_posix)
+
+
+class AlertLabel(_Model):  # one row of <suite root>/bench/alert_labels.jsonl (windows)
+    alert_id: str = Field(min_length=1)
+    rule_id: str = Field(min_length=1)
+    label: BinaryLabel | Literal["ambiguous"]
+    attack_steps: list[str]
+    archives: list[str] = Field(min_length=1)  # of the trigger events
+    split: SplitV2 | None  # None: its events come from more than one split, so leave it out
 
 
 class LabelRule(_Model):  # one rule of a real_web ground-truth file

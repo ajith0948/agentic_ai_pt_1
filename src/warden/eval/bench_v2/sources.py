@@ -164,6 +164,17 @@ def _select(src: ArchiveSource, names: list[str], dest: Path) -> dict[str, Path]
     return targets
 
 
+def long_path(path: Path) -> Path:
+    """``path`` in a form Windows can open even past its 260-character limit.
+
+    ``path`` must be absolute and already checked: the extended form is not normalised again.
+    """
+    text = str(path)
+    if os.name != "nt" or len(text) < 248 or text.startswith("\\\\"):
+        return path
+    return Path("\\\\?\\" + text)
+
+
 def _write(source: IO[bytes], target: Path) -> None:
     """Stream to a temporary file and rename, so a partial file never looks complete."""
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -177,8 +188,13 @@ def _write(source: IO[bytes], target: Path) -> None:
 
 
 def extract_members(src: ArchiveSource, raw: Path, dest: Path) -> list[Path]:
-    """Extract the members matching a ``MemberRule.glob`` into ``dest``."""
+    """Extract the members matching a ``MemberRule.glob`` into ``dest``.
+
+    The windows archives share top-level folder names, so each one gets ``dest/<name>/``.
+    """
     path = raw / src.local
+    if src.suite == "windows":
+        dest = dest / _check_name(src.name, is_dir=False)
     targets = _select(src, list_members(src, raw), dest)
     written: list[Path] = []
     with _reading(src):
@@ -186,9 +202,10 @@ def extract_members(src: ArchiveSource, raw: Path, dest: Path) -> list[Path]:
             with zipfile.ZipFile(path) as archive:
                 for name, info in _zip_members(archive):
                     if name in targets:
+                        target = long_path(targets[name])
                         with archive.open(info) as source:
-                            _write(source, targets[name])
-                        written.append(targets[name])
+                            _write(source, target)
+                        written.append(target)
         else:
             # A second streaming pass: a stream cannot seek back after the checks.
             with tarfile.open(path, "r|*") as stream:
@@ -197,6 +214,7 @@ def extract_members(src: ArchiveSource, raw: Path, dest: Path) -> list[Path]:
                         data = stream.extractfile(member)
                         if data is None:
                             raise SourceError(f"{src.name}: cannot read {name!r}")
-                        _write(data, targets[name])
-                        written.append(targets[name])
+                        target = long_path(targets[name])
+                        _write(data, target)
+                        written.append(target)
     return written

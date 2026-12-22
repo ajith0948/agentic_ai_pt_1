@@ -228,3 +228,19 @@ archives:
       - glob: "*/**/*.evtx"
         loader: evtx
         split: test
+        attack_steps: tactic_folder
+  # The Sigma archive of config/datasets.yaml (same pin). Only its regression_data EVTX files.
+  - name: sigma-regression-data
+    suite: windows
+    url: https://github.com/SigmaHQ/sigma/archive/552f3fee420ef232a8e5790c4fae591847e32347.zip
+    local: sigma/sigma-r2026-07-01.zip
+    size_bytes: 10829140
+    sha256: "69146ab610f51d51483657931c2397116282ade9f9ea27e01fb2620de84e225f"
+    licence: "DRL 1.1"
+    role: attack
+    members:
+      # 197 members
+      - glob: "*/regression_data/**/*.evtx"
+        loader: evtx
+        dev_share: 0.7
+        attack_steps: sigma_rule_tags

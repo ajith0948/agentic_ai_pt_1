@@ -241,7 +241,7 @@ def test_config_validation_fails_closed(tmp_path: Path, change: dict[str, object
         load_bench_config(path)
 
 
-def test_shipped_config_pins_the_thirteen_archives() -> None:
+def test_shipped_config_pins_the_fourteen_archives() -> None:
     config = load_bench_config(get_paths().config / "bench_v2.yaml")
 
     assert config.seed == 20261111
@@ -249,11 +249,11 @@ def test_shipped_config_pins_the_thirteen_archives() -> None:
     assert {suite: suites.count(suite) for suite in set(suites)} == {
         "ait_rm": 1,
         "ait_santos": 1,
-        "windows": 8,
+        "windows": 9,
         "real_web": 2,
         "real_alerts": 1,
     }
-    assert len({archive.name for archive in config.archives}) == 13
+    assert len({archive.name for archive in config.archives}) == 14
 
 
 def test_shipped_config_never_offers_label_or_metadata_files_as_events() -> None:
@@ -265,6 +265,35 @@ def test_shipped_config_never_offers_label_or_metadata_files_as_events() -> None
             answers = rule.glob.startswith("labels/") or rule.glob.endswith(".yaml")
             answers = answers or "ground-truth" in rule.glob
             assert (rule.loader == "side") is answers, rule.glob
+
+
+def test_windows_archives_extract_into_their_own_folder(tmp_path: Path) -> None:
+    """The baseline archives share top-level names, so one must not overwrite another."""
+    src = _source(tmp_path, "zip", {"Logs/a.log": b"1"}).model_copy(update={"suite": "windows"})
+
+    extract_members(src, tmp_path, tmp_path / "out")
+
+    assert _files(tmp_path / "out") == ["synthetic/Logs/a.log"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_member_path_past_the_windows_limit_is_extracted(tmp_path: Path, kind: str) -> None:
+    name = "/".join(["d" * 60] * 4) + "/a.log"
+    src = _source(tmp_path, kind, {name: b"long"})
+
+    (written,) = extract_members(src, tmp_path, tmp_path / "out")
+
+    assert written.read_bytes() == b"long"
+
+
+def test_shipped_config_gives_every_windows_member_a_role_and_a_split() -> None:
+    config = load_bench_config(get_paths().config / "bench_v2.yaml")
+
+    for archive in (a for a in config.archives if a.suite == "windows"):
+        assert archive.role in ("attack", "benign"), archive.name
+        for rule in archive.members:
+            assert (rule.split is None) != (rule.dev_share is None), archive.name
+            assert (rule.attack_steps is not None) is (archive.role == "attack"), archive.name
 
 
 def _cli_project(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:

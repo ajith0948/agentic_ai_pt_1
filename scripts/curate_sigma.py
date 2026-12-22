@@ -1,6 +1,7 @@
 """Build config/sigma from the pinned SigmaHQ archive and config/sigma/curated.txt (TASKS T1.7).
 
-Each curated line is `<family> <path>`. SigmaHQ paths (`rules/...`) are copied from the archive,
+Each curated line is `<family> <path>`. SigmaHQ paths (`rules/...`, and `rules/threat-hunting/...`
+for SigmaHQ's `rules-threat-hunting/`) are copied from the archive,
 which must match the sha256 pinned in config/datasets.yaml, so every copied rule comes from the
 recorded commit. Our own rules (`custom/...`) are read from config/sigma/custom and left in place.
 Finally the script writes config/alert_families.yaml, the rule id -> family map the runner uses.
@@ -67,7 +68,8 @@ def main() -> int:
             if rel.startswith("custom/"):
                 text = (paths.config / "sigma" / rel).read_text(encoding="utf-8")
             else:
-                text = bundle.read(prefix + rel).decode("utf-8")
+                member = rel.replace("rules/threat-hunting/", "rules-threat-hunting/", 1)
+                text = bundle.read(prefix + member).decode("utf-8")
                 destination = rules_dir / rel.removeprefix("rules/")
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_text(text, encoding="utf-8")

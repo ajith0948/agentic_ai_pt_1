@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import zipfile
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from warden.cli import app
@@ -16,8 +19,9 @@ from warden.eval.bench_v2.build import BuildError, detect_suite, ingest_suite, l
 from warden.eval.bench_v2.context import BenchContext, bench_context
 from warden.eval.bench_v2.sources import load_bench_config
 from warden.ingest.event_store import EventStore
+from warden.ingest.records import LoadResult, RawRecord
 from warden.models.alerts import Alert
-from warden.models.bench_v2 import BenchV2Config, EventLine
+from warden.models.bench_v2 import BenchV2Config, EventLine, SourceFile
 from warden.paths import get_paths, reset_caches
 
 ACCESS = "gather/intranet_server/logs/apache2/intranet.example-access.log.1"
@@ -263,3 +267,196 @@ def test_cli_ingest_label_detect(extracted: Path) -> None:
 def test_cli_label_before_ingest_fails(extracted: Path) -> None:
     result = CliRunner().invoke(app, ["bench", "label", "--suite", "ait_rm"])
     assert result.exit_code == 1
+
+
+# --- windows suite (TASKS V1.6). EVTX parsing is replaced: these tests are about labels. ---
+
+SYSMON = "Microsoft-Windows-Sysmon/Operational"
+SYSMON_FILE = "Microsoft-Windows-Sysmon%4Operational.evtx"
+RULE_ID = "271de298-cc0e-4842-acd8-079a0a99ea65"
+
+
+def _zip(raw: Path, name: str, members: dict[str, str]) -> dict[str, object]:
+    raw.mkdir(parents=True, exist_ok=True)
+    path = raw / f"{name}.zip"
+    with zipfile.ZipFile(path, "w") as archive:
+        for member, text in members.items():
+            archive.writestr(member, text)
+    return {
+        "name": name,
+        "suite": "windows",
+        "url": "https://example.invalid/a",
+        "local": path.name,
+        "size_bytes": path.stat().st_size,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "licence": "test",
+    }
+
+
+def _windows_config(roles: tuple[str, str, str] = ("attack", "attack", "benign")) -> BenchV2Config:
+    raw = get_paths().raw
+    rule = f"id: {RULE_ID}\ntags:\n  - attack.execution\n  - attack.t1059.001\n"
+    sigma = _zip(
+        raw,
+        "sigma",
+        {f"s/regression_data/r/{RULE_ID}.evtx": "x", "s/rules/r.yml": rule},
+    )
+    samples = _zip(raw, "samples", {"e/Execution/a.evtx": "x", "e/root.evtx": "x"})
+    machine = _zip(raw, "machine", {f"m/{SYSMON_FILE}": "x", "m/Other.evtx": "x"})
+    members: list[list[dict[str, object]]] = [
+        [
+            {
+                "glob": "*/regression_data/**/*.evtx",
+                "dev_share": 0.7,
+                "attack_steps": "sigma_rule_tags",
+            }
+        ],
+        [{"glob": "*/**/*.evtx", "split": "test", "attack_steps": "tactic_folder"}],
+        [{"glob": "*/*.evtx", "split": "dev"}],
+    ]
+    archives = [
+        source | {"role": role, "members": [{"loader": "evtx", **m} for m in rules]}
+        for source, role, rules in zip((sigma, samples, machine), roles, members, strict=True)
+    ]
+    return BenchV2Config.model_validate({"seed": 1, "archives": archives})
+
+
+def _fake_evtx(path: Path) -> LoadResult:
+    """One Sysmon record and one record of a channel no rule reads."""
+    records = [
+        RawRecord(
+            source="evtx",
+            source_file=path.name,
+            index=index,
+            raw=b"<Event/>",
+            ts=datetime(2022, 1, 24, tzinfo=UTC),
+            host="pc",
+            channel=channel,
+            event_code="1",
+            fields={},
+        )
+        for index, channel in enumerate((SYSMON, "System"))
+    ]
+    return LoadResult(records=records, malformed=0, skipped=0)
+
+
+@pytest.fixture
+def windows(monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(build, "load_evtx", _fake_evtx)
+    root = get_paths().bench_v2_root / "windows" / "extracted"
+    for name in (
+        f"sigma/s/regression_data/r/{RULE_ID}.evtx",
+        "samples/e/Execution/a.evtx",
+        "samples/e/root.evtx",
+        f"machine/m/{SYSMON_FILE}",
+    ):
+        _put(root, name, "x")
+    return root
+
+
+def _sources(ctx: BenchContext) -> dict[str, SourceFile]:
+    text = (ctx.paths.bench_dir / "source_files.jsonl").read_text(encoding="utf-8")
+    rows = [SourceFile.model_validate_json(line) for line in text.splitlines()]
+    return {row.source_file: row for row in rows}
+
+
+def test_windows_ingest_records_role_steps_and_split(windows: Path) -> None:
+    config = _windows_config()
+    with bench_context("windows") as ctx:
+        ingest_suite(ctx, config)
+        rows = _sources(ctx)
+        assert EventStore(ctx.paths.warden_db).count() == 4
+    sigma = rows[f"sigma/s/regression_data/r/{RULE_ID}.evtx"]
+    assert (sigma.label, sigma.attack_steps) == ("attack", ["T1059.001"])
+    assert sigma.split in ("dev", "calibration")
+    sample = rows["samples/e/Execution/a.evtx"]
+    assert (sample.label, sample.attack_steps, sample.split) == ("attack", ["Execution"], "test")
+    assert rows["samples/e/root.evtx"].attack_steps == []
+    benign = rows[f"machine/m/{SYSMON_FILE}"]
+    assert (benign.label, benign.attack_steps, benign.split) == ("benign", [], "dev")
+    # The benign file of a channel no rule reads is never opened.
+    assert "machine/m/Other.evtx" not in rows
+    assert all(row.events == 1 for row in rows.values())
+
+
+@pytest.mark.parametrize("roles", [("mixed", "attack", "benign"), ("attack", "attack", "mixed")])
+def test_windows_ingest_refuses_an_archive_without_a_label(
+    windows: Path, roles: tuple[str, str, str]
+) -> None:
+    config = _windows_config(roles)
+    with bench_context("windows") as ctx, pytest.raises(BuildError, match="role"):
+        ingest_suite(ctx, config)
+
+
+def test_a_missing_role_is_invalid_config() -> None:
+    source = _windows_config().archives[2].model_dump()
+    del source["role"]
+    with pytest.raises(ValidationError):
+        BenchV2Config.model_validate({"seed": 1, "archives": [source]})
+
+
+def test_windows_ingest_refuses_a_file_that_vanished(windows: Path) -> None:
+    """An antivirus quarantine must not silently shrink the suite."""
+    (windows / "samples/e/root.evtx").unlink()
+    config = _windows_config()
+    with bench_context("windows") as ctx, pytest.raises(BuildError, match="missing after"):
+        ingest_suite(ctx, config)
+
+
+def _source_row(name: str, label: str, split: str) -> SourceFile:
+    return SourceFile.model_validate(
+        {
+            "source_file": name,
+            "archive": name.split("/")[0],
+            "label": label,
+            "attack_steps": ["T1"] if label == "attack" else [],
+            "split": split,
+            "events": 1,
+        }
+    )
+
+
+def test_alert_labels_follow_the_source_role() -> None:
+    sources = {
+        "a/x": _source_row("a/x", "attack", "test"),
+        "b/y": _source_row("b/y", "benign", "test"),
+        "b/z": _source_row("b/z", "benign", "dev"),
+    }
+    when = datetime(2022, 1, 24, tzinfo=UTC)
+
+    def alert(trigger: str, *context: str) -> Alert:
+        return Alert(
+            alert_id=trigger + "".join(context),
+            rule_id="r",
+            rule_title="t",
+            rule_level="low",
+            rule_tags=[],
+            family="persistence",
+            host="pc",
+            first_seen=when,
+            last_seen=when,
+            trigger_event_ids=[trigger],
+            context_event_ids=list(context),
+        )
+
+    attack, benign, ambiguous, crossed = build.label_alerts(
+        [alert("a/x:0"), alert("b/y:0"), alert("b/y:1", "a/x:1"), alert("b/y:2", "b/z:0")],
+        sources,
+    )
+    assert (attack.label, attack.attack_steps, attack.split) == ("attack", ["T1"], "test")
+    assert (benign.label, benign.archives) == ("benign", ["b"])
+    assert ambiguous.label == "ambiguous"
+    assert crossed.split is None
+    with pytest.raises(BuildError):
+        build.label_alerts([alert("unknown:0")], sources)
+
+
+def test_windows_detect_writes_alert_labels_and_counts(windows: Path) -> None:
+    config = _windows_config()
+    with bench_context("windows") as ctx:
+        ingest_suite(ctx, config)
+        run = detect_suite(ctx)
+        labels = (ctx.paths.bench_dir / "alert_labels.jsonl").read_text(encoding="utf-8")
+        counts = json.loads((ctx.paths.bench_dir / "alert_counts.json").read_text("utf-8"))
+    assert len(labels.splitlines()) == len(run.alerts)
+    assert set(counts) == {"source_label_split", "rule_label_split"}

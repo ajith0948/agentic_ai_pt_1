@@ -241,11 +241,16 @@ def test_real_rules_fire_exactly_where_each_scenario_was_designed_to(
     bench: SyntheticBenchmark, detection: tuple[Any, int, int]
 ) -> None:
     run, _, _ = detection
+    # Threat hunting rules are broad on purpose (V1.6). The scenarios are about the other rules.
+    hunting_dir = get_paths().config / "sigma" / "rules" / "threat-hunting"
+    hunting = {str(rule.id) for rule in load_rules(hunting_dir)}
     owner = bench.event_owner()
     fired: dict[str, Counter[str]] = {s.scenario_id: Counter() for s in bench.scenarios}
     for alert in run.alerts:
         scenario_ids = {owner[event_id] for event_id in alert.trigger_event_ids}
         assert len(scenario_ids) == 1, (alert.rule_title, scenario_ids)  # no cross-scenario alert
+        if alert.rule_id in hunting:
+            continue
         fired[scenario_ids.pop()][alert.rule_title] += 1
     for scenario in bench.scenarios:
         expected = [*scenario.expected_rules, *ROUTINE_ALERTS.get(scenario.scenario_id, [])]

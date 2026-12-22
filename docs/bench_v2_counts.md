@@ -60,3 +60,45 @@ Fixed before the first detect run with the new rules, and not changed afterwards
 6 of 13 rules compile and are curated. The other 7 are keyword (full-text) rules, which the SQLite
 backend cannot run: Java payload, JNDI, source code enumeration, SQL injection, SSTI, Windows
 webshells and XSS. So this set has no content-based SQL injection or XSS detection.
+
+## `windows` (V1.6, partial: attack archives only, 2026-12-22)
+
+The seven baselines are **not ingested**, so there are no benign alerts and the benign target is not
+checked.
+
+### Source x label x split (attack archives)
+
+Ingest: 475 files, 5,059 events kept, 32,538 on channels no rule reads, 0 malformed (192 s).
+Detect: 190 rules, 422 hits, 212 alerts, 0 errors.
+
+| Source | Label | `dev` | `calibration` | `test` | no split | Total |
+|---|---|---|---|---|---|---|
+| `evtx-attack-samples` | attack | 0 | 0 | 167 | 0 | **167** (target: at least 150) |
+| `sigma-regression-data` | attack | 16 | 4 | 0 | 25 | 45 |
+
+"No split": the alert's trigger or context events come from files of different splits (one
+recording machine, same 10-minute window). `bench/alert_labels.jsonl` holds `split: null` for them.
+
+### Channels
+
+Channels named by the compiled Windows rules, and so ingested: `Microsoft-Windows-Sysmon/Operational`,
+`Microsoft-Windows-PowerShell/Operational`, `PowerShellCore/Operational`, `Windows PowerShell`,
+`Security`, `Microsoft-Windows-AppXDeploymentServer/Operational`,
+`Microsoft-Windows-Windows Firewall With Advanced Security/Firewall`.
+
+| Baseline | Channel files in archive | EVTX size of the channels read (MB) | of which Sysmon |
+|---|---|---|---|
+| `win7-x86` (dev) | 129 | 132 | 129 |
+| `win10-client` (dev) | 352 | 814 | 799 |
+| `win11-client` (test) | 355 | 1,757 | 1,744 |
+| `win11-client-2023` (test) | 381 | 2,628 | 2,359 (also `Security` 254) |
+| `win2022-0-20348-azure` (test) | 355 | 2,265 | 2,239 |
+| `win2022-ad` (calibration) | 337 | 560 | 552 |
+| `win2022-evtx` (test) | 330 | 247 | 223 |
+
+### Ingest estimate (timed on `win7-x86`)
+
+109,869 events: parse 876 s, normalise 38 s, insert 13 s, store 523 MB. Parsing runs at about
+125 events per second. For 8.4 GB of EVTX: about **16 hours** in one process and about **34 GB** of
+store. `load_evtx` returns a whole file as one list (about 740 MB of memory for the 129 MB Sysmon
+log), so the 1.7 to 2.4 GB Sysmon logs need roughly 10 to 14 GB each on a 16 GB machine.

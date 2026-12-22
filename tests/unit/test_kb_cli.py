@@ -68,7 +68,7 @@ def test_kb_build_then_a_rebuild_makes_zero_embedding_calls(
     monkeypatch.setattr("warden.cli._kb_embedder", embedder)
     first = CliRunner().invoke(app, ["kb", "build"])
     assert first.exit_code == 0, first.output
-    assert "1073 chunks" in first.output
+    assert "1201 chunks" in first.output
     assert isolated.kb_chunks_file.exists()
     assert isolated.qdrant_dir.exists()
 

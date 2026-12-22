@@ -159,7 +159,8 @@ def _snapshot(base: Path) -> dict[str, tuple[int, int]]:
     for folder, _dirs, files in os.walk(base):
         for name in files:
             path = Path(folder) / name
-            stat = path.stat()
+            # The extended form also opens paths over Windows' 260-character limit (V1.6 samples).
+            stat = os.stat(f"\\\\?\\{path.resolve()}" if os.name == "nt" else path)
             found[str(path.relative_to(base))] = (stat.st_size, stat.st_mtime_ns)
     return found
 

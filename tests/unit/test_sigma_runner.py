@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +39,7 @@ FAMILIES = frozenset(
         "auth_brute_force",
     }
 )
+HUNTING = P.config / "sigma" / "rules" / "threat-hunting"
 
 
 def _curated_entries() -> list[tuple[str, str]]:
@@ -89,7 +91,9 @@ def _check(entry: dict[str, Any], path: Path, tmp_path: Path) -> None:
     if expected:
         assert expected <= fired, f"{entry['file']}: missing {sorted(expected - fired)}"
     else:
-        assert fired == set(), f"{entry['file']}: unexpected hits {sorted(fired)}"
+        # Threat hunting rules are broad on purpose (V1.6): "expect nothing" is about the rest.
+        noisy = {str(rule.id) for rule in load_rules(HUNTING)}
+        assert fired - noisy == set(), f"{entry['file']}: unexpected hits {sorted(fired - noisy)}"
 
 
 @pytest.mark.parametrize(
@@ -146,6 +150,31 @@ def test_the_rules_folder_mirrors_the_curated_list_exactly() -> None:
         for path in (P.config / "sigma" / "rules").rglob("*.yml")
     }
     assert on_disk == curated
+
+
+def test_every_compiling_threat_hunting_windows_rule_is_curated(tmp_path: Path) -> None:
+    """V1.6: the hunting rules are chosen by one criterion, never by their hit counts."""
+    archive = P.raw / "sigma" / "sigma-r2026-07-01.zip"
+    if not archive.exists():
+        pytest.skip("run `uv run warden data download` to fetch the Sigma archive")
+    compiling = set()
+    with zipfile.ZipFile(archive) as bundle:
+        prefix = bundle.namelist()[0].split("/", 1)[0] + "/"
+        for name in bundle.namelist():
+            rel = name.removeprefix(prefix)
+            if not (rel.startswith("rules-threat-hunting/windows/") and rel.endswith(".yml")):
+                continue
+            text = bundle.read(name).decode("utf-8")
+            rules = SigmaCollection.from_yaml(text).rules
+            results = run_rules(EventStore(tmp_path / "e.sqlite"), rules, families={})
+            if "|cased" not in text and not any(result.error for result in results):
+                compiling.add(rel)
+    curated = {
+        rel.replace("rules/threat-hunting/", "rules-threat-hunting/", 1)
+        for _, rel in _curated_entries()
+        if rel.startswith("rules/threat-hunting/")
+    }
+    assert curated == compiling
 
 
 def test_no_curated_rule_uses_a_cased_modifier_or_is_a_correlation_rule() -> None:
