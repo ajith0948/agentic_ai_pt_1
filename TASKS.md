@@ -95,7 +95,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Sort newest first on (timestamp, append position). Do not change stored data.
 - **Done when** `uv run pytest tests/unit/test_final_outcomes.py tests/unit/test_run_history.py -q` passes 10 times in a row.
 
-### [ ] V0.4 — Machine baseline and candidate models
+### [x] V0.4 — Machine baseline and candidate models
+> Status: done 2026-12-22. Four candidates installed and measured, `docs/machine_baseline.md`. Foundation-Sec is version 1.1: the publisher has no Q4 build of 1.0.
+
 - **Model** Haiku 5.5 · **Req** C-7, FR-AG2-01 · **Depends** —
 - **Files** create `docs/machine_baseline.md`
 - **Do**
@@ -104,7 +106,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   3. Record in the doc: date, free RAM, `nvidia-smi` VRAM, free space on C: and D:, `ollama list` output, and for each model whether `ollama run <tag> --format json "Reply with {\"ok\": true}"` returned valid JSON and how long it took.
 - **Done when** the doc lists every candidate with size, JSON result and seconds.
 
-### [ ] G0 — Gate
+### [x] G0 — Gate
+> Status: passed 2026-12-22 at commit 5542058. `test_every_route_is_local` passes; 2,762 tests in 152 of 152 files; ruff, format and mypy clean; all four candidates return schema-valid JSON on the smoke prompt, after the prompt was corrected to state the confidence range (first result recorded in the baseline doc).
+
 - **Model** Opus 5.5 · **Depends** V0.1–V0.4
 - **Done when** IMPLEMENTATION_PLAN §1.2 G0 holds: `test_every_route_is_local` passes; `uv run pytest -q`, ruff, format and mypy are clean; `docs/machine_baseline.md` is filled.
 
