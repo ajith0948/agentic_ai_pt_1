@@ -1,0 +1,13 @@
+flowchart TD
+    A[Security Events] --> B[Rule-Based Detection]
+    B --> C[Alert Generation]
+    C --> D[ML Anomaly Detection - Isolation Forest]
+    C --> E[Multi-Agent Investigation - Ollama]
+    E --> F[Knowledge Base and Evidence Verification]
+    B --> G[Combined Decision]
+    D --> G
+    F --> G
+    G --> H[Final Results Dashboard]
+
+    classDef node fill:#ffffff,stroke:#222222,color:#111111,stroke-width:1.5px;
+    class A,B,C,D,E,F,G,H node;

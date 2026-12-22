@@ -1,0 +1,15 @@
+# Streamlit's native theme base for the WARDEN SOC console (WARDEN 2.0 redesign, Part B1).
+# The detailed component styling (cards, badges, borders, hover states) lives in
+# src/warden/ui/theme.py's injected CSS; this file sets the colors Streamlit's own chrome uses
+# before any CSS can reach it (the base canvas, native widgets, status/spinner elements).
+
+[theme]
+base = "dark"
+backgroundColor = "#080D16"
+secondaryBackgroundColor = "#101827"
+textColor = "#E7EDF6"
+primaryColor = "#28D7F2"
+font = "sans serif"
+
+[browser]
+gatherUsageStats = false

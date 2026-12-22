@@ -1,0 +1,73 @@
+# Curated Sigma rules (TASKS T1.7, ARCHITECTURE §15, FR-DET-01).
+#
+# One rule per line: `<alert family> <path>`. Paths starting with `rules/` are SigmaHQ rules from the
+# commit pinned in config/sigma/SOURCE; they are copied by `scripts/curate_sigma.py`. Paths starting
+# with `custom/` are our own rules in config/sigma/custom/.
+#
+# Excluded by policy: `|cased` modifiers and correlation rules (the SQLite backend cannot run them),
+# and rules whose logsource our data never supplies (for example, Security-channel rules are kept
+# only where the family needs them and the rule compiles).
+
+# --- powershell_execution (Sysmon EID 1, PowerShell command lines) ---
+powershell_execution rules/windows/process_creation/proc_creation_win_powershell_base64_encoded_cmd.yml
+powershell_execution rules/windows/process_creation/proc_creation_win_powershell_base64_encoded_cmd_patterns.yml
+powershell_execution rules/windows/process_creation/proc_creation_win_powershell_base64_iex.yml
+powershell_execution rules/windows/process_creation/proc_creation_win_powershell_base64_invoke.yml
+powershell_execution rules/windows/process_creation/proc_creation_win_powershell_base64_mppreference.yml
+powershell_execution rules/windows/process_creation/proc_creation_win_powershell_download_cradle_obfuscated.yml
+powershell_execution rules/windows/process_creation/proc_creation_win_powershell_download_iex.yml
+powershell_execution rules/windows/process_creation/proc_creation_win_powershell_download_susp_file_sharing_domains.yml
+powershell_execution rules/windows/process_creation/proc_creation_win_powershell_amsi_init_failed_bypass.yml
+powershell_execution rules/windows/process_creation/proc_creation_win_powershell_non_interactive_execution.yml
+
+# --- credential_access (Sysmon EID 10/11/12-14, file and registry events) ---
+credential_access rules/windows/process_creation/proc_creation_win_lsass_process_clone.yml
+credential_access rules/windows/process_access/proc_access_win_lsass_dump_comsvcs_dll.yml
+credential_access rules/windows/process_access/proc_access_win_hktl_handlekatz_lsass_access.yml
+credential_access rules/windows/file/file_event/file_event_win_hktl_mimikatz_files.yml
+credential_access rules/windows/file/file_event/file_event_win_lsass_default_dump_file_names.yml
+credential_access rules/windows/file/file_event/file_event_win_sam_dump.yml
+credential_access rules/windows/registry/registry_event/registry_event_silentprocessexit_lsass.yml
+credential_access rules/windows/builtin/security/win_security_sam_registry_hive_handle_request.yml
+credential_access rules/windows/process_creation/proc_creation_win_susp_lsass_dmp_cli_keywords.yml
+credential_access rules/windows/process_creation/proc_creation_win_sysinternals_procdump_lsass.yml
+
+# --- suspicious_process_lolbin (living-off-the-land binaries) ---
+suspicious_process_lolbin rules/windows/process_creation/proc_creation_win_certutil_download_direct_ip.yml
+suspicious_process_lolbin rules/windows/process_creation/proc_creation_win_certutil_decode.yml
+suspicious_process_lolbin rules/windows/process_creation/proc_creation_win_certutil_download.yml
+suspicious_process_lolbin rules/windows/process_creation/proc_creation_win_bitsadmin_download_direct_ip.yml
+suspicious_process_lolbin rules/windows/process_creation/proc_creation_win_bitsadmin_download.yml
+suspicious_process_lolbin rules/windows/process_creation/proc_creation_win_hktl_c3_rundll32_pattern.yml
+suspicious_process_lolbin rules/windows/process_creation/proc_creation_win_mshta_javascript.yml
+suspicious_process_lolbin rules/windows/process_creation/proc_creation_win_regsvr32_susp_exec_path_1.yml
+suspicious_process_lolbin rules/windows/process_creation/proc_creation_win_regsvr32_remote_share.yml
+suspicious_process_lolbin rules/windows/process_creation/proc_creation_win_rundll32_susp_activity.yml
+suspicious_process_lolbin rules/windows/process_creation/proc_creation_win_regsvr32_flags_anomaly.yml
+suspicious_process_lolbin rules/windows/process_creation/proc_creation_win_regsvr32_susp_parent.yml
+
+# --- persistence (scheduled tasks, run keys, startup folder) ---
+persistence rules/windows/process_creation/proc_creation_win_schtasks_creation_temp_folder.yml
+persistence rules/windows/process_creation/proc_creation_win_schtasks_appdata_local_system.yml
+persistence rules/windows/process_creation/proc_creation_win_schtasks_folder_combos.yml
+persistence rules/windows/process_creation/proc_creation_win_reg_add_run_key.yml
+persistence rules/windows/process_creation/proc_creation_win_renamed_schtasks_execution.yml
+persistence rules/windows/file/file_event/file_event_win_susp_startup_folder_persistence.yml
+persistence rules/windows/registry/registry_set/registry_set_powershell_in_run_keys.yml
+persistence rules/windows/registry/registry_set/registry_set_susp_run_key_img_folder.yml
+persistence rules/windows/process_creation/proc_creation_win_schtasks_schedule_via_masqueraded_xml_file.yml
+persistence rules/windows/process_creation/proc_creation_win_schtasks_creation.yml
+persistence rules/windows/process_creation/proc_creation_win_schtasks_env_folder.yml
+persistence rules/windows/file/file_event/file_event_win_startup_folder_file_write.yml
+persistence rules/windows/file/file_event/file_event_win_powershell_startup_shortcuts.yml
+
+# --- web_attack (Apache access logs, Sigma webserver taxonomy) ---
+web_attack rules/web/webserver_generic/web_path_traversal_exploitation_attempt.yml
+web_attack rules/web/webserver_generic/web_webshell_regeorg.yml
+web_attack rules/web/webserver_generic/web_susp_useragents.yml
+
+# --- auth_brute_force (SSH and Windows logon failures) ---
+auth_brute_force custom/ssh_failed_password.yml
+auth_brute_force rules/windows/builtin/security/account_management/win_security_susp_failed_logon_source.yml
+auth_brute_force rules/windows/builtin/security/win_security_susp_failed_logon_reasons.yml
+auth_brute_force rules/windows/process_creation/proc_creation_win_dsacls_password_spray.yml

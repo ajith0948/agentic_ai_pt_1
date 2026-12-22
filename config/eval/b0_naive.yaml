@@ -1,0 +1,12 @@
+# WARDEN eval config: B0 naive baseline (REQUIREMENTS §6.3). TASKS T9.4.
+# One LLM call, raw normalised event JSON, "classify this alert" prompt -- no XML delimiters, no
+# "treat as data" framing (replicates Watchtower's naive setting). Dispatched to
+# baselines/single_agent.py's run_b0, never the graph -- the four use_* flags below are not read
+# for a baseline config; left at their schema defaults for clarity, not because they apply here.
+name: b0_naive
+baseline: b0
+use_field_analyst: true
+use_sentinel: true
+use_verifier: true
+use_gate: true
+prompt_variant: default

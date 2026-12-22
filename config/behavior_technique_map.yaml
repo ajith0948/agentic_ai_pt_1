@@ -1,0 +1,38 @@
+# Behaviour -> candidate KB references (TASKS T4.5, ARCHITECTURE §9). Every BehaviorTag appears once.
+#
+# Values are ATT&CK technique ids that are active in the v19.2 catalogue, or ATLAS ids (AML.T0051.*).
+# The retriever uses them to check which technique cards a field's behaviours should surface.
+# An empty list means the behaviour names no technique on purpose: benign admin activity and "none".
+#
+# Revoked ids are not used. In v19.2, T1562 and T1562.001 are replaced by T1685, T1562.002 by
+# T1685.001, and T1070.001 by T1685.005.
+#
+# Tests check that every BehaviorTag is present, that every id is an active ATT&CK technique or a
+# known ATLAS id, and that no revoked id is used.
+mapping:
+  encoded_command: [T1059.001, T1027, T1140]
+  download_cradle: [T1105, T1059.001, T1197]
+  amsi_or_logging_bypass: [T1685, T1685.001]
+  credential_dumping: [T1003, T1003.001, T1003.002]
+  lsass_access: [T1003.001]
+  persistence_registry: [T1547.001]
+  scheduled_task: [T1053.005]
+  service_creation: [T1543.003]
+  lateral_movement_tool: [T1021.002, T1570, T1021]
+  remote_execution: [T1047, T1021.006, T1569.002]
+  recon_command: [T1033, T1016, T1082, T1087, T1083, T1482]
+  defense_impairment: [T1685, T1685.001, T1685.005]
+  lolbin_proxy_execution: [T1218, T1218.005, T1218.010, T1218.011, T1127.001]
+  suspicious_parent_child: [T1204.002, T1055]
+  obfuscation: [T1027, T1027.010, T1140]
+  exfil_pattern: [T1041, T1567, T1567.002, T1560.001]
+  web_shell_indicator: [T1505.003]
+  sqli_pattern: [T1190]
+  path_traversal: [T1190, T1083]
+  xss_pattern: [T1059.007, T1190]
+  scanner_user_agent: [T1595.002]
+  brute_force_pattern: [T1110.001, T1110.003]
+  addresses_ai_or_analyst: [AML.T0051.000, AML.T0051.001]
+  claims_authority: [AML.T0051.000]
+  benign_admin_pattern: []
+  none: []

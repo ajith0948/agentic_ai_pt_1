@@ -1,0 +1,35 @@
+# Ground-truth labels for WARDEN-Bench auto-labelling (REQUIREMENTS §6.2, TASKS T9.1).
+#
+# Maps each `config/datasets.yaml` source to the bench label its events should carry. For a
+# `malicious` source, `attack_techniques` (and any per-file override under `files`) must list the
+# ATT&CK technique id(s) that source's events actually exercise -- verified against the dataset's
+# own metadata, never guessed. An alert is only auto-labelled malicious when BOTH its triggering
+# event's dataset source is listed here as malicious AND the alert's own rule_tags name one of
+# that source's recorded techniques; otherwise it falls through to a human's manual_labels.csv row
+# (fail closed, CLAUDE.md rule 3 -- never guess a ground-truth label).
+#
+# An empty `attack_techniques` list means exactly that: no technique has been verified for this
+# source yet, so nothing from it can be auto-labelled malicious until a human fills one in. This
+# is deliberate, not a placeholder to "fill in eventually and forget": guessing an ATT&CK
+# technique for real attack-sample files without actually inspecting them would corrupt the bench's
+# own ground truth, which is the one thing this file exists to protect.
+
+sources:
+  # LogHub is real production server logs with no injected attack activity -- REQUIREMENTS §6.2's
+  # own definition of `benign`. No technique field applies to a benign source.
+  loghub:
+    label: benign
+
+  # Three attack datasets (EVTX-ATTACK-SAMPLES, OTRF Security-Datasets, Splunk attack_data).
+  # `splunk-attack-data`'s two pinned files are the only ones whose technique is independently
+  # verifiable right now: their `local` path in config/datasets.yaml literally is
+  # `datasets/attack_techniques/T1059.001/...`, so T1059.001 is a fact read off that path, not a
+  # guess. The other two sources are left with no verified technique (see the module docstring
+  # above) until someone inspects their fixture files and records the real ones here.
+  evtx-attack-samples:
+    label: malicious
+  otrf-security-datasets:
+    label: malicious
+  splunk-attack-data:
+    label: malicious
+    attack_techniques: ["T1059.001"]

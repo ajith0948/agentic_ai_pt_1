@@ -1,0 +1,32 @@
+# Plan-then-execute steps for the web_attack family (ARCHITECTURE §10.1, TASKS T5.5).
+# Checked by warden.tools.playbooks when loaded. See powershell_execution.yaml for the reference syntax.
+family: web_attack
+steps:
+  - tool: siem.search_events
+    args:
+      host: $alert.host
+      window_minutes: 30
+  - tool: intel.virustotal_ip
+    args:
+      value: $iocs.ipv4
+    when: has_field
+    max: 3
+  - tool: intel.abuseipdb_ip
+    args:
+      value: $iocs.ipv4
+    when: has_field
+    max: 3
+  - tool: intel.virustotal_domain
+    args:
+      value: $iocs.domain
+    when: has_field
+    max: 3
+  - tool: assets.lookup_host
+    args:
+      host: $alert.host
+  - tool: siem.prior_alerts
+    args:
+      host: $alert.host
+      rule_id: $alert.rule_id
+      lookback_days: 30
+extra_query_menu: [siem.search_events, siem.logon_history]

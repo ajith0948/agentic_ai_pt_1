@@ -1,0 +1,25 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-yaml
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    # Matches the version locked in uv.lock, so the hook and CI agree.
+    rev: v0.16.10
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      # The project's own secret scanner (warden doctor), so no external scanner revision is pinned.
+      - id: warden-secret-scan
+        name: warden secret scan (keys in project files)
+        entry: uv run warden doctor
+        language: system
+        pass_filenames: false
+        always_run: true

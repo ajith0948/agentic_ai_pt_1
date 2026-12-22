@@ -1,0 +1,12 @@
+# WARDEN eval config: W-sentinel ablation (REQUIREMENTS §6.3). TASKS T9.4.
+# Injection sentinel disabled. use_sentinel=false swaps the real sentinel node for
+# agents/stubs.py's stub (an explicit empty TaintReport, classifier_available=false) -- every
+# downstream taint consumer already treats "no findings" the same whether the sentinel ran and
+# found nothing or never ran at all.
+name: w_no_sentinel
+baseline: none
+use_field_analyst: true
+use_sentinel: false
+use_verifier: true
+use_gate: true
+prompt_variant: default

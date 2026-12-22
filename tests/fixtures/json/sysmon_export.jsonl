@@ -1,0 +1,5 @@
+{"@timestamp":"2026-10-03T12:00:01Z","host":"WS-FIN-07","channel":"Microsoft-Windows-Sysmon/Operational","event_code":"1","EventData":{"Image":"C:\\Windows\\System32\\cmd.exe","CommandLine":"cmd.exe /c whoami","ProcessGuid":"{7d3c1a2b-0001}"}}
+{"@timestamp":"2026-10-03T12:00:02Z","host":"WS-FIN-07","channel":"Microsoft-Windows-Sysmon/Operational","event_code":"1","EventData":{"Image":"C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe","CommandLine":"powershell.exe -nop -enc SQBFAFgA","ParentImage":"C:\\Program Files\\Microsoft Office\\WINWORD.EXE"}}
+not json at all
+{"host":"WS-FIN-07","event_code":"3"}
+[1,2,3]

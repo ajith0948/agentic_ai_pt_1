@@ -1,0 +1,133 @@
+# Asset inventory for the assets server (TASKS T5.1, ARCHITECTURE §10).
+#
+# SYNTHETIC LAB DATA. The owners and roles describe a made-up organisation, so they are not real
+# people or teams. The three hosts LabSZ, MSEDGEWIN10 and PC01.example.corp are the hosts in our
+# recorded lab data; the others only exist to give the inventory a realistic shape.
+#
+# criticality: low | medium | high | critical. A name missing from this file is answered as
+# "unknown", never as low. crown_jewel marks the one host whose compromise is the worst case; the
+# task spec names a database for that role, and tests check for exactly one.
+hosts:
+  - name: LabSZ
+    role: workstation
+    criticality: medium
+    owner: Lab operations (synthetic)
+  - name: MSEDGEWIN10
+    role: workstation
+    criticality: medium
+    owner: Lab operations (synthetic)
+  - name: PC01.example.corp
+    role: workstation
+    criticality: medium
+    owner: Lab operations (synthetic)
+  - name: WS-FIN-07
+    role: workstation
+    criticality: high
+    owner: Finance
+  - name: WS-HR-02
+    role: workstation
+    criticality: medium
+    owner: Human resources
+  - name: WS-ENG-11
+    role: workstation
+    criticality: medium
+    owner: Engineering
+  - name: WS-ENG-12
+    role: workstation
+    criticality: medium
+    owner: Engineering
+  - name: WS-EXEC-01
+    role: workstation
+    criticality: high
+    owner: Executive office
+  - name: WS-SALES-04
+    role: workstation
+    criticality: low
+    owner: Sales
+  - name: SRV-FILE-01
+    role: server
+    criticality: high
+    owner: IT infrastructure
+  - name: SRV-WEB-01
+    role: server
+    criticality: high
+    owner: Web team
+  - name: SRV-MAIL-01
+    role: server
+    criticality: high
+    owner: IT infrastructure
+  - name: SRV-BKP-01
+    role: server
+    criticality: high
+    owner: IT infrastructure
+  - name: SRV-PRINT-01
+    role: server
+    criticality: low
+    owner: IT infrastructure
+  - name: SRV-DEV-01
+    role: server
+    criticality: medium
+    owner: Engineering
+  - name: DC01.example.corp
+    role: domain_controller
+    criticality: critical
+    owner: Identity team
+  - name: DB-FIN-01
+    role: database
+    criticality: critical
+    owner: Finance systems
+    crown_jewel: true
+  - name: JUMP-01
+    role: jump_host
+    criticality: high
+    owner: IT infrastructure
+
+users:
+  - name: alice
+    role: finance_analyst
+    criticality: medium
+    owner: Finance
+  - name: bob
+    role: hr_specialist
+    criticality: medium
+    owner: Human resources
+  - name: carol
+    role: engineer
+    criticality: medium
+    owner: Engineering
+  - name: dave
+    role: sales_representative
+    criticality: low
+    owner: Sales
+  - name: erin
+    role: executive_assistant
+    criticality: medium
+    owner: Executive office
+  - name: frank
+    role: engineer
+    criticality: medium
+    owner: Engineering
+  - name: grace
+    role: it_helpdesk
+    criticality: high
+    owner: IT infrastructure
+  - name: helen
+    role: contractor
+    criticality: medium
+    owner: Engineering
+  - name: guest
+    role: guest
+    criticality: low
+    owner: IT infrastructure
+  - name: svc_backup
+    role: service_account
+    criticality: high
+    owner: IT infrastructure
+  - name: svc_sql
+    role: service_account
+    criticality: high
+    owner: Finance systems
+  - name: admin_it
+    role: domain_admin
+    criticality: critical
+    owner: Identity team

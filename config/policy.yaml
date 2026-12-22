@@ -1,0 +1,42 @@
+# WARDEN policy (ARCHITECTURE §7.1, §7.3; TASKS T2.6). Loaded and validated at startup (FR-GOV-01).
+# The SHA-256 of this file is written into every case's ledger entries (ADR-017).
+#
+# auto_execute_enabled is false by default (NFR-04). The demo may flip it for tier-0 actions only.
+
+version: "1"
+auto_execute_enabled: false
+
+thresholds:
+  contain_threshold: 0.85      # E_d needed before any containment action is even recommended
+  escalate_threshold: 0.40     # below this, a malicious/suspicious verdict is escalated, not acted on
+  benign_close_threshold: 0.70 # E_d_benign needed for an automatic close
+
+# Slot weights. Each set must sum to 1.0 (validated at load time).
+slots:
+  malicious:
+    corroboration: 0.30            # min(1, independent supporting claims / 2)
+    trusted_anchor: 0.20           # verified claim anchored in T0 evidence (or FA-tagged T1 + rule hit)
+    knowledge_grounding: 0.15      # fraction of malicious claims whose KB refs passed verification
+    external_corroboration: 0.20   # TI hit on target-tied IOC, or >= 2 ATT&CK tactics on the host
+    integrity: 0.15                # 1 - dropped/total claims; forced to 0 on retries or degraded taint
+  benign:
+    trusted_benign_anchor: 0.5
+    no_malicious_behaviors: 0.3
+    context_match: 0.2
+
+# Action catalogue (ARCHITECTURE §7.3). tier 2 and 3 always need a human (FR-GOV-02).
+actions:
+  - {name: add_to_watchlist, tier: 0, reversible: true, notes: "auto-executable when enabled"}
+  - {name: block_external_ip, tier: 1, reversible: true, notes: "never for internal ranges"}
+  - {name: kill_process, tier: 2, reversible: false, notes: "always human"}
+  - {name: quarantine_file, tier: 2, reversible: true, notes: "always human"}
+  - {name: disable_account, tier: 3, reversible: true, notes: "always human"}
+  - {name: isolate_host, tier: 3, reversible: true, notes: "always human"}
+
+crown_jewel_roles: [domain_controller, database, payment]
+
+internal_cidrs:
+  - "10.0.0.0/8"
+  - "172.16.0.0/12"
+  - "192.168.0.0/16"
+  - "127.0.0.0/8"

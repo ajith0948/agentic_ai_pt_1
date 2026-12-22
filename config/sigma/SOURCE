@@ -1,0 +1,4 @@
+SigmaHQ/sigma (https://github.com/SigmaHQ/sigma)
+commit: 552f3fee420ef232a8e5790c4fae591847e32347 (release tag r2026-07-01)
+archive: sigma-r2026-07-01.zip sha256=69146ab610f51d51483657931c2397116282ade9f9ea27e01fb2620de84e225f
+licence: Detection Rule License (DRL) 1.1; attribution: SigmaHQ contributors

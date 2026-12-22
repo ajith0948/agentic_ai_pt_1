@@ -1,0 +1,43 @@
+# Which graph node may call which MCP tool, and which addresses must never reach an external service.
+# Loaded and checked by warden.tools.validation (TASKS T5.2). A tool not listed for a node is refused,
+# and a node not listed here has no tools. The privileged and quarantined LLM nodes (field_analyst,
+# behavioral_analyst, adjudicator) are absent on purpose: the code runs tools from a fixed plan.
+# Per call. `kb.search` embeds its query with the local Ollama model and measured 9.8-10.0 s per live
+# call on the real backlog (2026-10-25), so 10 s timed out a coin-flip of the time and a timeout is
+# `needs_human`. 30 s keeps three times that margin; a timeout is still a refusal, never a pass.
+timeout_s: 30
+internal_cidrs:
+  - 10.0.0.0/8
+  - 172.16.0.0/12
+  - 192.168.0.0/16
+  - 100.64.0.0/10
+  - fc00::/7
+node_allowlist:
+  gather:
+    - siem.search_events
+    - siem.process_tree
+    - siem.prior_alerts
+    - siem.logon_history
+    - assets.lookup_host
+    - assets.lookup_user
+    - intel.virustotal_hash
+    - intel.virustotal_ip
+    - intel.virustotal_domain
+    - intel.abuseipdb_ip
+    - intel.local_ti
+  retrieve_kb:
+    - kb.search
+  execute:
+    - response.isolate_host
+    - response.unisolate_host
+    - response.block_external_ip
+    - response.unblock_ip
+    - response.kill_process
+    - response.quarantine_file
+    - response.disable_account
+    - response.enable_account
+    - response.add_to_watchlist
+# Enforced by the Tool Broker (TASKS T5.3), not by the validator. A key names a tool or a group of
+# tools (see RateLimiter). The VirusTotal allowance is per key, so its three endpoints share one.
+rate_limit_rpm:
+  intel.virustotal: 4

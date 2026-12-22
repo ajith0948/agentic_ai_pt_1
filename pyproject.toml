@@ -1,0 +1,116 @@
+[project]
+name = "warden"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "langgraph>=1.2.12,<2",
+  "langgraph-checkpoint-sqlite>=3.1.1,<4",
+  "langchain-core>=1.6.6,<2",
+  "langchain-google-genai>=4.4.0,<5",
+  "langchain-groq>=1.1.3,<2",
+  "langchain-openai>=1.6.7,<2",
+  "langchain-ollama>=1.1.0,<2",
+  "google-genai>=2.28.0,<3",
+  "mcp>=1.30.0,<2",
+  "pydantic>=2.13.5,<3",
+  "pydantic-settings>=2.15.0,<3",
+  "qdrant-client>=1.19.1,<2",
+  "mitreattack-python>=6.2.1,<7",
+  "pysigma>=1.5.1,<2",
+  "pysigma-backend-sqlite>=2.0.0,<3",
+  "pysigma-pipeline-sysmon>=2.0.0,<3",
+  "pysigma-pipeline-windows>=2.0.1,<3",
+  "python-evtx>=0.8.1,<0.9",
+  "cryptography>=50.0.2,<51",
+  "httpx>=0.28.1,<1",
+  "tenacity>=9.1.4,<10",
+  "structlog>=26.1.0,<27",
+  "typer>=0.27.2,<1",
+  "rich>=15.0.0,<16",
+  "pyyaml>=6.0.3,<7",
+  "orjson>=3.12.0,<4",
+  "python-dotenv>=1.2.4,<2",
+  "streamlit>=1.65.0,<2",
+  "pandas>=3.0.6,<4",
+  "pyarrow>=25.0.1,<26",
+  "numpy>=2.5.3,<3",
+  "scipy>=1.18.1,<2",
+  "scikit-learn>=1.9.1,<2",
+  "matplotlib>=3.11.2,<4",
+  "huggingface-hub>=1.0,<3",
+  "joblib>=1.6.0,<2",
+]
+
+[project.scripts]
+warden = "warden.cli:app"
+
+[dependency-groups]
+dev = [
+  "pytest>=9.1.1,<10",
+  "pytest-asyncio>=1.4.0,<2",
+  "pytest-cov>=7.1.0,<8",
+  "hypothesis>=6.168.3,<7",
+  "respx>=0.23.1,<0.24",
+  "ruff>=0.16.10,<0.17",
+  "mypy>=2.4.0,<3",
+  "types-PyYAML",
+  "pre-commit>=4.6.2,<5",
+  "pandas-stubs>=3.0.5.260914",
+  "scipy-stubs>=1.18.1.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/warden"]
+
+[tool.uv]
+# ast-serialize 0.12.1 (pulled in by mypy 2.4) ships no Windows wheel, so `uv sync`
+# fails on win_amd64. 0.12.0 ships win32/win_amd64/win_arm64 wheels. See TECH_DECISIONS §1.2.
+constraint-dependencies = ["ast-serialize<0.12.1"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "S", "SIM", "RUF", "ASYNC", "PT"]
+ignore = ["S101"]            # asserts allowed in tests
+
+[tool.ruff.lint.per-file-ignores]
+# Envelope glyphs (‹ › ʼ) and fullwidth/homoglyph inputs are the deliberate subject of these modules.
+"src/warden/security/spotlight.py" = ["RUF001"]
+"tests/security/test_spotlight.py" = ["RUF001"]
+"tests/security/test_injection_rules.py" = ["RUF001", "S311"]  # seeded synthetic corpus, not crypto
+"tests/unit/test_handles.py" = ["S311"]  # seeded shuffle to test order-independence, not crypto
+# Identifiers are validated by COLUMN_NAME before they are interpolated; every value is bound.
+"src/warden/ingest/event_store.py" = ["S608"]
+# WHERE clauses come from pySigma's SQLite backend for curated rules, never from event data.
+"src/warden/detection/sigma_runner.py" = ["S608"]
+# Passphrases and tokens in tests are synthetic fixtures.
+"tests/**" = ["S105", "S106"]
+
+[tool.mypy]
+python_version = "3.12"
+plugins = ["pydantic.mypy"]
+strict = false
+[[tool.mypy.overrides]]
+# scikit-learn and joblib ship no py.typed marker and no stub package exists for them (unlike
+# numpy/pandas/scipy, which have stub packages as dev dependencies) -- this is the standard,
+# minimally-scoped way to silence "missing library stubs" for exactly these two untyped
+# third-party packages, never a blanket suppression.
+module = ["sklearn.*", "joblib.*"]
+ignore_missing_imports = true
+[[tool.mypy.overrides]]
+module = ["warden.models.*", "warden.security.*", "warden.governance.*"]
+strict = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+markers = [
+  "live: hits real external APIs (skipped in CI)",
+  "slow: > 5 s",
+]
+addopts = "-m 'not live' --strict-markers"

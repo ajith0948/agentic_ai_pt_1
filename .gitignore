@@ -1,0 +1,39 @@
+# Generated data (never committed) — see ARCHITECTURE / FILE_STRUCTURE
+data/
+reports/runs/
+
+# Secrets: real keys never get committed. .env.example is the only tracked env file.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+*.sqlite
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.hypothesis/
+.coverage
+.coverage.*
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# Run logs at the project root. Anchored to the root so fixture logs under tests/ stay tracked.
+/*.log
+
+# Local key files, never committed
+keys/
+keys.txt
+
+# Local tool state and scratch data, never committed
+.claude-flow/
+.claude/settings.local.json
+data_repro_tmp/

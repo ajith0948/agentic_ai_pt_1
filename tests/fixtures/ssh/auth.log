@@ -1,0 +1,8 @@
+Oct  3 12:00:01 web01 sshd[2101]: Failed password for invalid user admin from 203.0.113.9 port 52244 ssh2
+Oct  3 12:00:02 web01 sshd[2101]: Failed password for root from 203.0.113.9 port 52245 ssh2
+Oct  3 12:00:03 web01 sshd[2104]: Accepted publickey for alice from 10.0.0.7 port 51234 ssh2: RSA SHA256:fixturekey
+Oct  3 12:00:04 web01 sshd[2105]: Invalid user bob from 203.0.113.10 port 40000
+Oct  3 12:00:05 web01 sshd[2105]: pam_unix(sshd:session): session opened for user alice(uid=1001) by (uid=0)
+Oct 33 12:00:06 web01 sshd[2106]: Failed password for root from 203.0.113.9 port 52246 ssh2
+Oct  3 12:00:07 web01 kernel: usb 1-1: new device
+Oct  3 12:00:08 web01 sshd[2107]: Failed password for alice from 10.0.0.7 port 51235 ssh2

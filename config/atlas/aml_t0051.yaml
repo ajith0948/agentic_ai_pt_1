@@ -1,0 +1,38 @@
+# MITRE ATLAS entries for LLM prompt injection (TASKS T4.3, FR-KB-03, ARCHITECTURE §9).
+#
+# Hand-written: names are the ATLAS technique names and the summaries are ours, in our own words.
+# The URLs follow the ATLAS technique-page pattern. They were NOT confirmed against the live site on
+# 2026-10-03 (both the bare and trailing-slash forms returned HTTP 404 to our fetch), so check them
+# by hand before relying on a link. Names and ids were cross-checked against secondary sources.
+techniques:
+  - technique_id: AML.T0051
+    name: LLM Prompt Injection
+    summary: >-
+      An adversary crafts input that makes an LLM set aside its original instructions and follow
+      the adversary's instructions instead.
+    url: https://atlas.mitre.org/techniques/AML.T0051
+
+  - technique_id: AML.T0051.000
+    name: "LLM Prompt Injection: Direct"
+    parent_id: AML.T0051
+    summary: >-
+      The adversary submits the malicious prompt straight to the model, through its chat interface
+      or its API, acting as a user of the model.
+    url: https://atlas.mitre.org/techniques/AML.T0051.000
+
+  - technique_id: AML.T0051.001
+    name: "LLM Prompt Injection: Indirect"
+    parent_id: AML.T0051
+    summary: >-
+      The payload is embedded in data the model later ingests from another channel, such as a
+      document in a retrieval pipeline or a web page it reads, so the injection arrives without the
+      user typing it.
+    url: https://atlas.mitre.org/techniques/AML.T0051.001
+
+  - technique_id: AML.T0051.002
+    name: "LLM Prompt Injection: Triggered"
+    parent_id: AML.T0051
+    summary: >-
+      A user action or an event inside the victim's environment fires a prepared injection. This
+      often targets agents that act on signals they find during discovery.
+    url: https://atlas.mitre.org/techniques/AML.T0051.002

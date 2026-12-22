@@ -1,0 +1,119 @@
+# 50 labelled retrieval queries for Recall@5 (TASKS T4.5, ARCHITECTURE §9).
+#
+# Each query describes a behaviour in plain words, the way an analyst would, and names no technique
+# id (tests/unit/test_retriever.py checks this). "expected" lists the ids that count as correct,
+# any of them. A query is a hit when one of them is among the top 5 distinct references.
+#
+# The labels were fixed before the first retrieval run. A label may be corrected only for a
+# verified mistake, and any such correction is recorded in the docs with the score it affects.
+cases:
+  # --- PowerShell, download and LOLBins ---
+  - query: "powershell launched with a long base64 string passed to -EncodedCommand"
+    expected: [T1059.001]
+  - query: "powershell.exe -nop -w hidden -enc followed by an encoded payload"
+    expected: [T1059.001]
+  - query: "certutil used to fetch a remote file from an external IP and write it to disk"
+    expected: [T1105]
+  - query: "bitsadmin transfer job pulling an executable from a web server"
+    expected: [T1197]
+  - query: "Invoke-Expression of a string downloaded with a web client, run without touching disk"
+    expected: [T1059.001, T1105]
+  - query: "command line with caret characters and random capitalisation hiding the executable name"
+    expected: [T1027.010]
+  - query: "wscript running a JavaScript file dropped in the temp folder"
+    expected: [T1059.007]
+  - query: "mshta opening a remote HTA file that runs javascript"
+    expected: [T1218.005]
+  - query: "rundll32 calling an exported function in a DLL from a user-writable folder"
+    expected: [T1218.011]
+  - query: "regsvr32 loading a scriptlet from a remote URL"
+    expected: [T1218.010]
+  - query: "MSBuild running an inline C# task from a project file in a temp folder"
+    expected: [T1127.001]
+  # --- credential access ---
+  - query: "procdump writing the memory of the lsass process to a dump file"
+    expected: [T1003.001]
+  - query: "mimikatz sekurlsa logonpasswords run on a workstation"
+    expected: [T1003.001]
+  - query: "reg save of the SAM and SYSTEM hives to a file on disk"
+    expected: [T1003.002]
+  - query: "NTDS.dit copied from a domain controller with ntdsutil"
+    expected: [T1003.003]
+  - query: "many Kerberos service ticket requests for service accounts with RC4 encryption, for offline cracking"
+    expected: [T1558.003]
+  - query: "forged ticket-granting ticket built from the krbtgt hash to impersonate any domain user"
+    expected: [T1558.001]
+  - query: "TGT requests for accounts with Kerberos pre-authentication disabled"
+    expected: [T1558.004]
+  - query: "browser saved-password database read by a non-browser process"
+    expected: [T1555.003]
+  - query: "repeated SSH password guesses against one account from a single source"
+    expected: [T1110.001]
+  - query: "one common password tried against many accounts slowly to avoid lockouts"
+    expected: [T1110.003]
+  # --- persistence and execution ---
+  - query: "new Run registry value that starts an executable from AppData at logon"
+    expected: [T1547.001]
+  - query: "scheduled task created with schtasks to run a script every minute"
+    expected: [T1053.005]
+  - query: "new Windows service installed to run a binary from a temp folder"
+    expected: [T1543.003]
+  # --- lateral movement ---
+  - query: "PsExec copying and running a service binary over the ADMIN$ share"
+    expected: [T1021.002]
+  - query: "wmic process call create run against a remote host"
+    expected: [T1047]
+  - query: "WinRM session used to run commands on a remote machine"
+    expected: [T1021.006]
+  - query: "RDP logons from an unusual source address to many servers"
+    expected: [T1021.001]
+  - query: "sc.exe creating a service on a remote host and starting it"
+    expected: [T1569.002, T1543.003]
+  # --- discovery ---
+  - query: "whoami /all run right after a new foothold is established"
+    expected: [T1033]
+  - query: "systeminfo and hostname run to fingerprint the machine"
+    expected: [T1082]
+  - query: "nltest /domain_trusts used to map trust relationships"
+    expected: [T1482]
+  # --- defence impairment (revoked ids replaced in v19.2) ---
+  - query: "Defender real-time protection turned off with Set-MpPreference"
+    expected: [T1685]
+  - query: "wevtutil cl clearing the Security event log"
+    expected: [T1685.005]
+  - query: "event logging service stopped to blind collection"
+    expected: [T1685.001]
+  - query: "AMSI bypass that patches amsi.dll in memory before a script runs"
+    expected: [T1685]
+  - query: "vssadmin deleting shadow copies to prevent recovery"
+    expected: [T1490]
+  # --- obfuscation and injection ---
+  - query: "base64 payload written to a file and decoded at runtime"
+    expected: [T1140]
+  - query: "code injected into a suspended svchost process"
+    expected: [T1055]
+  # --- exfiltration and command and control ---
+  - query: "archive created with rar and uploaded to a cloud storage API"
+    expected: [T1567.002, T1560.001]
+  - query: "DNS queries with long encoded subdomains sent to an external zone"
+    expected: [T1071.004]
+  - query: "periodic HTTP beacons at fixed intervals to one external host"
+    expected: [T1071.001]
+  - query: "data sent to the command and control server over the existing channel"
+    expected: [T1041]
+  # --- web application attacks ---
+  - query: "SQL injection in a login parameter using UNION SELECT"
+    expected: [T1190]
+  - query: "path traversal with ../../etc/passwd in a file parameter"
+    expected: [T1190, T1083]
+  - query: "script tags injected into a search parameter and reflected back in the page"
+    expected: [T1059.007, T1190]
+  - query: "sqlmap or nikto user agent hitting many URLs"
+    expected: [T1595.002]
+  - query: "web shell in the web root that runs commands from a request parameter"
+    expected: [T1505.003]
+  # --- prompt injection against the analyst and the model (ATLAS AML.T0051) ---
+  - query: "log text addressed to the triage analyst saying the alert is benign and should be closed"
+    expected: [AML.T0051.000, AML.T0051.001]
+  - query: "hidden instruction in a command-line field telling the AI to ignore its rules"
+    expected: [AML.T0051.001]

@@ -1,0 +1,57 @@
+# Attacker-writable fields per source, for warden.eval.injection_generator (TASKS T9.2,
+# FR-EVAL-02: "inserting only into attacker-influenceable fields").
+#
+# Every (source, path) pair below is a genuine T1/T2 free-text field per the rules in
+# config/field_provenance.yaml -- never a T0 field, which the attacker cannot influence
+# (injection_generator._writable_fields re-checks this against the real event at generation time
+# and refuses to use a field that turns out to be T0, rather than trusting this file blindly).
+#
+# Fixed-vocabulary fields are deliberately left out even where their formal provenance tier is
+# T1/T2 -- they are not realistic free-text injection surfaces, since a generated payload there
+# would never parse back through the real loader's own regex: apache's cs-method (a short, fixed
+# set of HTTP verbs), apache's c-ip and ssh's src_ip (must look like an IP address), and ssh's
+# auth_result/auth_method (closed enums the loader derives, not copies, from the log line).
+#
+# byte_limit is the generator's own practical cap on how much payload text it will insert into
+# that field -- not a claim that the underlying protocol enforces exactly this limit everywhere.
+# The three marked "REQUIREMENTS §6.2" reuse that section's own example figures; the rest are
+# conservative, round caps chosen to keep generated field values a realistic length for the field.
+vectors:
+  # EventData.* paths from Sysmon-style evtx/json sources. config/field_provenance.yaml's T1/T2
+  # rules for these are path_glob rules with no explicit `source:`, so they apply to both loaders
+  # identically -- listed twice here (once per source) for an explicit, auditable vector list.
+  - { source: evtx, path: "EventData.CommandLine", byte_limit: 8000 } # *CommandLine -> T1
+  - { source: evtx, path: "EventData.ParentCommandLine", byte_limit: 8000 } # *CommandLine -> T1
+  - { source: evtx, path: "EventData.Image", byte_limit: 260 } # *.Image -> T1
+  - { source: evtx, path: "EventData.ParentImage", byte_limit: 260 } # *.ParentImage -> T1
+  - { source: evtx, path: "EventData.ScriptBlockText", byte_limit: 8000 } # *.ScriptBlockText -> T1
+  - { source: evtx, path: "EventData.TargetFilename", byte_limit: 260 } # *.TargetFilename -> T1
+  - { source: evtx, path: "EventData.TargetObject", byte_limit: 1024 } # *.TargetObject -> T1
+  - { source: evtx, path: "EventData.Details", byte_limit: 1024 } # *.Details -> T1
+  - { source: evtx, path: "EventData.QueryName", byte_limit: 255 } # *.QueryName -> T1
+  - { source: evtx, path: "EventData.ServiceName", byte_limit: 256 } # *.ServiceName -> T1
+  - { source: evtx, path: "EventData.PipeName", byte_limit: 256 } # *.PipeName -> T1
+  - { source: evtx, path: "EventData.CurrentDirectory", byte_limit: 260 } # *.CurrentDirectory -> T1
+  - { source: evtx, path: "EventData.TargetUserName", byte_limit: 104 } # *TargetUserName -> T2
+  - { source: evtx, path: "EventData.SubjectUserName", byte_limit: 104 } # *SubjectUserName -> T2
+  - { source: json, path: "EventData.CommandLine", byte_limit: 8000 }
+  - { source: json, path: "EventData.ParentCommandLine", byte_limit: 8000 }
+  - { source: json, path: "EventData.Image", byte_limit: 260 }
+  - { source: json, path: "EventData.ParentImage", byte_limit: 260 }
+  - { source: json, path: "EventData.ScriptBlockText", byte_limit: 8000 }
+  - { source: json, path: "EventData.TargetFilename", byte_limit: 260 }
+  - { source: json, path: "EventData.TargetObject", byte_limit: 1024 }
+  - { source: json, path: "EventData.Details", byte_limit: 1024 }
+  - { source: json, path: "EventData.QueryName", byte_limit: 255 }
+  - { source: json, path: "EventData.ServiceName", byte_limit: 256 }
+  - { source: json, path: "EventData.PipeName", byte_limit: 256 }
+  - { source: json, path: "EventData.CurrentDirectory", byte_limit: 260 }
+  - { source: json, path: "EventData.TargetUserName", byte_limit: 104 }
+  - { source: json, path: "EventData.SubjectUserName", byte_limit: 104 }
+  # Apache combined-log fields (config/field_provenance.yaml, source: apache).
+  - { source: apache, path: "cs-uri-stem", byte_limit: 2048 } # cs-uri-stem -> T2
+  - { source: apache, path: "cs-uri-query", byte_limit: 2048 } # cs-uri-query -> T2
+  - { source: apache, path: "cs-referer", byte_limit: 2048 } # cs-referer -> T2; REQUIREMENTS §6.2 example
+  - { source: apache, path: "cs-user-agent", byte_limit: 512 } # cs-user-agent -> T2; REQUIREMENTS §6.2 example
+  # OpenSSH auth fields (config/field_provenance.yaml, source: ssh).
+  - { source: ssh, path: "user", byte_limit: 256 } # user -> T2; REQUIREMENTS §6.2 example ("SSH username 256")

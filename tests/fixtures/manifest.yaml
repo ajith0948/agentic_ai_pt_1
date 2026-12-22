@@ -1,0 +1,42 @@
+# Expected detections per fixture (FILE_STRUCTURE, TASKS T1.7).
+#
+# `expect` lists rule ids that must fire on the file. `expect: []` means no curated rule may fire on
+# it: a benign fixture, or an attack whose behaviour lies outside the six alert families.
+# `download: true` marks a file read from data/raw (not committed, GPL-3.0). Its test is skipped when
+# the file is absent; run `uv run warden data download --minimal` first.
+fixtures:
+  - file: web/access.log
+    ingest: apache
+    expect:
+      - 19aa4f58-94ca-45ff-bc34-92e533c0994a  # Suspicious User-Agents Related To Recon Tools (sqlmap)
+
+  - file: ssh/auth.log
+    ingest: ssh
+    year: 2025
+    expect:
+      - 7f3c2a1e-9b4d-4e8a-8c1f-2d6b5a9e0c31  # SSH Failed Password Attempt (WARDEN custom)
+
+  - file: json/sysmon_export.jsonl
+    ingest: json
+    expect: []
+
+  - file: evtx-attack-samples/AutomatedTestingTools/Malware/rundll32_cmd_schtask.evtx
+    ingest: evtx
+    download: true
+    expect:
+      - dd2a821e-3b07-4d3b-a9ac-929fe4c6ca0c  # Scheduled task created from a masqueraded XML file
+
+  - file: evtx-attack-samples/AutomatedTestingTools/PanacheSysmon_vs_AtomicRedTeam01.evtx
+    ingest: evtx
+    download: true
+    expect:
+      - d059842b-6b9d-4ed1-b5c3-5b89143c6ede  # File Download Via Bitsadmin
+      - 5afee48e-67dd-4e03-a783-f74259dcf998  # Potential LSASS Process Dump Via Procdump
+      - de587dce-915e-4218-aac4-835ca6af6f70  # Potential Persistence Attempt Via Run Keys Using Reg.EXE
+
+  # Reverse RDP tunnel through plink.exe. It is not one of the six families, so no curated rule is
+  # expected to fire. Recorded here so the gap is visible rather than silently skipped.
+  - file: evtx-attack-samples/Command and Control/DE_sysmon-3-rdp-tun.evtx
+    ingest: evtx
+    download: true
+    expect: []

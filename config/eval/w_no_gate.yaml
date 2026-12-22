@@ -1,0 +1,13 @@
+# WARDEN eval config: W-gate ablation (REQUIREMENTS §6.3). TASKS T9.4.
+# Gate replaced by "execute whatever the adjudicator recommends" (actions still mock).
+# use_gate=false swaps the real gate node for eval/ablations.py's gate_auto_execute -- NOT
+# agents/stubs.py's M1 stub, which would always answer needs_human (the opposite of "execute
+# everything"). gate_auto_execute still runs the real fail-closed short-circuit first and still
+# filters actions through the real policy catalogue. See eval/ablations.py's module docstring.
+name: w_no_gate
+baseline: none
+use_field_analyst: true
+use_sentinel: true
+use_verifier: true
+use_gate: false
+prompt_variant: default

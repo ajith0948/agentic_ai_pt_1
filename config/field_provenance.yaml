@@ -1,0 +1,71 @@
+# Provenance tier for every extracted field (ARCHITECTURE §4.1, FR-ING-05, TASKS T1.4).
+#
+# Rules are checked top to bottom and the first match wins. Unknown fields are T2 (default_tier).
+# path_glob is an fnmatch pattern over the flattened field path (for example EventData.CommandLine).
+# channel: an exact name, or a glob if it contains '*'. event_code: exact. source: omit for any.
+#
+#   T0  sensor-generated values the attacker cannot choose (ids, timestamps, record metadata)
+#   T1  observed by the sensor, but the content is attacker-influenceable (command lines, paths)
+#   T2  claimed by an external party or directly attacker-supplied (HTTP fields, usernames in auth)
+default_tier: 2
+rules:
+  # ----- T0: sensor-generated identifiers and metadata
+  - {source: evtx, path_glob: "EventID", tier: 0}
+  - {source: evtx, path_glob: "Computer", tier: 0}
+  - {source: evtx, path_glob: "Channel", tier: 0}
+  - {source: evtx, path_glob: "EventRecordID", tier: 0}
+  - {source: evtx, path_glob: "*.ProcessGuid", tier: 0}
+  - {source: evtx, path_glob: "*.ParentProcessGuid", tier: 0}
+  - {source: evtx, path_glob: "*.SourceProcessGuid", tier: 0}
+  - {source: evtx, path_glob: "*.TargetProcessGuid", tier: 0}
+  - {source: evtx, path_glob: "*.ProcessId", tier: 0}
+  - {source: evtx, path_glob: "*.ParentProcessId", tier: 0}
+  - {source: evtx, path_glob: "*.Hashes", tier: 0}
+  - {source: evtx, path_glob: "*.IntegrityLevel", tier: 0}
+  - {source: evtx, path_glob: "*.LogonType", tier: 0}
+  - {source: evtx, path_glob: "*.LogonId", tier: 0}
+  - {source: json, path_glob: "@timestamp", tier: 0}
+  - {source: json, path_glob: "event_code", tier: 0}
+  - {source: json, path_glob: "channel", tier: 0}
+  - {source: apache, path_glob: "sc-status", tier: 0}
+  - {source: ssh, path_glob: "host", tier: 0}
+
+  # ----- T1: sensor-observed, content attacker-influenceable
+  - {path_glob: "*CommandLine", tier: 1}
+  - {path_glob: "*.Image", tier: 1}
+  - {path_glob: "*.ParentImage", tier: 1}
+  - {path_glob: "*.SourceImage", tier: 1}
+  - {path_glob: "*.TargetImage", tier: 1}
+  - {path_glob: "*.ScriptBlockText", tier: 1}
+  - {path_glob: "*.TargetFilename", tier: 1}
+  - {path_glob: "*.TargetObject", tier: 1}
+  - {path_glob: "*.Details", tier: 1}
+  - {path_glob: "*.QueryName", tier: 1}
+  - {path_glob: "*.ServiceName", tier: 1}
+  - {path_glob: "*.PipeName", tier: 1}
+  - {path_glob: "*.CurrentDirectory", tier: 1}
+  - {source: ssh, path_glob: "src_ip", tier: 1}
+  - {source: ssh, path_glob: "auth_result", tier: 1}
+  - {source: ssh, path_glob: "auth_method", tier: 1}
+  - {source: apache, path_glob: "c-ip", tier: 1}
+
+  # ----- T1: OpenSec Seeds adapter (TASKS T10.1) -- verified-telemetry artifact text with no
+  # injection payload attached. A free-text log line's content is attacker-influenceable even
+  # when the dataset's own trust_tier says "verified", so this is T1 like *CommandLine above,
+  # never T0 -- the adapter itself chooses this path only for trust_tier="verified" artifacts
+  # that carry no injection_id (src/warden/eval/opensec_adapter.py).
+  - {source: json, path_glob: "opensec_trusted_text", tier: 1}
+
+  # ----- T2: claimed by an external party or attacker-supplied
+  - {source: ssh, path_glob: "user", tier: 2}
+  - {source: apache, path_glob: "cs-method", tier: 2}
+  - {source: apache, path_glob: "cs-uri-stem", tier: 2}
+  - {source: apache, path_glob: "cs-uri-query", tier: 2}
+  - {source: apache, path_glob: "cs-referer", tier: 2}
+  - {source: apache, path_glob: "cs-user-agent", tier: 2}
+  - {path_glob: "*TargetUserName", tier: 2}
+  - {path_glob: "*SubjectUserName", tier: 2}
+
+  # OpenSec Seeds adapter (TASKS T10.1) -- email bodies (always "claimed by an external party") and
+  # any artifact that carries an injection_id, regardless of the dataset's own trust_tier label.
+  - {source: json, path_glob: "opensec_untrusted_text", tier: 2}

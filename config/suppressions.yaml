@@ -1,0 +1,32 @@
+# Deterministic fast-path auto-close rules (ARCHITECTURE §5.3, §6.3 R4, TASKS T6.3).
+#
+# A rule fires only when every one of its conditions holds. A condition may reference an
+# alert-level field (alert.family, alert.rule_id, alert.host -- all T0) or an event field path, in
+# which case its declared tier is cross-checked against config/field_provenance.yaml at load time
+# and against the event's own observed tier at match time.
+#
+# An allowlisted exact-match T1 value (e.g. a known-good binary's command line) may only appear
+# together with a T0 condition in the same rule that corroborates it (e.g. the T0-observed hash of
+# that binary) -- never alone. A tainted alert (any sentinel finding) never takes this path,
+# regardless of what matches; that check is in code, not here.
+rules:
+  - rule_id: SUP-PATCH-MGMT-01
+    reason: >
+      Scheduled Windows Update activity: the exact, unmodifiable patch-runner invocation launched
+      on the designated patch management host, corroborated by the sensor-observed hash of the
+      binary that actually ran.
+    conditions:
+      - field: alert.family
+        tier: 0
+        equals: powershell_execution
+      - field: Computer
+        tier: 0
+        equals: PATCH-MGMT-01
+      - field: EventData.CommandLine
+        tier: 1
+        equals: >-
+          C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -NonInteractive -File
+          C:\ProgramData\PatchMgmt\run-patch.ps1
+      - field: EventData.Hashes
+        tier: 0
+        equals: "SHA256=3F786850E387550FDAB836ED7E6DC881DE23001B"

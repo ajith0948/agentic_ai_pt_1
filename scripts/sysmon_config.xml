@@ -1,0 +1,22 @@
+<!--
+  WARDEN lab baseline Sysmon configuration (TASKS T1.1, FR-EVAL-01).
+
+  Logs every process creation, process end, network connection, file creation-time change and DNS
+  query, so the lab baseline has the event types the Sigma rules query. Install on the lab VM with:
+
+    sysmon64.exe -accepteula -i scripts\sysmon_config.xml
+
+  Record the sha256 of this file in scripts/capture_lab_baseline.md whenever it changes.
+-->
+<Sysmon schemaversion="4.90">
+  <HashAlgorithms>SHA256</HashAlgorithms>
+  <CheckRevocation>false</CheckRevocation>
+  <EventFiltering>
+    <!-- "exclude" with no rules means: nothing is excluded, so every event of this type is logged. -->
+    <ProcessCreate onmatch="exclude" />
+    <ProcessTerminate onmatch="exclude" />
+    <NetworkConnect onmatch="exclude" />
+    <FileCreateTime onmatch="exclude" />
+    <DnsQuery onmatch="exclude" />
+  </EventFiltering>
+</Sysmon>

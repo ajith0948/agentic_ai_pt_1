@@ -1,0 +1,33 @@
+# Explicit provider policy (2026-10-25 "final completion" directive; TECH_DECISIONS ADR-020).
+#
+# For every processing stage: the providers it is ALLOWED to use. The automatic-processing
+# preflight (governance/provider_policy.py) compares this with the routes that are actually active
+# -- the provider chains in config/models.yaml, the KB embedding route the effective settings
+# select, and any threat-intel keys handed to the intel server -- and refuses to process anything
+# if an active route names a provider listed nowhere here, or a cloud route lacks its credential.
+# A cloud API key that no active route uses is NOT a reason to block: key presence alone proves
+# nothing about where a call goes.
+#
+# Today every stage is local. A hybrid setup is a deliberate, two-step change: add the cloud
+# provider to the stage's chain in config/models.yaml AND list it for that stage here (and
+# configure its key). Neither edit alone enables anything, and a provider is never reached as an
+# unlisted fallback.
+stages:
+  field_analyst: [ollama]
+  behavioral_analyst: [ollama]
+  adjudicator: [ollama]
+  # Query embeddings for kb.search. Local `embeddings_local` role (Ollama nomic-embed-text) when
+  # WARDEN_KB_LOCAL_ONLY is on; the production `embeddings` role (Gemini) otherwise, which this
+  # policy does not allow.
+  kb_retrieval: [ollama]
+  # The Groq Prompt Guard classifier is not wired into the triage graph (agents/sentinel_node.py
+  # runs the deterministic rules only), so no provider is active for this stage. Listing nothing
+  # keeps it that way if someone wires it in without deciding to permit a cloud call.
+  injection_classifier: []
+  # VirusTotal / AbuseIPDB lookups. Allowed only if their keys are set AND listed here.
+  threat_intel: []
+
+# The local KB index automatic processing may use when WARDEN_KB_LOCAL_ONLY is on: the enriched
+# index (Recall@5 0.88 vs 0.80 baseline). The Gemini-embedded production index and the baseline
+# local index stay on disk, untouched.
+kb_local_index: enriched

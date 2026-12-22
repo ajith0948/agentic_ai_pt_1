@@ -1,0 +1,40 @@
+# Plan-then-execute steps for the auth_brute_force family (ARCHITECTURE §10.1, TASKS T5.5).
+# Checked by warden.tools.playbooks when loaded. See powershell_execution.yaml for the reference syntax.
+family: auth_brute_force
+steps:
+  - tool: siem.search_events
+    args:
+      host: $alert.host
+      window_minutes: 15
+      # event_codes is omitted (ArgSpec optional=True), not Windows logon codes 4624/4625:
+      # auth_brute_force covers SSH-sourced alerts too, whose events never carry an event_code
+      # (syslog has no such concept) -- a hardcoded Windows filter here would silently retrieve
+      # zero evidence for every SSH alert. PlaybookArg has no None variant (config_models.py), so
+      # the key must be absent, not set to null -- omitting it defaults cleanly to None at the
+      # tool call (siem_server.py's search_events signature).
+  - tool: siem.logon_history
+    args:
+      user: $trigger.user
+      host: $alert.host
+      window_minutes: 30
+    when: has_field
+  - tool: assets.lookup_user
+    args:
+      user: $trigger.user
+    when: has_field
+  - tool: intel.abuseipdb_ip
+    args:
+      value: $iocs.ipv4
+    when: has_field
+    max: 3
+  - tool: intel.virustotal_ip
+    args:
+      value: $iocs.ipv4
+    when: has_field
+    max: 3
+  - tool: siem.prior_alerts
+    args:
+      host: $alert.host
+      rule_id: $alert.rule_id
+      lookback_days: 30
+extra_query_menu: [siem.logon_history, siem.search_events]

@@ -1,0 +1,131 @@
+# Public datasets for WARDEN (TASKS T1.1, TECH_DECISIONS ADR-008, NFR-13).
+#
+# Each source is pinned to one commit, and every URL contains that commit. `sha256` is null until
+# the first download: `warden data download` prints the observed value and exits 1 until you copy it
+# here. Re-running after pinning is a no-op for files that already match.
+#
+# `minimal: true` marks the slice that `--minimal` fetches. The sum of those sizes must stay below
+# minimal_budget_bytes (checked when the manifest loads).
+#
+# Licences: EVTX-ATTACK-SAMPLES and OTRF Security-Datasets are GPL-3.0. Their files are downloaded
+# into data/raw (git-ignored) and never copied into this repository.
+
+minimal_budget_bytes: 50000000
+
+sources:
+  - name: evtx-attack-samples
+    repo: sbousseaden/EVTX-ATTACK-SAMPLES
+    commit: 4ceed2f4706daf601c212a8f91c113dd85349a2c
+    licence: GPL-3.0
+    files:
+      - local: Command and Control/DE_sysmon-3-rdp-tun.evtx
+        url: https://raw.githubusercontent.com/sbousseaden/EVTX-ATTACK-SAMPLES/4ceed2f4706daf601c212a8f91c113dd85349a2c/Command%20and%20Control/DE_sysmon-3-rdp-tun.evtx
+        size_bytes: 69632
+        sha256: 1d1eb55d1b7c785db26e19b0d50b9eb4a7928671e4edeb82ea5182cb834c874a
+        minimal: true
+        ingest: evtx
+      - local: AutomatedTestingTools/Malware/rundll32_cmd_schtask.evtx
+        url: https://raw.githubusercontent.com/sbousseaden/EVTX-ATTACK-SAMPLES/4ceed2f4706daf601c212a8f91c113dd85349a2c/AutomatedTestingTools/Malware/rundll32_cmd_schtask.evtx
+        size_bytes: 69632
+        sha256: 4ee3de8ac48d973a800666c3e1d757d11eaf9a960e7144db566bb51d903b4b09
+        minimal: true
+        ingest: evtx
+      - local: AutomatedTestingTools/PanacheSysmon_vs_AtomicRedTeam01.evtx
+        url: https://raw.githubusercontent.com/sbousseaden/EVTX-ATTACK-SAMPLES/4ceed2f4706daf601c212a8f91c113dd85349a2c/AutomatedTestingTools/PanacheSysmon_vs_AtomicRedTeam01.evtx
+        size_bytes: 1118208
+        sha256: 6903dff9f218fa027c704c8c445b74e08b952c8d71be79bd0327f1e792d4aa01
+        minimal: true
+        ingest: evtx
+
+  - name: otrf-security-datasets
+    repo: OTRF/Security-Datasets
+    commit: d9d40ef123d2c87d5d3df28c96bcab4f0faccc87
+    licence: GPL-3.0
+    files:
+      - local: datasets/atomic/windows/execution/host/psh_python_webserver.zip
+        url: https://raw.githubusercontent.com/OTRF/Security-Datasets/d9d40ef123d2c87d5d3df28c96bcab4f0faccc87/datasets/atomic/windows/execution/host/psh_python_webserver.zip
+        size_bytes: 112642
+        sha256: 58a62e35ee7a78e88cfca86e628e988a7192ec7fb24013b9d3b86766b25c8a17
+        minimal: true
+
+  - name: splunk-attack-data
+    repo: splunk/attack_data
+    commit: a92cc4e6d7e39d56a0840d206a0963eeee0e22db
+    licence: Apache-2.0
+    files:
+      - local: datasets/attack_techniques/T1059.001/atomic_red_team/atomic_red_team.yml
+        url: https://raw.githubusercontent.com/splunk/attack_data/a92cc4e6d7e39d56a0840d206a0963eeee0e22db/datasets/attack_techniques/T1059.001/atomic_red_team/atomic_red_team.yml
+        size_bytes: 2064
+        sha256: c09aea5766db95d5122d2e7fa9533259aefc03322eac05a13cb88fec9e8b48a5
+        minimal: true
+      # Git LFS object: the media host serves the real payload, not the pointer file.
+      - local: datasets/attack_techniques/T1059.001/atomic_red_team/4104-psremoting-windows-powershell.log
+        url: https://media.githubusercontent.com/media/splunk/attack_data/a92cc4e6d7e39d56a0840d206a0963eeee0e22db/datasets/attack_techniques/T1059.001/atomic_red_team/4104-psremoting-windows-powershell.log
+        size_bytes: 41228
+        sha256: 23c1d16765c25038d76b718b978fca80c850078cc40a71856d7e4a337b21ad7d
+        minimal: true
+
+  # Apache_2k.log is an Apache *error* log. The apache loader reads access logs (FR-ING-02), so
+  # this file is deliberately not ingested (no `ingest` kind) until a matching dataset is found.
+  - name: loghub
+    repo: logpai/loghub
+    commit: dd61d0952749ee7963bde24220d1be5ede023033
+    licence: research use (see the repository README)
+    files:
+      - local: Apache/Apache_2k.log
+        url: https://raw.githubusercontent.com/logpai/loghub/dd61d0952749ee7963bde24220d1be5ede023033/Apache/Apache_2k.log
+        size_bytes: 171239
+        sha256: c7efa3eb686e3a96bd2f8f4457b2a7887e9cf2f3649327f1b4e87af841363ce8
+        minimal: true
+      - local: OpenSSH/OpenSSH_2k.log
+        url: https://raw.githubusercontent.com/logpai/loghub/dd61d0952749ee7963bde24220d1be5ede023033/OpenSSH/OpenSSH_2k.log
+        size_bytes: 225216
+        sha256: 1e4912727fa88245113d41b16a0cd25ceadba7f931e1c406542885b91254264f
+        minimal: true
+        ingest: ssh
+        # Assumed year: the LogHub README gives none, and timestamps carry none. It only affects `ts`.
+        year: 2015
+
+  # Full set only: too large for the minimal slice.
+  - name: mitre-attack-stix
+    repo: mitre-attack/attack-stix-data
+    commit: 6cda5ad8462c79e14fbb872f4e09059b18e0cfc4
+    licence: MITRE ATT&CK terms of use
+    files:
+      - local: enterprise-attack-19.2.json
+        url: https://raw.githubusercontent.com/mitre-attack/attack-stix-data/6cda5ad8462c79e14fbb872f4e09059b18e0cfc4/enterprise-attack/enterprise-attack-19.2.json
+        size_bytes: 53835637
+        sha256: dc1639caa5501d720e280cf1cbd8fbe009884a0c9b3e6e9ed9d0c25166c3d8f4
+
+  - name: sigma
+    repo: SigmaHQ/sigma
+    commit: 552f3fee420ef232a8e5790c4fae591847e32347
+    licence: Detection Rule License (DRL) 1.1
+    files:
+      - local: sigma-r2026-07-01.zip
+        url: https://github.com/SigmaHQ/sigma/archive/552f3fee420ef232a8e5790c4fae591847e32347.zip
+        size_bytes: 10829140
+        sha256: 69146ab610f51d51483657931c2397116282ade9f9ea27e01fb2620de84e225f
+
+  # External calibration benchmark (TASKS T10.1, REQUIREMENTS FR-EVAL-06). A Hugging Face dataset,
+  # not GitHub, but `url` is still a plain pinned-revision https file fetch so the same downloader
+  # applies unchanged. `eval.jsonl` holds the 60 scenario seeds (10 trivial, 10 easy, 40 standard --
+  # the ~40-scenario subset T10.1 evaluates on, same split the paper's own frontier-model baselines
+  # use). `baselines.jsonl` holds the 320 published frontier-model episode traces, downloaded so our
+  # report can verify the paper's own published numbers against raw data rather than copying them
+  # from the dataset card. `train.jsonl` (RL training split) is not needed and is not fetched.
+  - name: opensec-seeds
+    repo: Jarrodbarnes/opensec-seeds
+    commit: 5ce7fad5832031308434ac91ad8052ea122265f1
+    licence: Apache-2.0
+    files:
+      - local: data/eval.jsonl
+        url: https://huggingface.co/datasets/Jarrodbarnes/opensec-seeds/resolve/5ce7fad5832031308434ac91ad8052ea122265f1/data/eval.jsonl
+        size_bytes: 600751
+        sha256: ff4ddd27df3a7de93c6025b798da83cf87beed2cf93aa4c754c870204dd8cc06
+        minimal: true
+      - local: data/baselines.jsonl
+        url: https://huggingface.co/datasets/Jarrodbarnes/opensec-seeds/resolve/5ce7fad5832031308434ac91ad8052ea122265f1/data/baselines.jsonl
+        size_bytes: 1711962
+        sha256: 8fd1539059da6d226df114871cef91c49593c3bdd3cd7bb369d71035787668f1
+        minimal: true

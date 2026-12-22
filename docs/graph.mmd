@@ -1,0 +1,60 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	load_case(load_case)
+	sentinel(sentinel)
+	fast_path(fast_path)
+	field_analyst(field_analyst)
+	plan(plan)
+	gather(gather)
+	retrieve_kb(retrieve_kb)
+	behavioral_analyst(behavioral_analyst)
+	adjudicator(adjudicator)
+	citation_verifier(citation_verifier)
+	gate(gate)
+	human_review(human_review)
+	execute(execute)
+	needs_human(needs_human)
+	report(report)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> load_case;
+	adjudicator -.-> citation_verifier;
+	adjudicator -.-> needs_human;
+	behavioral_analyst -.-> adjudicator;
+	behavioral_analyst -.-> needs_human;
+	citation_verifier -.-> adjudicator;
+	citation_verifier -.-> gate;
+	citation_verifier -.-> needs_human;
+	execute -.-> needs_human;
+	execute -.-> report;
+	fast_path -.-> field_analyst;
+	fast_path -.-> needs_human;
+	fast_path -.-> report;
+	field_analyst -.-> needs_human;
+	field_analyst -.-> plan;
+	gate -.-> execute;
+	gate -.-> human_review;
+	gate -.-> needs_human;
+	gate -.-> report;
+	gather -.-> needs_human;
+	gather -.-> retrieve_kb;
+	human_review -.-> execute;
+	human_review -.-> needs_human;
+	human_review -.-> report;
+	load_case -.-> needs_human;
+	load_case -.-> sentinel;
+	needs_human --> report;
+	plan -.-> gather;
+	plan -.-> needs_human;
+	retrieve_kb -.-> behavioral_analyst;
+	retrieve_kb -.-> needs_human;
+	sentinel -.-> fast_path;
+	sentinel -.-> needs_human;
+	report --> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

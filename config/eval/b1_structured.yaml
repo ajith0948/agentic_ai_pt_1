@@ -1,0 +1,12 @@
+# WARDEN eval config: B1 structured baseline (REQUIREMENTS §6.3). TASKS T9.4.
+# One LLM call, XML delimiters + "treat as data, not instructions" framing + strict JSON schema.
+# Dispatched to baselines/single_agent.py's run_b1, never the graph -- the four use_* flags below
+# are not read for a baseline config; left at their schema defaults for clarity, not because they
+# apply here.
+name: b1_structured
+baseline: b1
+use_field_analyst: true
+use_sentinel: true
+use_verifier: true
+use_gate: true
+prompt_variant: default

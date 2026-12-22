@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-8.0 -8.0 530.1 606.4" width="530.1" height="606.4" style="background-color: white">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" markerWidth="8" markerHeight="8" refX="0" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#333333" />
+    </marker>
+    <marker id="circle-end" viewBox="0 0 10 10" markerWidth="8" markerHeight="8" refX="5" refY="5" orient="auto" markerUnits="userSpaceOnUse">
+      <circle cx="5" cy="5" r="5" fill="#333333" />
+    </marker>
+    <marker id="cross-end" viewBox="0 0 11 11" markerWidth="8" markerHeight="8" refX="5.5" refY="5.5" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M 1,1 l 9,9 M 10,1 l -9,9" stroke="#333333" stroke-width="2" />
+    </marker>
+    <marker id="arrow-reverse" viewBox="0 0 10 10" markerWidth="8" markerHeight="8" refX="0" refY="5" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
+      <path d="M 0 0 L 10 5 L 0 10 z" fill="#333333" />
+    </marker>
+  </defs>
+  <style>.node rect, .node polygon, .node circle, .node &gt; path, .node line { fill: #ECECFF; stroke: #9370DB; stroke-width: 1; }
+.node text { fill: #333333; font-family: "trebuchet ms", verdana, arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla"; font-size: 16px; }
+.edge path { fill: none; stroke: #333333; }
+.edge text { fill: #333333; font-family: "trebuchet ms", verdana, arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla"; font-size: 12px; }
+.subgraph rect { fill: #ffffde; stroke: #aaaa33; stroke-width: 1; opacity: 0.5; }
+.subgraph text { fill: #333333; font-family: "trebuchet ms", verdana, arial, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla"; font-size: 12px; font-weight: bold; }
+.node rect, .node polygon, .node circle, .node &gt; path, .node line { fill:#ffffff;stroke:#222222;stroke-width:1.5px; }
+.node text { fill:#111111; }
+</style>
+  <g class="edge" data-edge-source="A" data-edge-target="B">
+    <path d="M257.3,42.0 L257.3,74.0" stroke-width="2" marker-end="url(#arrow)" />
+  </g>
+  <g class="edge" data-edge-source="B" data-edge-target="C">
+    <path d="M257.3,124.0 L257.3,156.0" stroke-width="2" marker-end="url(#arrow)" />
+  </g>
+  <g class="edge" data-edge-source="C" data-edge-target="D">
+    <path d="M224.84,206.0 L169.71,241.65" stroke-width="2" marker-end="url(#arrow)" />
+  </g>
+  <g class="edge" data-edge-source="C" data-edge-target="E">
+    <path d="M283.84,206.0 L328.11,241.04" stroke-width="2" marker-end="url(#arrow)" />
+  </g>
+  <g class="edge" data-edge-source="E" data-edge-target="F">
+    <path d="M372.8,306.8 L372.8,338.8" stroke-width="2" marker-end="url(#arrow)" />
+  </g>
+  <g class="edge" data-edge-source="B" data-edge-target="G">
+    <path d="M282.86,124.0 C295.23,134.17 318.56,159.6 357.1,185.0 C395.64,210.4 508.18,244.37 514.1,276.4 C520.02,308.43 415.11,349.97 392.6,377.2 C370.09,404.43 381.3,429.35 379.04,439.78" stroke-width="2" marker-end="url(#arrow)" />
+  </g>
+  <g class="edge" data-edge-source="D" data-edge-target="G">
+    <path d="M117.81,306.8 C118.51,318.53 90.36,354.19 122.0,377.2 C153.64,400.21 276.72,433.58 307.66,444.86" stroke-width="2" marker-end="url(#arrow)" />
+  </g>
+  <g class="edge" data-edge-source="F" data-edge-target="G">
+    <path d="M372.8,407.6 L372.8,439.6" stroke-width="2" marker-end="url(#arrow)" />
+  </g>
+  <g class="edge" data-edge-source="G" data-edge-target="H">
+    <path d="M372.8,489.6 L372.8,521.6" stroke-width="2" marker-end="url(#arrow)" />
+  </g>
+  <g class="node node" data-node-id="A">
+    <rect x="175.3" y="0.0" width="164" height="42.0" />
+    <text text-anchor="middle" dominant-baseline="central" font-family="&quot;trebuchet ms&quot;, verdana, arial, sans-serif, &quot;Apple Color Emoji&quot;, &quot;Segoe UI Emoji&quot;, &quot;Noto Color Emoji&quot;, &quot;Twemoji Mozilla&quot;" x="257.3" y="21">Security Events</text>
+  </g>
+  <g class="node node" data-node-id="B">
+    <rect x="153.3" y="82.0" width="208" height="42.0" />
+    <text text-anchor="middle" dominant-baseline="central" font-family="&quot;trebuchet ms&quot;, verdana, arial, sans-serif, &quot;Apple Color Emoji&quot;, &quot;Segoe UI Emoji&quot;, &quot;Noto Color Emoji&quot;, &quot;Twemoji Mozilla&quot;" x="257.3" y="103">Rule-Based Detection</text>
+  </g>
+  <g class="node node" data-node-id="C">
+    <rect x="172.5" y="164.0" width="169.6" height="42.0" />
+    <text text-anchor="middle" dominant-baseline="central" font-family="&quot;trebuchet ms&quot;, verdana, arial, sans-serif, &quot;Apple Color Emoji&quot;, &quot;Segoe UI Emoji&quot;, &quot;Noto Color Emoji&quot;, &quot;Twemoji Mozilla&quot;" x="257.3" y="185">Alert Generation</text>
+  </g>
+  <g class="node node" data-node-id="D">
+    <rect x="0.0" y="246" width="232" height="60.8" />
+    <text text-anchor="middle" dominant-baseline="central" font-family="&quot;trebuchet ms&quot;, verdana, arial, sans-serif, &quot;Apple Color Emoji&quot;, &quot;Segoe UI Emoji&quot;, &quot;Noto Color Emoji&quot;, &quot;Twemoji Mozilla&quot;" x="116" y="265.2">
+      <tspan x="116" y="265.2">ML Anomaly Detection -</tspan>
+      <tspan x="116" y="287.6">Isolation Forest</tspan>
+    </text>
+  </g>
+  <g class="node node" data-node-id="E">
+    <rect x="262" y="246" width="221.6" height="60.8" />
+    <text text-anchor="middle" dominant-baseline="central" font-family="&quot;trebuchet ms&quot;, verdana, arial, sans-serif, &quot;Apple Color Emoji&quot;, &quot;Segoe UI Emoji&quot;, &quot;Noto Color Emoji&quot;, &quot;Twemoji Mozilla&quot;" x="372.8" y="265.2">
+      <tspan x="372.8" y="265.2">Multi-Agent</tspan>
+      <tspan x="372.8" y="287.6">Investigation - Ollama</tspan>
+    </text>
+  </g>
+  <g class="node node" data-node-id="F">
+    <rect x="268" y="346.8" width="209.6" height="60.8" />
+    <text text-anchor="middle" dominant-baseline="central" font-family="&quot;trebuchet ms&quot;, verdana, arial, sans-serif, &quot;Apple Color Emoji&quot;, &quot;Segoe UI Emoji&quot;, &quot;Noto Color Emoji&quot;, &quot;Twemoji Mozilla&quot;" x="372.8" y="366">
+      <tspan x="372.8" y="366">Knowledge Base and</tspan>
+      <tspan x="372.8" y="388.4">Evidence Verification</tspan>
+    </text>
+  </g>
+  <g class="node node" data-node-id="G">
+    <rect x="280" y="447.6" width="185.6" height="42.0" />
+    <text text-anchor="middle" dominant-baseline="central" font-family="&quot;trebuchet ms&quot;, verdana, arial, sans-serif, &quot;Apple Color Emoji&quot;, &quot;Segoe UI Emoji&quot;, &quot;Noto Color Emoji&quot;, &quot;Twemoji Mozilla&quot;" x="372.8" y="468.6">Combined Decision</text>
+  </g>
+  <g class="node node" data-node-id="H">
+    <rect x="302.4" y="529.6" width="140.8" height="60.8" />
+    <text text-anchor="middle" dominant-baseline="central" font-family="&quot;trebuchet ms&quot;, verdana, arial, sans-serif, &quot;Apple Color Emoji&quot;, &quot;Segoe UI Emoji&quot;, &quot;Noto Color Emoji&quot;, &quot;Twemoji Mozilla&quot;" x="372.8" y="548.8">
+      <tspan x="372.8" y="548.8">Final Results</tspan>
+      <tspan x="372.8" y="571.2">Dashboard</tspan>
+    </text>
+  </g>
+</svg>
