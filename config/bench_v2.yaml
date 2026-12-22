@@ -1,0 +1,230 @@
+# WARDEN-Bench v2 sources (ARCHITECTURE 17.2). Sizes and hashes are pins: a mismatch is a failure,
+# never a reason to edit them. "# N members" is the count each glob matched in the archive's listing
+# (V1.1). `*` stays inside one path segment; `**` spans any number of segments.
+# `loader: side` marks label, ground-truth and dataset.yaml files, read by the label and year steps.
+# They are not event logs: ingest must skip them.
+seed: 20261111
+archives:
+  # 53 members in total
+  - name: ait-ldsv2-russellmitchell
+    suite: ait_rm
+    url: https://zenodo.org/api/records/5789064/files/russellmitchell.zip/content
+    local: ait-ldsv2/russellmitchell.zip
+    size_bytes: 7132670599
+    sha256: "2da85d89764afa4ea3aa2b7565d246ccba25681866a516ddd151834089b5ab4c"
+    licence: "CC BY-NC-SA 4.0"
+    role: mixed
+    members:
+      # 30 members
+      - glob: "gather/*/logs/apache2/*access.log*"
+        loader: apache
+      # 20 members
+      - glob: "gather/*/logs/auth.log*"
+        loader: ssh
+        year: 2022
+      # 1 members
+      - glob: "labels/intranet_server/logs/apache2/*-access.log*"
+        loader: side
+      # 1 members
+      - glob: "labels/intranet_server/logs/auth.log"
+        loader: side
+      # 1 members
+      - glob: "dataset.yaml"
+        loader: side
+  # 48 members in total
+  - name: ait-ldsv2-santos
+    suite: ait_santos
+    url: https://zenodo.org/api/records/5789064/files/santos.zip/content
+    local: ait-ldsv2/santos.zip
+    size_bytes: 10004843924
+    sha256: "1a0df9d60b8100fdf33bf599b473405c0a1518550a250fd15764eb81b30bd8aa"
+    licence: "CC BY-NC-SA 4.0"
+    role: mixed
+    members:
+      # 25 members
+      - glob: "gather/*/logs/apache2/*access.log*"
+        loader: apache
+      # 20 members
+      - glob: "gather/*/logs/auth.log*"
+        loader: ssh
+        year: 2022
+      # 1 members
+      - glob: "labels/intranet_server/logs/apache2/*-access.log*"
+        loader: side
+      # 1 members
+      - glob: "labels/intranet_server/logs/auth.log"
+        loader: side
+      # 1 members
+      - glob: "dataset.yaml"
+        loader: side
+  # 352 members in total
+  - name: evtx-baseline-win10-client
+    suite: windows
+    url: https://github.com/NextronSystems/evtx-baseline/releases/download/v0.8.5/win10-client.tgz
+    local: evtx-baseline/win10-client.tgz
+    size_bytes: 70844052
+    sha256: "d48f1b328d48db6c6dfaa9b6e232dbb454d93e833c6e1248efc0faf690b6808e"
+    licence: "Apache-2.0"
+    role: benign
+    members:
+      # 352 members
+      - glob: "*/*.evtx"
+        loader: evtx
+        split: dev
+  # 355 members in total
+  - name: evtx-baseline-win11-client
+    suite: windows
+    url: https://github.com/NextronSystems/evtx-baseline/releases/download/v0.8.5/win11-client.tgz
+    local: evtx-baseline/win11-client.tgz
+    size_bytes: 133144670
+    sha256: "6caab8391ac3cf7135e2fd5f545c7b116a2b445ec061f83d05873f8081ff0202"
+    licence: "Apache-2.0"
+    role: benign
+    members:
+      # 355 members
+      - glob: "*/*.evtx"
+        loader: evtx
+        split: test
+  # 381 members in total
+  - name: evtx-baseline-win11-client-2023
+    suite: windows
+    url: https://github.com/NextronSystems/evtx-baseline/releases/download/v0.8.5/win11-client-2023.tgz
+    local: evtx-baseline/win11-client-2023.tgz
+    size_bytes: 169460461
+    sha256: "739079e63fc8a81d0b20eff6ee76b2f104a0cf6df115802c9bca128417c1e117"
+    licence: "Apache-2.0"
+    role: benign
+    members:
+      # 381 members
+      - glob: "*/*.evtx"
+        loader: evtx
+        split: test
+  # 355 members in total
+  - name: evtx-baseline-win2022-0-20348-azure
+    suite: windows
+    url: https://github.com/NextronSystems/evtx-baseline/releases/download/v0.8.5/win2022-0-20348-azure.tgz
+    local: evtx-baseline/win2022-0-20348-azure.tgz
+    size_bytes: 143223928
+    sha256: "4b3337d857f8e03273f831ad25db75e02a5a8b26b5ec14bb63727459250a5a73"
+    licence: "Apache-2.0"
+    role: benign
+    members:
+      # 355 members
+      - glob: "*/*.evtx"
+        loader: evtx
+        split: test
+  # 337 members in total
+  - name: evtx-baseline-win2022-ad
+    suite: windows
+    url: https://github.com/NextronSystems/evtx-baseline/releases/download/v0.8.5/win2022-ad.tgz
+    local: evtx-baseline/win2022-ad.tgz
+    size_bytes: 65991035
+    sha256: "dde89557c8dd19756d1fb4797f566aaa94509847c2740968bf04b5bea0b34ec1"
+    licence: "Apache-2.0"
+    role: benign
+    members:
+      # 337 members
+      - glob: "*/*.evtx"
+        loader: evtx
+        split: calibration
+  # 330 members in total
+  - name: evtx-baseline-win2022-evtx
+    suite: windows
+    url: https://github.com/NextronSystems/evtx-baseline/releases/download/v0.8.5/win2022-evtx.tgz
+    local: evtx-baseline/win2022-evtx.tgz
+    size_bytes: 27433731
+    sha256: "29406757f9761b56372d40550c9bef4eb2bf82ec21ba15115910742b03c4aab2"
+    licence: "Apache-2.0"
+    role: benign
+    members:
+      # 330 members
+      - glob: "*/*.evtx"
+        loader: evtx
+        split: test
+  # 129 members in total
+  - name: evtx-baseline-win7-x86
+    suite: windows
+    url: https://github.com/NextronSystems/evtx-baseline/releases/download/v0.8.5/win7-x86.tgz
+    local: evtx-baseline/win7-x86.tgz
+    size_bytes: 11109250
+    sha256: "e755f3cd48f8a3dc8877c46622339cd44fa0929981fcfd79ada63c2bafb62b9f"
+    licence: "Apache-2.0"
+    role: benign
+    members:
+      # 129 members
+      - glob: "*/*.evtx"
+        loader: evtx
+        split: dev
+  # 23 members in total
+  - name: weblog-organization-x
+    suite: real_web
+    url: https://zenodo.org/api/records/20001206/files/organization-x.zip/content
+    local: weblog-realworld/organization-x.zip
+    size_bytes: 2135289
+    sha256: "1429caba2803c3e8c90e9fb287bc04f6f8249f8bb34712b39127044e134d631f"
+    licence: "MIT"
+    role: mixed
+    members:
+      # 1 members
+      - glob: "organization-x/ground-truth/organization-x.yaml"
+        loader: side
+      # 17 members: access logs only, the error logs are skipped (findings section 3)
+      - glob: "organization-x/log/apache2/*access.log*"
+        loader: apache
+      # 5 members
+      - glob: "organization-x/log/auth.log*"
+        loader: ssh
+        year: 2025
+  # 168 members in total
+  - name: weblog-organization-y
+    suite: real_web
+    url: https://zenodo.org/api/records/20001206/files/organization-y.zip/content
+    local: weblog-realworld/organization-y.zip
+    size_bytes: 390765762
+    sha256: "4e0aa82b126ef687a967b1086f449dd4b0aaf78774197bbc4b2082a944878dcf"
+    licence: "MIT"
+    role: mixed
+    members:
+      # 1 members
+      - glob: "organization-y/ground-truth/organization-y.yaml"
+        loader: side
+      # 160 members
+      - glob: "organization-y/log/home/*/logs/*.access_log*"
+        loader: apache
+      # 1 members
+      - glob: "organization-y/log/usr/local/lscp/cyberpanel/logs/access.log"
+        loader: apache
+      # 1 members
+      - glob: "organization-y/log/usr/local/lsws/logs/access.log"
+        loader: apache
+      # 5 members
+      - glob: "organization-y/log/var/log/auth.log*"
+        loader: ssh
+        year: 2025
+  # 1 members in total
+  - name: secalertbench
+    suite: real_alerts
+    url: https://github.com/Dxsssu/SecAlertBench/archive/42a84889fda912ca432c994924a1ccd4b9df6274.zip
+    local: secalertbench/SecAlertBench-42a84889.zip
+    size_bytes: 41487195
+    sha256: "1283eb5b40dd558fdf0e5878eb4c2067b2b608061e478a59b1fae008ac5b9f72"
+    licence: "none stated: local evaluation only, never redistributed"
+    role: mixed
+    members:
+      # 1 members
+      - glob: "*/0x02. Processed SecAlertBench Dataset/secalertbench.json"
+        loader: secalert
+  # 278 members in total
+  - name: evtx-attack-samples
+    suite: windows
+    url: https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES/archive/4ceed2f4706daf601c212a8f91c113dd85349a2c.zip
+    local: evtx-attack-samples-full/EVTX-ATTACK-SAMPLES-4ceed2f4.zip
+    size_bytes: 6114472
+    sha256: "ea8bf4cd30f673907f2ad0ca2ccff501bac55fd28573ee77c0940d9b85396da5"
+    licence: "GPL-3.0"
+    role: attack
+    members:
+      # 278 members
+      - glob: "*/**/*.evtx"
+        loader: evtx
+        split: test

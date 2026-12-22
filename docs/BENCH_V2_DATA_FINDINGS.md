@@ -202,7 +202,7 @@ The number of alerts these files and the benign baseline produce is not known un
 
 ## 6. Disk
 
-D: has 18 GB free. The archives stay where they are.
+D: had 18 GB free after the downloads (174 GB on 2026-12-22). The archives stay where they are.
 
 | Step | Expected growth | Rule |
 |---|---|---|

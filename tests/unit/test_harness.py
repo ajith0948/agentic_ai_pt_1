@@ -8,6 +8,7 @@ ever building a router, broker or cassette call -- confirmed by direct read of `
 
 from __future__ import annotations
 
+from datetime import datetime, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -257,6 +258,27 @@ def test_find_or_create_run_dir_does_not_resume_a_different_config(tmp_path: Pat
         paths, RunMeta(config_name="w_no_gate", split="dev", limit=10, cassette_mode="replay")
     )
     assert first != second
+
+
+def test_two_runs_started_at_the_same_instant_get_separate_directories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Windows clock can return the same microsecond twice; the first run must survive."""
+
+    class _FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:
+            return datetime(2026, 1, 1, tzinfo=tz)
+
+    monkeypatch.setattr("warden.eval.harness.datetime", _FrozenClock)
+    paths = _paths(tmp_path)
+    metas = [
+        RunMeta(config_name=name, split="dev", limit=10, cassette_mode="replay")
+        for name in ("w_full", "w_no_gate")
+    ]
+    first, second = (find_or_create_run_dir(paths, meta) for meta in metas)
+    assert first < second, "directory names still sort in start order"
+    assert [find_or_create_run_dir(paths, meta) for meta in metas] == [first, second]
 
 
 def test_find_or_create_run_dir_raises_on_corrupt_metadata(tmp_path: Path) -> None:

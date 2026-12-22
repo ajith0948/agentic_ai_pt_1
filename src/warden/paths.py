@@ -174,6 +174,11 @@ class WardenPaths:
         return self.data / "bench"
 
     @property
+    def bench_v2_root(self) -> Path:
+        """Parent of the isolated WARDEN-Bench v2 suite roots (ARCHITECTURE §17.2)."""
+        return self.data / "bench_v2"
+
+    @property
     def bench_manifest_file(self) -> Path:
         return self.bench_dir / "manifest.json"
 

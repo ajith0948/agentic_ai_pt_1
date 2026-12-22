@@ -112,7 +112,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 
 ## Phase V1 — WARDEN-Bench v2 (real-life data first)
 
-### [ ] V1.1 — Suite roots, source manifest, verify and extract
+### [x] V1.1 — Suite roots, source manifest, verify and extract
+> Status: done 2026-12-22, before G0 at the user's request (G0 waits only for local models). The two test files: 54 passed. `warden bench sources verify`: 13 OK. `warden bench extract --suite ait_rm`: 53 members, 29,354,925 bytes. Full suite: 1924 passed. Added loader value `side` for label, ground-truth and metadata files, which ingest must skip. Organisation X error logs are not selected. Organisation Y's unmeasured `usr/local/lscp/logs/access.log` is left out. Also fixed `eval/harness.py`: two runs started in the same microsecond shared a run directory.
+
 - **Model** Sonnet 5.5 · **Req** FR-BEN-02, FR-BEN-03, C-8 · **Depends** G0 · **Arch** §17.2
 - **Files** create `config/bench_v2.yaml`, `src/warden/models/bench_v2.py`, `src/warden/eval/bench_v2/__init__.py`, `context.py`, `sources.py`, `tests/unit/test_bench_context.py`, `tests/unit/test_bench_sources.py`; modify `src/warden/paths.py`, `src/warden/cli.py`
 - **Interfaces (produces)**
@@ -218,7 +220,7 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 ### [ ] V1.6 — Build the Windows suite
 - **Model** Sonnet 5.5 · **Req** FR-BEN-02, FR-BEN-05 · **Depends** V1.4
 - **Files** modify `config/bench_v2.yaml`, `config/sigma/curated.txt`, `config/alert_families.yaml`, `src/warden/eval/bench_v2/build.py`
-- **Data** Already downloaded and pinned (2026-11-11): `data/raw/evtx-attack-samples-full/EVTX-ATTACK-SAMPLES-4ceed2f4.zip`, 6,114,472 bytes, 278 `.evtx` files in ten tactic folders (findings §5). Extract only `*.evtx`.
+- **Data** Already downloaded and pinned (2026-11-11): `data/raw/evtx-attack-samples-full/EVTX-ATTACK-SAMPLES-4ceed2f4.zip`, 6,114,472 bytes, 278 `.evtx` files in ten tactic folders (findings §5). Extract only `*.evtx`. One file, `UACME_59_Sysmon.evtx`, sits at the repository root with no tactic folder: give it no `attack_steps` value, do not guess one.
 - **Do**
   1. Add archives to the config: the Sigma `regression_data` EVTX files inside the existing `data/raw/sigma/` archive (`role: attack`), EVTX-ATTACK-SAMPLES (`role: attack`), the seven evtx-baseline archives (`role: benign`). Set `MemberRule.split` as in ARCHITECTURE §17.2.
   2. List each baseline archive's channels. Ingest only the channels the curated rules read. Time the smallest archive (`win7-x86`) first and write the estimate for the rest; if the full ingest would take over 10 minutes it is a **USER RUNS** step.

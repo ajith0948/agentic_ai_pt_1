@@ -1601,7 +1601,7 @@ Update this table in the same change that builds a part.
 | Part | Section | Status | Built by |
 |---|---|---|---|
 | Local-only routes for every role | §17.1 | implemented | V0.1 |
-| Benchmark suites, isolated roots, pinned sources | §17.2 | planned (**every archive for all five suites is downloaded, hashed and inspected**; see `docs/BENCH_V2_DATA_FINDINGS.md`) | V1.1–V1.9 |
+| Benchmark suites, isolated roots, pinned sources | §17.2 | partly implemented: pinned sources, isolated suite roots, `sources verify`, `init`, `extract` (V1.1). Ingest, labels, detection, manifest and splits are planned. **Every archive for all five suites is downloaded, hashed and inspected**; see `docs/BENCH_V2_DATA_FINDINGS.md` | V1.1–V1.9 |
 | Real-log ingestion (streaming, formats, line numbers) | §17.9 | planned | V1.2 |
 | Typed facts | §17.3 | planned | V2.1–V2.4 |
 | Rule risk score | §17.4 | planned | V2.6 |
@@ -1645,7 +1645,9 @@ Every model is local. `config/models.yaml` holds one Ollama route per role and n
 
 **Why the AIT suites are not split three ways.** Each AIT scenario contains one attack episode of about three minutes from one client (7,695 labelled access lines in `russellmitchell`, all between 03:56:53 and 03:59:48). WARDEN raises one alert per rule, host and 10-minute bucket, so the episode yields roughly ten attack alerts. That is too few to train, calibrate or report a percentage with an interval.
 
-**Isolated root.** `data/bench_v2/<suite>/` is a complete WARDEN data directory: its own `warden.sqlite`, `llm.sqlite`, `checkpoints.sqlite`, `ledger/`, `cases/`, `ml/`, `bench/`, and a read-only copy of the enriched local KB index. Every `warden bench` command takes `--suite`, reads archives from the default data directory's `raw/`, then switches the data directory to the suite root before any store is opened (`eval/bench_v2/context.py`). Live data is never touched (REQUIREMENTS C-8).
+**Isolated root.** `data/bench_v2/<suite>/` is a complete WARDEN data directory: its own `warden.sqlite`, `llm.sqlite`, `checkpoints.sqlite`, `ledger/`, `cases/`, `ml/`, `bench/`, and a read-only copy of the enriched local KB index. Every `warden bench` command except `sources verify` (which checks all archives) takes `--suite`, reads archives from the default data directory's `raw/`, then switches the data directory to the suite root before any store is opened (`eval/bench_v2/context.py`). Live data is never touched (REQUIREMENTS C-8). On exit, with or without an error, `WARDEN_DATA_DIR` and both caches are restored; a nested context is refused. A store built before the context keeps its old path, so stores are opened inside it.
+
+**Extraction** (`eval/bench_v2/sources.py`). Archives are untrusted. `extract` verifies size and SHA-256 first, then checks every entry of the archive, not only the selected ones, and writes nothing from an archive if any entry has `..`, an absolute path, a drive letter or other colon, a backslash, a name Windows would rewrite or cannot create, or is a link or special file. Two selected names that differ only by case, and a glob that matches no member, also fail. In a glob `*` stays inside one path segment and `**` spans any number of segments. Members go to `<suite root>/extracted/`.
 
 **Sources** live in `config/bench_v2.yaml`, validated by `models/bench_v2.py`. The existing `config/datasets.yaml` schema requires a 40-character commit in every URL, which Zenodo and GitHub release URLs cannot satisfy, so these archives are pinned in their own file (the same reasoning as ADR-018).
 
@@ -1655,7 +1657,8 @@ Suite = Literal["ait_rm", "ait_santos", "windows", "real_web", "real_alerts"]
 SplitV2 = Literal["dev", "calibration", "test", "test_ood", "test_real"]
 BinaryLabel = Literal["attack", "benign"]
 SourceRole = Literal["attack", "benign", "mixed"]  # mixed = labelled per event
-Loader = Literal["apache", "ssh", "evtx", "json", "secalert"]
+# "side": label, ground-truth and metadata files. Extracted, never ingested as events.
+Loader = Literal["apache", "ssh", "evtx", "json", "secalert", "side"]
 
 
 class MemberRule(BaseModel):
@@ -1725,13 +1728,14 @@ class BenchV2Manifest(BaseModel):
 | `evtx-baseline/win2022-ad.tgz` | 65,991,035 | `dde89557c8dd19756d1fb4797f566aaa94509847c2740968bf04b5bea0b34ec1` |
 | `evtx-baseline/win2022-evtx.tgz` | 27,433,731 | `29406757f9761b56372d40550c9bef4eb2bf82ec21ba15115910742b03c4aab2` |
 | `evtx-baseline/win7-x86.tgz` | 11,109,250 | `e755f3cd48f8a3dc8877c46622339cd44fa0929981fcfd79ada63c2bafb62b9f` |
-
 | `weblog-realworld/organization-x.zip` | 2,135,289 | `1429caba2803c3e8c90e9fb287bc04f6f8249f8bb34712b39127044e134d631f` |
 | `weblog-realworld/organization-y.zip` | 390,765,762 | `4e0aa82b126ef687a967b1086f449dd4b0aaf78774197bbc4b2082a944878dcf` |
 | `secalertbench/SecAlertBench-42a84889.zip` | 41,487,195 | `1283eb5b40dd558fdf0e5878eb4c2067b2b608061e478a59b1fae008ac5b9f72` |
 | `evtx-attack-samples-full/EVTX-ATTACK-SAMPLES-4ceed2f4.zip` | 6,114,472 | `ea8bf4cd30f673907f2ad0ca2ccff501bac55fd28573ee77c0940d9b85396da5` |
 
 URLs: AIT `https://zenodo.org/api/records/5789064/files/<name>.zip/content` (CC BY-NC-SA 4.0); evtx-baseline `https://github.com/NextronSystems/evtx-baseline/releases/download/v0.8.5/<name>.tgz` (Apache-2.0); Web Server Log Dataset `https://zenodo.org/api/records/20001206/files/<name>/content` (MIT; both files match Zenodo's MD5); SecAlertBench `https://github.com/Dxsssu/SecAlertBench/archive/42a84889fda912ca432c994924a1ccd4b9df6274.zip` (no licence stated: local evaluation only); EVTX-ATTACK-SAMPLES `https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES/archive/4ceed2f4706daf601c212a8f91c113dd85349a2c.zip` (GPL-3.0).
+
+**Members selected by `config/bench_v2.yaml`** (measured from each archive's listing, V1.1): `russellmitchell` 53 (30 access logs, 20 `auth.log`, 2 label files, `dataset.yaml`), `santos` 48 (25, 20, 2, 1); evtx-baseline `win10-client` 352, `win11-client` 355, `win11-client-2023` 381, `win2022-0-20348-azure` 355, `win2022-ad` 337, `win2022-evtx` 330, `win7-x86` 129; EVTX-ATTACK-SAMPLES 278; organisation X 23 (ground truth, 17 access logs under `log/apache2/`, 5 `auth.log`; error logs are skipped); organisation Y 168 (ground truth, 160 virtual-host access logs, CyberPanel and LiteSpeed `access.log`, 5 `auth.log`); SecAlertBench 1. Label files, ground-truth files and `dataset.yaml` have `loader: side`: they are extracted but never ingested as events.
 
 **AIT layout** (confirmed by listing both archives): no top-level folder; `gather/<host>/logs/...` holds the logs; `labels/<host>/logs/...` holds one label file per labelled log at the same relative path, each line a JSON object `{"line": <1-based line>, "labels": [...], "rules": {...}}`; `dataset.yaml` holds the simulation start and end. Members to extract: `gather/*/logs/apache2/*access.log*`, `gather/*/logs/auth.log*`, `labels/intranet_server/logs/apache2/*-access.log*`, `labels/intranet_server/logs/auth.log`, `dataset.yaml`. Only `intranet_server` has labels for these two log types. The year for `auth.log` comes from `dataset.yaml` (2022).
 

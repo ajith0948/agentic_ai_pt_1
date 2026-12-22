@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
@@ -222,8 +222,14 @@ def find_or_create_run_dir(paths: WardenPaths, meta: RunMeta) -> Path:
             raise HarnessError(f"unreadable run metadata at {candidate}: {exc}") from exc
         if existing == meta:
             return candidate.parent
-    ts = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
-    run_dir = paths.ensure_dir(paths.runs_dir / ts)
+    started = datetime.now(UTC)
+    while True:
+        run_dir = paths.runs_dir / started.strftime("%Y%m%dT%H%M%S%fZ")
+        try:
+            run_dir.mkdir()
+            break
+        except FileExistsError:  # the clock can repeat a value; never share another run's directory
+            started += timedelta(microseconds=1)
     (run_dir / META_FILENAME).write_text(meta.model_dump_json(indent=2), encoding="utf-8")
     return run_dir
 

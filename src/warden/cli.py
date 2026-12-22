@@ -6,10 +6,12 @@ genuinely implemented -- the last stub (``eval report``) was wired up in that ta
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import cast, get_args
 
 import typer
 
@@ -28,6 +30,13 @@ from warden.eval.bench_builder import (
     load_bench_manifest,
     resolve_missing_label_ids,
     run_build_bench,
+)
+from warden.eval.bench_v2.context import BenchIsolationError, assert_inside_bench, bench_context
+from warden.eval.bench_v2.sources import (
+    SourceError,
+    extract_members,
+    load_bench_config,
+    verify_archive,
 )
 from warden.eval.budget_planner import (
     BudgetPlannerError,
@@ -108,6 +117,7 @@ from warden.kb.sigma_loader import SigmaKBError
 from warden.llm.budget import Budget
 from warden.llm.providers import ModelsConfigError, load_models_config
 from warden.ml.train import DEFAULT_CONTAMINATION, TrainError, run_training
+from warden.models.bench_v2 import BenchV2Config, Suite
 from warden.models.config_models import ROLE_NOT_CONFIGURED
 from warden.models.state import RunConfig
 from warden.paths import WardenPaths, get_paths
@@ -139,6 +149,11 @@ app.add_typer(eval_app, name="eval")
 app.add_typer(ledger_app, name="ledger")
 app.add_typer(keys_app, name="keys")
 app.add_typer(ml_app, name="ml")
+
+bench_app = typer.Typer(help="WARDEN-Bench v2 suites.", no_args_is_help=True)
+bench_sources_app = typer.Typer(help="Pinned benchmark archives.", no_args_is_help=True)
+bench_app.add_typer(bench_sources_app, name="sources")
+app.add_typer(bench_app, name="bench")
 
 
 @app.command()
@@ -1008,6 +1023,89 @@ def keys_new(approver: str = typer.Option(..., "--approver")) -> None:
         f"created approver {approver}: private key in {paths.approver_key_dir} (never commit it); "
         f"public key in config/approvers/{approver}.pub"
     )
+
+
+def _bench_config() -> BenchV2Config:
+    try:
+        return load_bench_config(get_paths().config / "bench_v2.yaml")
+    except SourceError as exc:
+        typer.echo(f"bench: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+def _suite(value: str) -> Suite:
+    if value not in get_args(Suite):
+        raise typer.BadParameter(f"choose one of: {', '.join(get_args(Suite))}")
+    return cast(Suite, value)
+
+
+@bench_sources_app.command("verify")
+def bench_sources_verify() -> None:
+    """Check every archive's size and SHA-256 against config/bench_v2.yaml."""
+    config = _bench_config()
+    raw = get_paths().raw
+    failed = not config.archives
+    for source in config.archives:
+        try:
+            verify_archive(source, raw)
+        except (SourceError, OSError) as exc:
+            typer.echo(f"FAIL {source.name}: {exc}")
+            failed = True
+            continue
+        typer.echo(f"OK {source.name} {source.size_bytes} bytes")
+    if failed:
+        raise typer.Exit(code=1)
+
+
+@bench_app.command("init")
+def bench_init(suite: str = typer.Option(..., "--suite", help="Benchmark suite.")) -> None:
+    """Create a suite root and copy the enriched local KB index into it."""
+    name = _suite(suite)
+    index = get_paths().kb_local_enriched_dir
+    try:
+        with bench_context(name) as ctx:
+            target = ctx.paths.kb_local_enriched_dir
+            assert_inside_bench(target, ctx)
+            ctx.paths.ensure_dir(ctx.paths.data)
+            typer.echo(f"suite root: {ctx.paths.data}")
+            if target.exists():
+                typer.echo("KB index: already present, left unchanged")
+            elif index.is_dir():
+                # Copy beside the target and rename, so an interrupted copy is never used.
+                partial = target.with_name(f"{target.name}.part")
+                shutil.rmtree(partial, ignore_errors=True)
+                shutil.copytree(index, partial, ignore=shutil.ignore_patterns(".lock"))
+                partial.rename(target)
+                typer.echo("KB index: copied")
+            else:
+                typer.echo(f"KB index: none at {index}, nothing copied")
+    except (BenchIsolationError, OSError) as exc:
+        typer.echo(f"bench init: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@bench_app.command("extract")
+def bench_extract(suite: str = typer.Option(..., "--suite", help="Benchmark suite.")) -> None:
+    """Extract the configured members of a suite's archives into <suite root>/extracted/."""
+    name = _suite(suite)
+    sources = [source for source in _bench_config().archives if source.suite == name]
+    if not sources:
+        typer.echo(f"bench extract: no archive configured for {name}", err=True)
+        raise typer.Exit(code=1)
+    try:
+        raw = get_paths().raw
+        for source in sources:
+            verify_archive(source, raw)
+        with bench_context(name) as ctx:
+            dest = ctx.paths.data / "extracted"
+            assert_inside_bench(dest, ctx)
+            for source in sources:
+                files = extract_members(source, ctx.source_raw, dest)
+                size = sum(path.stat().st_size for path in files)
+                typer.echo(f"{source.name}: extracted {len(files)} members, {size} bytes")
+    except (SourceError, BenchIsolationError, OSError) as exc:
+        typer.echo(f"bench extract: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
 
 def main() -> None:
