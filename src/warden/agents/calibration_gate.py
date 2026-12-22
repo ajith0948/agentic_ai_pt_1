@@ -88,6 +88,13 @@ at ``needs_human``.
 
 Any other value gives ``needs_human`` (reason ``unknown_deferral``).
 
+Fusion at run time (ARCHITECTURE §17.7, TASKS V5.4). A caller that passes
+``configurable["fusion"]`` (a ``FusionArtifact``) with ``ml_score`` (and ``rule_risk`` where the
+suite has one) gets the deferral applied to the table. ``RunConfig.cascade`` requires it, and lets
+the graph come here without agents when the ML probability is outside the two ML-only thresholds:
+such a case is escalated or left to a person, never closed, since no citation was checked. A fusion
+step that cannot run raises, so the case ends at ``needs_human``.
+
 Graph wiring note: wired into ``graph/build.py``'s ``DEFAULT_STAGES`` as ``"gate"`` (T7.8), reached
 from ``citation_verifier`` once ``verification.ok``; ``routing.route_gate`` is this node's own
 outgoing edge (ARCHITECTURE §5.2's ``GATE_NEXT`` table).
@@ -95,11 +102,14 @@ outgoing edge (ARCHITECTURE §5.2's ``GATE_NEXT`` table).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Literal, get_args
 
 from langchain_core.runnables import RunnableConfig
 
 from warden.agents.base import node
+from warden.fusion.conformal import decide as defer
+from warden.fusion.stacker import attack_score, signal_row
 from warden.governance.evidence_score import (
     BenignEvidence,
     MaliciousEvidence,
@@ -107,11 +117,14 @@ from warden.governance.evidence_score import (
     malicious_score,
 )
 from warden.governance.policy_engine import LoadedPolicy, load_policy
+from warden.models.bench_v2 import BinaryLabel
 from warden.models.events import NormalizedEvent, Tier
 from warden.models.evidence import EvidenceItem
 from warden.models.field_analysis import BehaviorTag, FieldAnalysis
-from warden.models.fusion import DeferralDecision
+from warden.models.fusion import DeferralDecision, FusionArtifact
 from warden.models.gate import GateDecision, GateOutcome, GateReason, SlotResult
+from warden.models.ml import MLAlertScore
+from warden.models.risk import RuleRisk
 from warden.models.state import TriageState
 from warden.models.verdict import ActionRequest, Claim, Verdict
 from warden.paths import get_paths
@@ -537,8 +550,90 @@ def evaluate(
     return decide(state, policy, deferral)
 
 
+class FusionUnavailable(RuntimeError):
+    """The fusion step was asked for and cannot run. The message holds no case value."""
+
+
+def _fusion(configurable: Mapping[str, Any], alert_id: str) -> tuple[FusionArtifact, MLAlertScore]:
+    artifact, ml = configurable.get("fusion"), configurable.get("ml_score")
+    if not isinstance(artifact, FusionArtifact):
+        raise FusionUnavailable("no fitted fusion layer")
+    if not isinstance(ml, MLAlertScore) or ml.alert_id != alert_id:
+        raise FusionUnavailable("no ML score of this alert")
+    return artifact, ml
+
+
+def cascade_skips(state: TriageState, configurable: Mapping[str, Any]) -> bool:
+    """Whether the ML probability is outside the uncertain band of the ML-only thresholds."""
+    artifact, ml = _fusion(configurable, state["alert"].alert_id)
+    return defer(ml.probability, artifact.ml_thresholds) != "human"
+
+
+def fused_deferral(state: TriageState, configurable: Mapping[str, Any]) -> DeferralDecision:
+    """The deferral on the fused score of this case. Raises if it cannot be computed: the caller
+    must never treat that as "no deferral"."""
+    alert_id = state["alert"].alert_id
+    artifact, ml = _fusion(configurable, alert_id)
+    risk = configurable.get("rule_risk")
+    if risk is None and artifact.uses_risk:
+        raise FusionUnavailable("the fusion layer needs a rule risk score")
+    if risk is not None and (not isinstance(risk, RuleRisk) or risk.alert_id != alert_id):
+        raise FusionUnavailable("not a rule risk score of this alert")
+    verdict = state.get("verdict")
+    opinion: BinaryLabel | None = None
+    if verdict is not None:
+        if verdict.verdict in ("malicious", "suspicious"):
+            opinion = "attack"
+        elif verdict.verdict == "benign":
+            opinion = "benign"
+    row = signal_row(
+        alert_id,
+        risk=None if risk is None else risk.score,
+        ml_probability=ml.probability,
+        opinion=opinion,
+    )
+    decision = defer(attack_score(artifact.stacker, row), artifact.thresholds)
+    # Thresholds fitted on another model's probabilities never close an alert.
+    if decision == "auto_close" and ml.model_version != artifact.ml_model_version:
+        return "human"
+    return decision
+
+
+def signal_decision(deferral: DeferralDecision, policy: LoadedPolicy) -> GateDecision:
+    """The decision on a case the agents did not look at: escalate it, or ask a person."""
+    escalate = deferral == "escalate"
+    return GateDecision(
+        outcome="escalate" if escalate else "needs_human",
+        evidence_score=0.0,
+        slots=[],
+        actions=[],
+        policy_version=policy.sha256,
+        explanation=[
+            f"agents skipped (cascade), deferral is {deferral} -- "
+            + ("escalate" if escalate else "needs a human: never closed without a citation check")
+        ],
+        reason="uncertain_band" if deferral == "human" else None,
+    )
+
+
 @node("gate")
 def gate(state: TriageState, config: RunnableConfig) -> dict[str, Any]:
     policy = load_policy(get_paths().config / "policy.yaml")
-    # TriageState carries no deferral yet, so the graph runs the table alone (V5.4 wires fusion).
-    return {"gate": evaluate(state, policy)}
+    settings = config["configurable"]
+    run_config = state.get("run_config")
+    cascade = run_config is not None and run_config.cascade
+    skipped = (
+        cascade
+        and not state.get("errors")
+        and state.get("verification") is None
+        and state.get("verdict") is None
+    )
+    if skipped and cascade_skips(state, settings):
+        return {"gate": signal_decision(fused_deferral(state, settings), policy)}
+    decision = gate_short_circuit(state, policy)
+    if decision is None:
+        deferral = None
+        if cascade or "fusion" in settings:
+            deferral = fused_deferral(state, settings)
+        decision = decide(state, policy, deferral)
+    return {"gate": decision}

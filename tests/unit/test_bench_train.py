@@ -312,7 +312,9 @@ def test_windows_trains_with_and_without_rule_metadata(tmp_data_dir: Path) -> No
     for entry in card.values():
         columns = entry["columns"]
         assert not any(c.startswith("context.") or c == "risk_score" for c in columns)
-        assert {"rule_level", "family", "novelty_max", "novelty_mean", "text"} <= set(columns)
+        assert {"rule_level", "family", "text"} <= set(columns)
+        # novelty follows the size of the source file
+        assert not {"novelty_max", "novelty_mean"} & set(columns)
         assert any(c.startswith("process.") for c in columns)
     assert [r["scheme"] for r in card["logreg"]["cv_report"]] == ["grouped"]
     measured = _measured(root, "logreg")
@@ -415,6 +417,22 @@ def test_scoring_helpers_build_what_training_builds(
         td.scoring_frame(inputs, novel, model_suite="windows", variant="portable")
 
 
+def test_windows_scores_still_carry_the_real_novelty(tmp_data_dir: Path) -> None:
+    root, _ = _windows(tmp_data_dir.resolve())
+    for kind in ("logreg", "hgb"):
+        code, output = _train("--suite", "windows", "--kind", kind)
+        assert code == 0, output
+    with bench_context("windows") as ctx:
+        dev = td.load_split(ctx, load_manifest(ctx.paths.bench_manifest_file), "dev")
+    novel = am.load_novelty(root)
+    frame = td.scoring_frame(dev, novel, model_suite="windows", variant=None)
+    expected = td.score_novelty(novel, dev, None)[:, 0]
+    model, _ = am.load_chosen_model(root)
+    scores = am.score_alerts(model, frame, [dev.facts[a.alert_id] for a in dev.alerts])
+    assert [s.novelty_max for s in scores] == pytest.approx(list(expected))
+    assert expected.max() > 0
+
+
 # --- the transfer check ------------------------------------------------------------------------
 
 URI_MARK = "transfer-uri-marker"
@@ -445,8 +463,11 @@ def _web_event(name: str, uri: str, query: str, agent: str, status: str) -> Norm
     )
 
 
-def _ait(data: Path, *, split: str = "dev") -> tuple[Path, list[BenchV2Item]]:
-    """Two attack alerts and six benign ones, each of several requests; one has no request."""
+def _ait(
+    data: Path, *, split: str = "dev", quiet: tuple[int, ...] = (7,)
+) -> tuple[Path, list[BenchV2Item]]:
+    """Two attack alerts (0 and 1) and six benign ones, each of several requests; the ``quiet``
+    ones are a login event instead, with no web request."""
     root = data / "bench_v2" / "ait_rm"
     events, alerts, items = [], [], []
     for number in range(8):
@@ -461,15 +482,15 @@ def _ait(data: Path, *, split: str = "dev") -> tuple[Path, list[BenchV2Item]]:
             )
             for i in range(3)
         ]
-        if number == 7:
-            own = [_event("auth/auth.log", 700, False)]
+        if number in quiet:
+            own = [_event("auth/auth.log", 700 + number, False)]
         alert = Alert(
             alert_id=f"t{number}",
             rule_id="r-web",
             rule_title="title",
             rule_level="medium",
             rule_tags=["attack.execution"],
-            family="web" if number != 7 else "auth",
+            family="web" if number not in quiet else "auth",
             host="web-box",
             first_seen=own[0].ts,
             last_seen=own[0].ts,
@@ -517,8 +538,11 @@ def test_the_transfer_check_reports_counts_only(tmp_data_dir: Path) -> None:
     ]
     for alert in found["attack"]:
         assert alert["flagged"] is (alert["probability"] >= entry.decision_threshold)
-    assert (found["n_benign"], found["n_benign_web"]) == (6, 5)
-    assert 0 <= found["benign_web_flagged"] <= found["benign_flagged"] <= 6
+    assert (found["n_benign"], found["n_benign_web"], found["benign_unscored"]) == (6, 5, 1)
+    # the alert without a web request has no score, so it cannot be flagged
+    assert 0 <= found["benign_web_flagged"] == found["benign_flagged"] <= 5
+    assert found["no_score_reason"] == td.NO_WEB_REQUEST
+    assert td.NO_WEB_REQUEST in done.output
     assert "benign at or above the threshold" in done.output
 
     # A retrained portable model makes the old choice and its transfer numbers stale.
@@ -530,6 +554,29 @@ def test_the_transfer_check_reports_counts_only(tmp_data_dir: Path) -> None:
     assert code == 0, output
     card = json.loads((root / "ml" / "model_card.json").read_text(encoding="utf-8"))
     assert card["transfer"] == {}
+
+
+@pytest.mark.parametrize("quiet", [(1, 7), tuple(range(8))])
+def test_the_transfer_check_abstains_without_a_web_request(
+    tmp_data_dir: Path, quiet: tuple[int, ...]
+) -> None:
+    data = tmp_data_dir.resolve()
+    root, _ = _real_alerts(data)
+    _ait(data, quiet=quiet)
+    _train_portable()
+    done = CliRunner().invoke(app, ["bench", "transfer"])
+    assert done.exit_code == 0, done.output
+    card = json.loads((root / "ml" / "model_card.json").read_text(encoding="utf-8"))
+    found = card["transfer"]["ait_rm"]
+    attack = found["attack"]
+    assert len(attack) == 2  # still counted
+    silent = [a for a in attack if not a["web_facts"]]
+    assert len(silent) == sum(number in quiet for number in (0, 1))
+    assert all(a["probability"] is None and a["flagged"] is None for a in silent)
+    assert all(a["probability"] is not None for a in attack if a["web_facts"])
+    assert found["benign_unscored"] == sum(number in quiet for number in range(2, 8))
+    assert found["benign_flagged"] == found["benign_web_flagged"]
+    assert "no score" in done.output
 
 
 def test_the_transfer_check_refuses_a_held_out_item(tmp_data_dir: Path) -> None:

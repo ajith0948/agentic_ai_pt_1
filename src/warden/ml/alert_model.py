@@ -89,7 +89,7 @@ __all__ = [
 Variant = ModelVariant
 
 _CATEGORICAL = ("rule_level", "family")
-_REQUIRED = ("novelty_max", "text")
+_REQUIRED = ("text",)  # scoring also needs `novelty_max`: the score reports it
 _ISOTONIC_MIN = 200
 _BINS = 10
 _TOP_FACTS = 5
@@ -142,7 +142,7 @@ def _check_frame(frame: pd.DataFrame) -> tuple[str, ...]:
     if len(set(names)) != len(names):
         raise AlertModelError("the frame has a repeated column")
     if not set(_REQUIRED) <= set(names):
-        raise AlertModelError("the frame lacks a required column (novelty_max, text)")
+        raise AlertModelError("the frame lacks a required column (text)")
     columns = tuple(name for name in known if name in set(names))
     for name in columns:
         if name == "text" or name in _CATEGORICAL:
@@ -699,11 +699,14 @@ def score_alerts(
 ) -> list[MLAlertScore]:
     """One score per row. ``facts`` gives the ids, in the order of the rows.
 
-    A frame may hold more columns than the model uses (all from the builder). A fact column that
-    disagrees with ``facts`` means the two are misaligned, and nothing is scored.
+    A frame may hold more columns than the model uses (all from the builder). It must hold
+    ``novelty_max``, which every score reports whether or not the model learned from it. A fact
+    column that disagrees with ``facts`` means the two are misaligned, and nothing is scored.
     """
     columns = _check_frame(frame)
     _require(model.base.columns, frame)
+    if "novelty_max" not in columns:
+        raise AlertModelError("the frame lacks the column novelty_max, which a score reports")
     if len(facts) != len(frame):
         raise AlertModelError("facts differ in length from the frame")
     if not facts:

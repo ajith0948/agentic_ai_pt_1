@@ -6,16 +6,19 @@ is ever zero. Numbers of a ``dev`` split carry ``is_dev``.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from warden.models.bench_v2 import FileParse, Method, SplitV2, Suite
+from warden.models.bench_v2 import BinaryLabel, FileParse, Method, SplitV2, Suite
 from warden.models.metrics import LatencyMetrics, McNemarResult
 from warden.models.metrics_v2 import BinaryReport
 
 RunStatus = Literal["ok", "not run"]
 Mode = Literal["blind", "informed"]
+AblationName = Literal["no typed facts", "no challenger", "no ML evidence"]
+AblationMethod = Literal["ml", "agents"]
+AblationSuite = Literal["real_alerts", "windows"]  # the suites whose labels support scores
 
 
 class _Model(BaseModel):
@@ -153,10 +156,58 @@ class LoggedRun(_Model):
     forced: bool = Field(strict=True)
 
 
+class AblationPrediction(_Model):
+    """One ``dev`` alert, answered with the part (``full``) and without it (``ablated``)."""
+
+    alert_id: str = Field(min_length=1)
+    full: BinaryLabel | None  # None = abstained
+    ablated: BinaryLabel | None
+
+
+class AblationRun(_Model):
+    """One ``reports/runs/bench_v2/<suite>/ablations/<name>/<method>/dev/ablation.json``.
+
+    It holds answers only: the report takes the labels from the manifest and computes the scores.
+    """
+
+    name: AblationName
+    suite: AblationSuite
+    method: AblationMethod
+    mode: Mode | None  # of the full arm; None for `ml`
+    split: Literal["dev"]
+    rows: list[AblationPrediction] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def _makes_sense(self) -> Self:
+        if len({row.alert_id for row in self.rows}) != len(self.rows):
+            raise ValueError("an alert appears twice")
+        if self.method == "ml" and (self.name != "no typed facts" or self.mode is not None):
+            raise ValueError("the model has typed facts to remove, and no mode")
+        if self.method == "agents" and self.mode is None:
+            raise ValueError("an agent ablation names its mode")
+        if self.name == "no ML evidence" and self.mode != "informed":
+            raise ValueError("only the informed mode has ML evidence to remove")
+        return self
+
+
+class AblationScores(_Model):
+    suite: AblationSuite
+    method: AblationMethod
+    mode: Mode | None
+    n_split: int  # `dev` alerts of the suite
+    n_run: int  # of them, answered by both arms
+    full_decided: ScoreView | None
+    full_strict: ScoreView | None
+    ablated_decided: ScoreView | None
+    ablated_strict: ScoreView | None
+
+
 class Ablation(_Model):
-    name: str
+    name: AblationName
     split: Literal["dev"] = "dev"
-    status: Literal["not run"] = "not run"
+    status: RunStatus = "not run"
+    agent_run_needed: bool = True  # no result of the agents yet
+    results: list[AblationScores] = Field(default_factory=list)
 
 
 class MeasuredResults(_Model):

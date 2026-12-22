@@ -431,8 +431,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Pipelines exactly as ARCHITECTURE §17.5. CLI `warden bench train --suite S --kind logreg|hgb [--variant full|portable]` trains on `dev`, prints the CV report and writes the artifacts. Only `real_alerts` and `windows` are training suites; `ait_rm`, `ait_santos` and `real_web` are refused (the AIT suites have about ten attack alerts each; findings §4). `--variant` applies to `real_alerts` only: `full` uses `HttpExchangeFacts` and `TEXT_FIELDS_FULL`; `portable` uses only what an access log holds, so it can be applied to the log suites. On `real_alerts` the CV report has two rows: grouped by alert type, and stratified without grouping.
 - **Done when** the tests pass and `train` has run for both kinds on `windows` and for both kinds and both variants on `real_alerts`.
 
-### [ ] V3.4 — Leakage review, shortcut probe, calibration
-> Status: in progress 2026-12-22. First fix done: `windows` lost `context.*` and `risk_score`, `portable` lost `http.*`; all six models were retrained and a kind is chosen (`logreg` everywhere). Dev grouped CV F1: `real_alerts` full 0.806, portable 0.777 (gap 0.029), attack-type majority 0.598, always-attack 0.366; `windows` 0.873 with weak evidence (two benign groups). Rule metadata on `windows` is kept (drop 0.095, limit 0.10). Probe on the banned columns, none of them a feature: `windows` 0.744, `real_alerts` 0.814. Transfer to `ait_rm`: 3 of 4 web attack alerts and 1 of 183 benign web alerts flagged; the 57 alerts without a web request all score the same. Second fix, decided on leakage grounds before its effect was known: (a) client version numbers in the text features go (one `python-requests` version is almost only attack, another only benign); (b) novelty leaves the `windows` model, because it follows source file size; (c) `portable` gives no score to an alert without a web request.
+### [x] V3.4 — Leakage review, shortcut probe, calibration
+> Status: done 2026-12-23. Both leakage fixes are in and all six models are retrained; `logreg` is chosen everywhere. Second fix, decided on leakage grounds before its effect was known: client version numbers leave the text features, novelty leaves the `windows` model, and `portable` gives no score to an alert without a web request. Dev grouped CV F1, before and after: `real_alerts` full 0.806 to **0.7996** (target 0.80: **missed**), portable 0.777 to 0.738 (gap 0.061), `windows` 0.873 to 0.873, weak evidence (two benign groups). Ungrouped `real_alerts` full 0.919. Attack-type majority 0.598, always-attack 0.366. Probe on the banned columns, none of them a feature: `windows` 0.744, `real_alerts` 0.814. Transfer to `ait_rm`: 3 of 4 web attack alerts (scores at the threshold, so fragile) and 0 of 183 benign web alerts flagged; the 57 alerts without a web request get no score. Still visible in `portable`: one hard-coded client string (203 attack, 0 benign dev alerts) and one application's path.
 
 - **Model** Opus 5.5 · **Req** FR-ML2-04, FR-ML2-05 · **Depends** V3.3
 - **Files** modify `src/warden/ml/alert_model.py` (only if a fix is needed), `<suite root>/ml/model_card.json` (generated)
@@ -446,13 +446,15 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** each model card has the probe result, the calibration table, the Brier score and the chosen kind.
 
 ### [x] V3.5 — ML in the runner and the UI wording
-> Status: done 2026-12-22. Dev, out of fold, thresholds chosen on the same scores: `real_alerts` ml F1 0.806 [0.691, 0.878], `windows` ml 0.877 [0.739, 0.961]; novelty 0.477 and 0.722. To be run again with `--force-rerun` after the second leakage fix of V3.4.
+> Status: done 2026-12-22, run again 2026-12-23 after the second leakage fix. Dev, out of fold, thresholds chosen on the same scores: `real_alerts` ml F1 0.797 [0.682, 0.869], `windows` ml 0.877 [0.739, 0.961]; novelty 0.477 and 0.722, unchanged.
 
 - **Model** Sonnet 5.5 · **Req** FR-ML2-07 · **Depends** V3.4
 - **Files** modify `src/warden/eval/bench_v2/runner.py` (register `ml`, `novelty`), `src/warden/eval/shadow.py` (ML column), `src/warden/ui/ml_view.py` and UI labels ("anomaly" → "ML risk score"), `tests/unit/test_bench_runner.py`, `tests/unit/test_ui_labels.py`
 - **Done when** the tests pass and `uv run warden bench run --suite real_alerts --method ml --split dev` and the same for `windows` print their metrics tables.
 
 ### [ ] G2 — Gate
+> Status: **not passed**, measured 2026-12-23 (grouped CV on `dev`). `real_alerts` F1 0.7996, target 0.80: missed. Margin over attack-type majority 0.202, target 0.05: met. `windows` 0.873, target 0.75: met, on two benign groups only. Shortcut probe on `windows` 0.744, limit 0.60: missed; the probed columns are not features. Error analysis: see `docs/bench_v2_counts.md`. No setting was changed to close the gap.
+
 - **Model** Opus 5.5 · **Depends** V3.1–V3.5
 - **Done when** IMPLEMENTATION_PLAN §1.2 G2 holds, using grouped cross-validation on `dev` only.
 
@@ -581,8 +583,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Implement the maths in ARCHITECTURE §17.7. Compute `k` and `j` with exact arithmetic (`fractions.Fraction`) so a product such as 0.02 × 50 cannot round the wrong way.
 - **Done when** `uv run pytest tests/unit/test_conformal.py -q` passes.
 
-### [ ] V5.2 — Stacker
-> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). The stacker is in; `bench fit-fusion` and the runs are not.
+### [x] V5.2 — Stacker
+> Status: done 2026-12-23. Built ahead of its gate on the user's request (2026-12-22). The stacker and `bench fit-fusion` are in. Fitting with agent opinions waits for the agent runs (G3).
 
 - **Model** Sonnet 5.5 · **Req** FR-FUS-01 · **Depends** V5.1, G3 · **Arch** §17.7
 - **Files** create `src/warden/fusion/stacker.py`, `tests/unit/test_stacker.py`; modify `src/warden/cli.py`
@@ -599,7 +601,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Tests first** with every v1 auto-close condition met: `deferral="human"` → `needs_human` with reason `uncertain_band`; `deferral="escalate"` → `escalate`; `deferral="auto_close"` → `auto_close`; `deferral=None` → exactly the v1 result for every row of the existing decision table. An action of risk tier 2 or more still gives `request_approval` whatever the deferral says. No case exists where adding a deferral value turns a non-`auto_close` v1 result into `auto_close`.
 - **Done when** `uv run pytest tests/unit/test_calibration_gate.py -q` passes.
 
-### [ ] V5.4 — Cascade and the hybrid method
+### [x] V5.4 — Cascade and the hybrid method
+> Status: done 2026-12-23. Built ahead of its gate on the user's request (2026-12-22). Outside the band the cascade escalates or asks a person and never closes. `hybrid` closes only when the deferral, the agents' gate and the agents' verdict all agree. Not run on real agent results yet.
+
 - **Model** Sonnet 5.5 · **Req** FR-FUS-04 · **Depends** V5.3
 - **Files** modify `src/warden/eval/bench_v2/runner.py` (register `hybrid`), `src/warden/graph/routing.py`, `tests/unit/test_bench_runner.py`
 - **Do** `hybrid` maps the deferral decision to a prediction (ARCHITECTURE §17.8). With `RunConfig.cascade` the graph skips the agents when the ML probability is outside the uncertain band. Evaluation runs keep `cascade=False`.
@@ -635,7 +639,7 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** every row has a results file and `test_runs.jsonl` shows one unforced run per method, mode and split.
 
 ### [ ] V6.3 — Report generator
-> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). The generator is in and tested on fixtures; the command and the real report wait for V6.2.
+> Status: in progress 2026-12-23. Built ahead of its gate on the user's request (2026-12-22). The generator, `bench report`, `bench review-sheet` and the ablation files are in and tested on fixtures; the real report waits for V6.2.
 
 - **Model** Sonnet 5.5 · **Req** FR-EV2-01 to FR-EV2-05, FR-RWD-02 · **Depends** V6.2 · **Arch** §17.8
 - **Files** create `src/warden/eval/bench_v2/report.py`, `src/warden/models/measured.py`, `tests/unit/test_bench_report.py`; modify `src/warden/cli.py`

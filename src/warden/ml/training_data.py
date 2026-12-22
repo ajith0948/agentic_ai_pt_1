@@ -53,6 +53,7 @@ from warden.models.events import NormalizedEvent
 from warden.models.facts import AlertFacts
 from warden.models.ml import (
     CVReport,
+    MLAlertScore,
     ModelCardEntry,
     ModelKind,
     ModelVariant,
@@ -65,6 +66,7 @@ from warden.models.risk import RiskWeights, RuleRisk
 from warden.security.injection_sentinel import inspect_events
 
 __all__ = [
+    "NO_WEB_REQUEST",
     "AlertInputs",
     "DevNovelty",
     "ModelSource",
@@ -104,8 +106,11 @@ _NOT_FOR_NOVELTY = frozenset(
 )
 _RULE_METADATA = ["rule_level", "family"]
 # Counts of neighbouring events and alerts, and the score made of them, follow the size of the
-# source file: small attack samples against busy benign machines. No `windows` model sees them.
-_WINDOWS_LEAKS = ("context.", "risk_score")
+# source file: small attack samples against busy benign machines. So does novelty, which is
+# learned from those files. No `windows` model sees them.
+_WINDOWS_LEAKS = ("context.", "risk_score", "novelty_")
+# The `portable` model reads web facts and web text, so it has nothing to say about other alerts.
+NO_WEB_REQUEST = "no web request: the portable model gives no score"
 _MAX_F1_DROP = 0.10  # more without rule metadata, and rule identity is leaking the source
 _HIGH_PROBE = 0.80  # a column this good on its own is reported
 _USER_FIELDS = ("EventData.User", "EventData.TargetUserName", "EventData.SubjectUserName", "user")
@@ -131,6 +136,14 @@ class AlertInputs:
     def scorable(self) -> AlertInputs:
         """The alerts that have a trigger event: without one there is nothing to score."""
         kept = [alert for alert in self.alerts if self.events[alert.alert_id]]
+        return AlertInputs(alerts=kept, events=self.events, facts=self.facts, risk=self.risk)
+
+    def readable(self, variant: ModelVariant | None) -> AlertInputs:
+        """The alerts the model of ``variant`` may score. `portable` gives no score to an alert
+        without a web request (``NO_WEB_REQUEST``): the caller abstains, never calls it benign."""
+        if variant != "portable":
+            return self
+        kept = [alert for alert in self.alerts if self.facts[alert.alert_id].web is not None]
         return AlertInputs(alerts=kept, events=self.events, facts=self.facts, risk=self.risk)
 
 
@@ -389,10 +402,14 @@ def scoring_frame(
     variant: ModelVariant | None,
 ) -> pd.DataFrame:
     """The frame to give ``alert_model.score_alerts``: the saved novelty model and the model's
-    own suite and variant, whatever suite the alerts are from."""
+    own suite and variant, whatever suite the alerts are from.
+
+    It always holds ``novelty_max``, which the score reports; a `windows` model does not read it.
+    """
     _check_model(model_suite, variant)
     values = score_novelty(novelty_model, inputs, variant)
-    return model_frame(inputs, values, model_suite=model_suite, variant=variant)
+    frame = model_frame(inputs, values, model_suite=model_suite, variant=variant)
+    return frame.assign(novelty_max=values[:, 0])
 
 
 # --- scoring a run -----------------------------------------------------------------------------
@@ -584,9 +601,12 @@ def _probe(env: pd.DataFrame, labels: list[str], groups: list[str]) -> dict[str,
     return found
 
 
-def _column_probes(frame: pd.DataFrame, labels: list[str], learner: _Novelty) -> dict[str, Any]:
-    """Each column the `windows` model sees, alone and ungrouped. The novelty columns are also
-    read as numbers: as the final model learns them, and from models that never saw the row."""
+def _column_probes(
+    frame: pd.DataFrame, labels: list[str], learner: _Novelty, values: np.ndarray
+) -> dict[str, Any]:
+    """Each column the `windows` model sees, alone and ungrouped. The novelty values, which it
+    does not see, are also read as numbers: from the final novelty model (``values``) and from
+    models that never saw the row."""
     rows = [str(i) for i in range(len(labels))]
     columns = [str(c) for c in frame.columns if c != "text"]
     constant = [c for c in columns if frame[c].nunique() < 2]
@@ -600,13 +620,11 @@ def _column_probes(frame: pd.DataFrame, labels: list[str], learner: _Novelty) ->
     numeric = {
         kind: {name: am.shortcut_probe(table[[name]], labels, rows, numeric=True) for name in names}
         for kind, table in (
-            ("as_trained", frame),
+            ("as_trained", pd.DataFrame(values, columns=list(names))),
             ("out_of_fold", pd.DataFrame(unseen, columns=list(names))),
         )
     }
-    high = {
-        name for found in (alone, *numeric.values()) for name, v in found.items() if v > _HIGH_PROBE
-    }
+    high = {name for name, v in alone.items() if v > _HIGH_PROBE}
     return {
         "ungrouped": alone,
         "constant": constant,
@@ -693,9 +711,12 @@ def train_suite(ctx: BenchContext, *, kind: str, variant: str | None = None) -> 
     frame = model_frame(dev, values, model_suite=suite, variant=version)
     held_frame = scoring_frame(held, novel, model_suite=suite, variant=version)
 
+    # A `windows` model has no novelty column to replace.
+    fold_novelty = None if suite == "windows" else learner.fold
+
     def grouped_cv(data: pd.DataFrame, of_kind: ModelKind) -> CVReport:
         return am.cross_validate_grouped(
-            data, dev.labels, dev.groups, kind=of_kind, novelty_for_fold=learner.fold
+            data, dev.labels, dev.groups, kind=of_kind, novelty_for_fold=fold_novelty
         )
 
     measured: dict[str, Any] = {}
@@ -720,7 +741,7 @@ def train_suite(ctx: BenchContext, *, kind: str, variant: str | None = None) -> 
     if suite == "real_alerts":
         reports.append(
             am.cross_validate_stratified(
-                frame, dev.labels, kind=model_kind, novelty_for_fold=learner.fold
+                frame, dev.labels, kind=model_kind, novelty_for_fold=fold_novelty
             )
         )
     model = am.train_alert_model(frame, dev.labels, kind=model_kind)
@@ -744,7 +765,7 @@ def train_suite(ctx: BenchContext, *, kind: str, variant: str | None = None) -> 
         folds_without_novelty=learner.folds_without,
     )
     if suite == "windows":
-        measured["probe_columns"] = _column_probes(frame, dev.labels, learner)
+        measured["probe_columns"] = _column_probes(frame, dev.labels, learner, values)
     else:
         attack_types = [
             facts.http.attack_type.value if facts.http else "none"
@@ -811,7 +832,7 @@ def train_suite(ctx: BenchContext, *, kind: str, variant: str | None = None) -> 
         )
         for how, scores in probes["numeric"].items():
             lines.append(
-                f"novelty as a number, {how}: "
+                f"novelty (not a model column) as a number, {how}: "
                 + "  ".join(f"{name} {_number(v)}" for name, v in scores.items())
             )
     lines += [
@@ -856,27 +877,36 @@ def transfer_check() -> list[str]:
             raise TrainingDataError("an unlabelled alert in the dev split")
         inputs = build_inputs(ctx, _stored_alerts(ctx, items))
 
-    frame = scoring_frame(inputs, novel, model_suite="real_alerts", variant="portable")
-    facts = [inputs.facts[alert.alert_id] for alert in inputs.alerts]
-    scores = am.score_alerts(model, frame, facts)
+    readable = inputs.readable("portable")
+    scores: dict[str, MLAlertScore] = {}
+    if readable.alerts:
+        frame = scoring_frame(readable, novel, model_suite="real_alerts", variant="portable")
+        facts = [readable.facts[alert.alert_id] for alert in readable.alerts]
+        scores = {score.alert_id: score for score in am.score_alerts(model, frame, facts)}
 
     attack: list[TransferAlert] = []
-    benign: Counter[tuple[bool, bool]] = Counter()  # (has web facts, flagged)
-    for item, alert, fact, score in zip(items, inputs.alerts, facts, scores, strict=True):
-        flagged = score.probability >= entry.decision_threshold
+    benign: Counter[tuple[bool, bool | None]] = Counter()  # (has web facts, flagged)
+    for item, alert in zip(items, inputs.alerts, strict=True):
+        found = scores.get(alert.alert_id)
+        probability = None if found is None else found.probability
+        flagged = None if probability is None else probability >= entry.decision_threshold
+        web = inputs.facts[alert.alert_id].web is not None
         if item.label == "benign":
-            benign[fact.web is not None, flagged] += 1
+            benign[web, flagged] += 1
             continue
         attack.append(
             TransferAlert(
-                probability=score.probability,
+                probability=probability,
                 flagged=flagged,
                 family=alert.family,
                 trigger_events=len(inputs.events[alert.alert_id]),
-                web_facts=fact.web is not None,
+                web_facts=web,
             )
         )
-    attack.sort(key=lambda found: -found.probability)
+    # highest first, the ones without a score last
+    attack.sort(key=lambda a: (a.probability is None, -(a.probability or 0.0)))
+    unscored = benign[False, None] + benign[True, None]
+    silent = unscored + sum(a.probability is None for a in attack)
     check = TransferCheck(
         suite="ait_rm",
         kind=entry.kind,
@@ -885,26 +915,33 @@ def transfer_check() -> list[str]:
         attack=attack,
         n_benign=sum(benign.values()),
         benign_flagged=benign[True, True] + benign[False, True],
-        n_benign_web=benign[True, True] + benign[True, False],
+        n_benign_web=sum(count for (web, _), count in benign.items() if web),
         benign_web_flagged=benign[True, True],
+        benign_unscored=unscored,
+        no_score_reason=NO_WEB_REQUEST if silent else None,
     )
     path = am.save_transfer(root, check)
-    share = check.benign_flagged / check.n_benign if check.n_benign else float("nan")
-    return [
+    scored = check.n_benign - check.benign_unscored
+    share = f"{check.benign_flagged / scored:.1%}" if scored else "n/a"
+    lines = [
         f"transfer check on ait_rm (dev): {check.kind} portable, "
         f"threshold {check.decision_threshold:.4f}",
         f"attack alerts: {len(attack)}, "
-        f"at or above the threshold: {sum(a.flagged for a in attack)}",
-        *(
-            f"  probability {a.probability:.4f}  {'flagged' if a.flagged else 'not flagged'}"
-            f"  family {a.family}  trigger events {a.trigger_events}"
-            f"  web facts {'yes' if a.web_facts else 'no'}"
-            for a in attack
-        ),
-        f"benign at or above the threshold: {check.benign_flagged} of {check.n_benign} "
-        f"({share:.1%})",
-        f"  with web facts: {check.benign_web_flagged} of {check.n_benign_web}",
-        f"  without web facts: {check.benign_flagged - check.benign_web_flagged} "
-        f"of {check.n_benign - check.n_benign_web}",
-        f"wrote {path}",
+        f"at or above the threshold: {sum(bool(a.flagged) for a in attack)}, "
+        f"without a score: {sum(a.probability is None for a in attack)}",
     ]
+    for a in attack:
+        answer = "no score"
+        if a.probability is not None:
+            answer = f"probability {a.probability:.4f}  {'flagged' if a.flagged else 'not flagged'}"
+        lines.append(
+            f"  {answer}  family {a.family}  trigger events {a.trigger_events}"
+            f"  web facts {'yes' if a.web_facts else 'no'}"
+        )
+    lines += [
+        f"benign at or above the threshold: {check.benign_flagged} of {scored} scored ({share})",
+        f"benign without a score: {check.benign_unscored} of {check.n_benign}",
+    ]
+    if check.no_score_reason:
+        lines.append(f"without a score: {check.no_score_reason}")
+    return [*lines, f"wrote {path}"]

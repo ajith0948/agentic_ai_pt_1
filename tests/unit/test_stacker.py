@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from sklearn.linear_model import LogisticRegression
 
 from warden.fusion import stacker as stacker_module
-from warden.fusion.stacker import attack_score, cross_fit_scores, fit_stacker
+from warden.fusion.stacker import attack_score, cross_fit_scores, fit_stacker, signal_row
 from warden.models.bench_v2 import BinaryLabel
 from warden.models.fusion import FusionRow, Stacker
 
@@ -282,3 +282,24 @@ def test_fold_left_with_one_class_raises() -> None:
 def test_fewer_than_two_splits_raises(n_splits: int) -> None:
     with pytest.raises(ValueError, match="two folds"):
         cross_fit_scores(*_data(), n_splits=n_splits)
+
+
+# --- the row both the fit and the runtime build --------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("opinion", "verdict"), [("attack", "malicious"), ("benign", "benign"), (None, None)]
+)
+def test_signal_row_maps_the_opinion_and_leaves_the_rest_unknown(
+    opinion: Any, verdict: str | None
+) -> None:
+    row = signal_row("a1", risk=None, ml_probability=0.25, opinion=opinion)
+    assert (row.alert_id, row.risk, row.ml_probability) == ("a1", None, 0.25)
+    assert row.agent_verdict == verdict
+    assert row.agents_agree is None
+    assert (row.n_attack_options, row.n_benign_options, row.checklist_high_risk) == (0, 0, 0)
+
+
+def test_signal_row_refuses_an_unknown_opinion() -> None:
+    with pytest.raises((ValueError, KeyError)):
+        signal_row("a1", risk=None, ml_probability=0.25, opinion="maybe")  # type: ignore[arg-type]

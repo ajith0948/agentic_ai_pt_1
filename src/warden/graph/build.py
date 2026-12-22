@@ -23,6 +23,10 @@ needs the graph to survive a process restart.
 ``retrieve_kb``, at run time, so one compiled graph serves both. ``v2`` runs ``build_menu ->
 proposer -> challenger -> judge (-> extra_gather -> judge) -> to_verdict`` and rejoins at
 ``citation_verifier``. On that path the Field Analyst's calls count against the alert's budget.
+
+**Cascade (ARCHITECTURE §17.7):** with ``run_config.cascade``, ``fast_path`` goes straight to
+``gate`` when the ML probability is outside the uncertain band, so no agent runs. That gate never
+closes the alert (see ``agents/calibration_gate.py``).
 """
 
 from __future__ import annotations
@@ -140,7 +144,7 @@ def build_graph(
     for source, target in LINEAR:
         builder.add_conditional_edges(source, next_or_needs_human(target), [target, "needs_human"])
     builder.add_conditional_edges(
-        "fast_path", route_fast_path, ["field_analyst", "report", "needs_human"]
+        "fast_path", route_fast_path, ["field_analyst", "gate", "report", "needs_human"]
     )
     builder.add_conditional_edges(
         "retrieve_kb", route_retrieved, ["behavioral_analyst", "build_menu", "needs_human"]

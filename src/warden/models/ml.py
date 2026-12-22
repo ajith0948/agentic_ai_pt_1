@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from warden.models.outcomes import MethodOutcome
 
@@ -144,11 +144,17 @@ class ModelChoice(_Record):
 class TransferAlert(_Record):
     """One attack alert of the transfer check: numbers and rule metadata only."""
 
-    probability: _Unit
-    flagged: bool  # probability at or above the decision threshold
+    probability: _Unit | None  # None: the model gave no score
+    flagged: bool | None  # probability at or above the decision threshold; None without a score
     family: str
     trigger_events: int = Field(ge=1)
-    web_facts: bool  # False: the alert holds no web request, so the model sees no fact of it
+    web_facts: bool  # False: the alert holds no web request, so the model gives no score
+
+    @model_validator(mode="after")
+    def _no_score_is_no_answer(self) -> TransferAlert:
+        if (self.probability is None) != (self.flagged is None):
+            raise ValueError("an alert has a probability and a flag, or neither")
+        return self
 
 
 class TransferCheck(_Record):
@@ -163,6 +169,8 @@ class TransferCheck(_Record):
     benign_flagged: int = Field(ge=0)
     n_benign_web: int = Field(ge=0)  # benign alerts with web facts
     benign_web_flagged: int = Field(ge=0)
+    benign_unscored: int = Field(default=0, ge=0)  # no score: neither flagged nor cleared
+    no_score_reason: str | None = None  # why the alerts without a score have none
 
 
 class ModelCard(_Record):

@@ -7,14 +7,16 @@ import json
 import subprocess
 import sys
 import tracemalloc
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
 import pytest
+from typer.testing import CliRunner
 
+from warden.cli import app
 from warden.eval.bench_builder import alert_sha256
 from warden.eval.bench_v2.report import ReportError, build_report
 from warden.ingest.event_store import EventStore
@@ -27,8 +29,8 @@ from warden.models.bench_v2 import (
     MethodResult,
     Suite,
 )
-from warden.models.measured import MeasuredResults
-from warden.paths import WardenPaths
+from warden.models.measured import AblationPrediction, AblationRun, MeasuredResults
+from warden.paths import WardenPaths, reset_caches
 
 T0 = datetime(2024, 1, 1, 12, 0, tzinfo=UTC)
 SQLI = "External alert: sql_injection"
@@ -744,3 +746,145 @@ def test_no_synthetic_module_is_imported() -> None:
         [sys.executable, "-c", code], check=False, capture_output=True
     )
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
+
+
+# --- ablations (FR-EV2-04) -------------------------------------------------------------------
+
+
+def write_ablation_file(project: Project, run: AblationRun) -> None:
+    slug = run.name.lower().replace(" ", "_")
+    folder = project.paths.runs_dir / "bench_v2" / run.suite / "ablations" / slug / run.method
+    (folder / "dev").mkdir(parents=True)
+    (folder / "dev" / "ablation.json").write_text(run.model_dump_json(), encoding="utf-8")
+
+
+def ablation(rows: Sequence[tuple[str, str | None, str | None]]) -> AblationRun:
+    return AblationRun(
+        name="no typed facts",
+        suite="real_alerts",
+        method="ml",
+        mode=None,
+        split="dev",
+        rows=[AblationPrediction(alert_id=i, full=f, ablated=a) for i, f, a in rows],
+    )
+
+
+def test_ablations_that_were_not_run_say_what_they_need(project: Project) -> None:
+    measured, text = project.build()
+
+    assert [a.name for a in measured.ablations] == [
+        "no typed facts",
+        "no challenger",
+        "no ML evidence",
+    ]
+    assert all(a.agent_run_needed and not a.results for a in measured.ablations)
+    body = section(text, "DEV")
+    for name in ("no challenger", "no ML evidence"):
+        (row,) = table_rows(body, name)
+        assert "needs an agent run" in " ".join(row)
+    facts = [" ".join(row) for row in table_rows(body, "no typed facts")]
+    assert len(facts) == 2
+    assert "run_no_typed_facts" in facts[0]
+    assert "needs an agent run" in facts[1]
+
+
+def test_an_ablation_file_is_rendered_with_both_arms(project: Project) -> None:
+    project.suite("real_alerts", real_alerts_rows())
+    rows = [("d1", "benign", "attack"), ("d2", "benign", "benign"), ("d3", "attack", None)]
+    write_ablation_file(project, ablation([*rows, ("d4", "attack", "attack")]))
+
+    measured, text = project.build()
+
+    facts, challenger, _ = measured.ablations
+    assert (facts.status, facts.split, facts.agent_run_needed) == ("ok", "dev", True)
+    assert challenger.status == "not run"
+    (scores,) = facts.results
+    assert (scores.suite, scores.method, scores.n_run, scores.n_split) == (
+        "real_alerts",
+        "ml",
+        4,
+        4,
+    )
+    assert scores.full_decided.report.f1 == 1.0
+    assert scores.ablated_decided.report.coverage == 0.75
+    assert scores.ablated_strict.report.fn == 1
+    body = section(text, "DEV")
+    header = next(line for line in body.splitlines() if line.startswith("| Ablation"))
+    for word in ("decided", "strict", "Coverage"):
+        assert word in header
+    row, agents = table_rows(body, "no typed facts")
+    assert row[1:4] == ["real_alerts", "ml", "4 of 4"]
+    assert row[4].startswith("1.000 [")
+    assert "needs an agent run" in " ".join(agents)
+    # The numbers are of dev: none of them reaches a test section.
+    assert "no typed facts" not in text.split("## DEV")[0]
+
+
+@pytest.mark.parametrize("fault", ["test alert", "test split", "no manifest"])
+def test_an_ablation_that_reaches_past_dev_stops_the_report(project: Project, fault: str) -> None:
+    if fault != "no manifest":
+        project.suite("real_alerts", real_alerts_rows())
+    write_ablation_file(project, ablation([("t1" if fault == "test alert" else "d1", None, None)]))
+    if fault == "test split":
+        (path,) = project.paths.runs_dir.rglob("ablation.json")
+        text = path.read_text(encoding="utf-8").replace('"split":"dev"', '"split":"test"')
+        path.write_text(text, encoding="utf-8")
+
+    with pytest.raises(ReportError):
+        build_report(project.paths, project.out)
+    assert not (project.out / "summary.json").exists()
+
+
+# --- the command -----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def cli_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Project]:
+    """The project as the command finds it: its own folder and data directory."""
+    (tmp_path / "pyproject.toml").write_text('name = "warden"\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("WARDEN_DATA_DIR", str(tmp_path / "data"))
+    reset_caches()
+    yield Project(tmp_path.resolve())
+    reset_caches()
+
+
+def test_the_command_writes_the_final_report(cli_project: Project) -> None:
+    add_real_alerts(cli_project)
+
+    done = CliRunner().invoke(app, ["bench", "report"])
+
+    assert done.exit_code == 0, done.output
+    out = cli_project.paths.final_reports / "bench_v2"
+    assert (out / "summary.json").is_file()
+    assert (out / "tables.md").is_file()
+    assert "summary.json" in done.output
+
+
+def test_the_command_fails_in_one_line(cli_project: Project) -> None:
+    add_real_alerts(cli_project)
+    (cli_project.bench("real_alerts") / "test_runs.jsonl").write_text(
+        "SECRET-LOG-TEXT\n", encoding="utf-8"
+    )
+
+    done = CliRunner().invoke(app, ["bench", "report"])
+
+    assert done.exit_code == 1
+    assert done.output.startswith("bench report: cannot read")
+    assert len(done.output.strip().splitlines()) == 1
+    assert "SECRET" not in done.output
+    assert not (cli_project.paths.final_reports / "bench_v2" / "summary.json").exists()
+
+
+def test_an_unexpected_error_never_prints_log_text(
+    cli_project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(paths: WardenPaths, out_dir: Path) -> None:
+        raise KeyError("SECRET-LOG-TEXT")
+
+    monkeypatch.setattr("warden.cli.build_bench_report", fail)
+
+    done = CliRunner().invoke(app, ["bench", "report"])
+
+    assert done.exit_code == 1
+    assert done.output.strip() == "bench report: KeyError"

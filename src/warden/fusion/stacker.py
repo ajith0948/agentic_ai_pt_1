@@ -15,6 +15,7 @@ from scipy.special import expit
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedGroupKFold
 
+from warden.models.agents_v2 import VerdictV2
 from warden.models.bench_v2 import BinaryLabel
 from warden.models.fusion import FUSION_FEATURES, FusionRow, Stacker
 
@@ -57,6 +58,31 @@ def _check_training(
     # Numbered in Python: a numpy string array would cut trailing NULs off a group name.
     codes: dict[str, int] = {}
     return y, np.array([codes.setdefault(group, len(codes)) for group in groups])
+
+
+_OPINION: dict[BinaryLabel, VerdictV2] = {"attack": "malicious", "benign": "benign"}
+
+
+def signal_row(
+    alert_id: str,
+    *,
+    risk: float | None,
+    ml_probability: float,
+    opinion: BinaryLabel | None,
+) -> FusionRow:
+    """The one way a row is built, for the fit and for every later score, so that both see the
+    same features. Of the agents only their attack or benign opinion is stored with a result, so
+    agreement and the counts stay unknown (constant in training: no weight)."""
+    return FusionRow(
+        alert_id=alert_id,
+        risk=risk,
+        ml_probability=ml_probability,
+        agent_verdict=None if opinion is None else _OPINION[opinion],
+        agents_agree=None,
+        n_attack_options=0,
+        n_benign_options=0,
+        checklist_high_risk=0,
+    )
 
 
 def fit_stacker(

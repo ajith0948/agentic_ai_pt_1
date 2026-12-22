@@ -9,7 +9,11 @@ does change (``verify_attempts``) is incremented by ``citation_verifier`` itself
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Optional
 
+from langchain_core.runnables import RunnableConfig
+
+from warden.agents.calibration_gate import cascade_skips
 from warden.models.agents_v2 import Challenge, Proposal
 from warden.models.state import MAX_LLM_CALLS, TriageState
 
@@ -76,7 +80,22 @@ def route_extra(state: TriageState) -> str:
     return "judge" if state.get("rejudge") else "to_verdict"
 
 
-def route_fast_path(state: TriageState) -> str:
+def _to_the_agents(state: TriageState, config: RunnableConfig | None) -> str:
+    """The cascade (ARCHITECTURE §17.7): outside the uncertain band the agents are skipped and the
+    gate decides. A band that cannot be checked also goes to the gate, which raises the same way,
+    so the case records the error and ends at ``needs_human``."""
+    run_config = state.get("run_config")
+    if run_config is None or not run_config.cascade:
+        return "field_analyst"
+    try:
+        skip = cascade_skips(state, (config or {}).get("configurable", {}))
+    except Exception:
+        return "gate"
+    return "gate" if skip else "field_analyst"
+
+
+# LangGraph passes the config only to a parameter annotated exactly like this.
+def route_fast_path(state: TriageState, config: Optional[RunnableConfig] = None) -> str:  # noqa: UP045
     if state.get("errors"):
         return "needs_human"
     fast = state.get("fast_path")
@@ -85,7 +104,7 @@ def route_fast_path(state: TriageState) -> str:
     # enforces this; this is a second, independent check at the routing layer (defense in depth).
     tainted = bool(taint and taint.findings)
     suppressed = fast is not None and fast.suppressed and not tainted
-    return "report" if suppressed else "field_analyst"
+    return "report" if suppressed else _to_the_agents(state, config)
 
 
 def route_verification(state: TriageState) -> str:
@@ -120,6 +139,11 @@ def route_gate(state: TriageState) -> str:
     decision = state.get("gate")
     if state.get("errors") or decision is None:
         return "needs_human"
+    run_config = state.get("run_config")
+    skipped = run_config is not None and run_config.cascade and state.get("verification") is None
+    # A decision that says why it needs a person keeps that: needs_human would overwrite it.
+    if decision.outcome == "needs_human" and (decision.reason is not None or skipped):
+        return "report"
     return GATE_NEXT.get(decision.outcome, "needs_human")
 
 

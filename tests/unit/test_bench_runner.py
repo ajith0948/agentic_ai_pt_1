@@ -37,6 +37,8 @@ from typer.testing import CliRunner
 from warden.agents import proposer as proposer_module
 from warden.cli import app
 from warden.eval.bench_builder import alert_sha256
+from warden.eval.bench_v2 import fusion_runs as fr
+from warden.eval.bench_v2 import runner
 from warden.eval.bench_v2.agent_runs import AgentsMethod, local_servers
 from warden.eval.bench_v2.context import (
     BenchContext,
@@ -53,6 +55,8 @@ from warden.eval.bench_v2.runner import (
     run_method,
 )
 from warden.eval.bench_v2.test_lock import TestLockError
+from warden.fusion.conformal import fit_thresholds
+from warden.fusion.stacker import attack_score, cross_fit_scores, fit_stacker, signal_row
 from warden.graph import build as graph_build
 from warden.ingest.event_store import EventStore
 from warden.llm.router import Invoker as ModelCall
@@ -730,12 +734,14 @@ def test_a_log_suite_reads_the_real_alerts_model_and_writes_nothing_there(
     ctx = context_of(tmp_data_dir, tmp_path, "ait_rm")
     report = run_on(ctx, "ml")
     inputs, _, _ = split_inputs("ait_rm", "dev")
-    expected = final_scores(source, "real_alerts", "portable", inputs)
-    assert [r.score for r in report.results] == pytest.approx(expected)
+    # t7, the last one, holds no web request: the portable model says nothing about it
+    expected = final_scores(source, "real_alerts", "portable", inputs)[:-1]
+    assert [r.score for r in report.results[:-1]] == pytest.approx(expected)
     threshold = am.load_chosen_model(source, variant="portable")[1].decision_threshold
-    assert [r.prediction for r in report.results] == [
+    assert [r.prediction for r in report.results[:-1]] == [
         "attack" if p >= threshold else "benign" for p in expected
     ]
+    assert (report.results[-1].score, report.results[-1].prediction) == (None, None)
     assert snapshot(source) == before
     assert not (other / "ml").exists()
     with pytest.raises(BenchIsolationError):  # the general guard is as strict as before
@@ -813,8 +819,32 @@ def test_an_alert_without_a_trigger_event_is_abstained(tmp_data_dir: Path, tmp_p
     report = run_on(context_of(tmp_data_dir, tmp_path, "ait_rm"), "ml")
     first, *rest = report.results
     assert (first.prediction, first.score) == (None, None)
-    assert first.errors
-    assert all(r.prediction is not None for r in rest)
+    assert first.errors == ["no trigger event to score"]
+    assert all(r.prediction is not None for r in rest[:-1])
+    assert rest[-1].errors == [td.NO_WEB_REQUEST]  # t7 is a login alert
+
+
+@pytest.mark.parametrize("quiet", [(7,), tuple(range(8))])
+def test_the_portable_model_gives_no_score_without_a_web_request(
+    tmp_data_dir: Path, tmp_path: Path, quiet: tuple[int, ...]
+) -> None:
+    trained_real_alerts(tmp_data_dir)
+    root, _ = _ait(tmp_data_dir.resolve(), quiet=quiet)
+    ctx = context_of(tmp_data_dir, tmp_path, "ait_rm")
+    report = run_on(ctx, "ml")
+    silent = {f"t{number}" for number in quiet}
+    for r in report.results:
+        if r.alert_id in silent:
+            assert (r.prediction, r.score) == (None, None)
+            assert r.errors == [td.NO_WEB_REQUEST]
+        else:
+            assert r.prediction is not None
+            assert r.errors == []
+    assert "web request" in format_report(report)
+    # informed agents get no score for them either, and go to a person without one
+    items = load_manifest(root / "bench" / "manifest.json").items
+    shown = runner._informed_scores(ctx, items)
+    assert set(shown) == {i.alert_id for i in items} - silent
 
 
 # --- the agents method ----------------------------------------------------------------------
@@ -1421,3 +1451,231 @@ def test_informed_agents_need_a_trained_model_before_the_run(
     with pytest.raises(RunError, match="model"):
         run_agents(ctx, manifest, mode="informed")
     assert invoker.calls == []
+
+
+# --- the rule method on a big store (V5.4) ---------------------------------------------------
+
+
+def test_rule_reads_one_alert_at_a_time_and_keeps_only_what_the_score_needs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rows: list[Row] = [
+        ("a1", "high", "r1", "h1", 0, "dev", "attack"),
+        ("a2", "low", "r2", "h1", 1, "dev", "benign"),
+        ("a3", "medium", "r3", "h1", 2, "dev", "benign"),
+        ("a4", "low", "r1", "h2", 0, "dev", "attack"),
+        ("c1", "low", "r9", "h1", 1, "calibration", "benign"),
+        ("t1", "low", "r8", "h1", 1, "test", "benign"),
+    ]
+    plain = alert_of
+
+    def with_events(row: Row) -> Alert:
+        return plain(row).model_copy(
+            update={"trigger_event_ids": ["e1", "e2"], "context_event_ids": ["e3"]}
+        )
+
+    monkeypatch.setitem(globals(), "alert_of", with_events)
+    ctx, manifest = make(tmp_path, "windows", rows)
+    weights = runner.load_weights(ctx.paths.config / "risk_score.yaml")
+    dev = [with_events(row) for row in rows if row[5] == "dev"]
+    expected = [runner.score_alert(a, [o for o in dev if o.host == a.host], weights) for a in dev]
+    db = sqlite3.connect(ctx.paths.warden_db)
+    with db:  # loading the test alert at all would raise
+        db.execute("UPDATE alerts SET payload = '{' WHERE alert_id = 't1'")
+    db.close()
+    seen: list[Alert] = []
+    score = runner.score_alert
+
+    def spy(alert: Alert, neighbours: Sequence[Alert], given: Any) -> Any:
+        seen.extend([alert, *neighbours])
+        return score(alert, neighbours, given)
+
+    def never(_store: EventStore) -> list[Alert]:
+        raise AssertionError("the whole store was read at once")
+
+    monkeypatch.setattr(runner, "score_alert", spy)
+    monkeypatch.setattr(EventStore, "load_alerts", never)
+    report = run_method(ctx, manifest, method="rule", split="dev")
+    assert [r.score for r in report.results] == [risk.score for risk in expected]
+    assert len({risk.score for risk in expected}) > 2  # neighbours matter here
+    assert seen
+    assert all(a.trigger_event_ids == [] and a.context_event_ids == [] for a in seen)
+
+
+# --- the V6.2 samples -------------------------------------------------------------------------
+
+
+def ids(report: Any) -> list[str]:
+    return [item.alert_id for item in report.items]
+
+
+def test_a_sample_keeps_every_attack_alert_and_seeded_others(tmp_path: Path, fake: Fake) -> None:
+    ctx, manifest = make(tmp_path, "ait_santos", many("test_ood"))
+    attacks = {i.alert_id for i in manifest.items if i.label == "attack"}
+    assert len(attacks) == 4
+    first = run_method(ctx, manifest, method="agents", split="test_ood", others=2)
+    assert attacks <= set(ids(first))
+    assert len(ids(first)) == 6
+    assert ids(first) == sorted(ids(first))
+    again = run_method(ctx, manifest, method="agents", split="test_ood", others=2, force_rerun=True)
+    assert ids(again) == ids(first)
+    assert "sample: every attack alert (4) and 2 of the 6 others, seed 0" in format_report(first)
+    drawn = {
+        tuple(
+            runner._select(manifest, "test_ood", None, seed, others=2)[i].alert_id for i in range(6)
+        )
+        for seed in range(6)
+    }
+    assert len(drawn) > 1
+    assert len(runner._select(manifest, "test_ood", None, 0, others=100)) == 10
+    assert {i.alert_id for i in runner._select(manifest, "test_ood", None, 0, others=0)} == attacks
+
+
+def test_a_sample_can_keep_the_attack_alerts_of_one_group_only(tmp_path: Path, fake: Fake) -> None:
+    ctx, manifest = make(tmp_path, "real_web", many("test_real"))
+    items = [
+        item.model_copy(update={"group": "organization-y" if n < 4 else "organization-x"})
+        for n, item in enumerate(manifest.items)
+    ]
+    items[1] = items[1].model_copy(update={"label": "unlabelled", "attack_steps": []})
+    changed = manifest.model_copy(update={"items": items})
+    kept = {i.alert_id for i in items if i.group == "organization-y" and i.label == "attack"}
+    report = run_method(
+        ctx, changed, method="agents", split="test_real", others=3, keep_group="organization-y"
+    )
+    assert kept <= set(ids(report))
+    assert len(ids(report)) == len(kept) + 3
+    assert (
+        f"sample: every attack alert of group organization-y ({len(kept)}) and 3 of the "
+        f"{10 - len(kept)} others, seed 0" in format_report(report)
+    )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [{"others": 2, "limit": 3}, {"others": -1}, {"keep_group": "organization-y"}],
+)
+def test_bad_sample_options_are_refused(
+    tmp_path: Path, fake: Fake, options: dict[str, Any]
+) -> None:
+    ctx, manifest = make(tmp_path, "ait_santos", many("test_ood"))
+    with pytest.raises(RunError):
+        run_method(ctx, manifest, method="agents", split="test_ood", **options)
+    assert fake.asked == []
+    assert not (ctx.paths.bench_dir / "test_runs.jsonl").exists()
+
+
+def test_cli_takes_the_sample_options(
+    tmp_data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli_suite(tmp_data_dir, tmp_path, monkeypatch, "ait_santos", many("test_ood"))
+    code, output = invoke(
+        "--suite", "ait_santos", "--method", "rule", "--split", "test_ood",
+        "--attacks-plus", "1", "--attacks-from", "g-b00", "--sample-seed", "3",
+    )  # fmt: skip
+    assert code == 0, output
+    assert "sample: every attack alert of group g-b00 (1) and 1 of the 9 others, seed 3" in output
+
+
+# --- fit-fusion and hybrid on generated, trained suites (V5.2, V5.4) -------------------------
+
+
+def fusion_rows(
+    ctx: BenchContext, split: str, probabilities: Sequence[float]
+) -> tuple[list[Any], list[str], list[str], list[str]]:
+    """The rows fit-fusion should build without agents, built the long way."""
+    inputs, labels, groups = split_inputs(ctx.suite, split)  # type: ignore[arg-type]
+    rows = [
+        signal_row(
+            alert.alert_id,
+            risk=None if ctx.suite == "real_alerts" else inputs.risk[alert.alert_id].score,
+            ml_probability=p,
+            opinion=None,
+        )
+        for alert, p in zip(inputs.alerts, probabilities, strict=True)
+    ]
+    return rows, labels, groups, [alert.alert_id for alert in inputs.alerts]
+
+
+def test_fit_fusion_and_hybrid_on_windows(tmp_data_dir: Path, tmp_path: Path) -> None:
+    root = trained_windows(tmp_data_dir)  # its test alerts cannot even be loaded
+    ctx = context_of(tmp_data_dir, tmp_path, "windows")
+    manifest = load_manifest(ctx.paths.bench_manifest_file)
+    found = runner.fit_fusion(ctx, manifest)
+    assert fr.load(root / "ml" / fr.FUSION_NAME) == found
+    assert (found.suite, found.uses_risk) == ("windows", True)
+    assert (found.agents.coverage, found.agents.mode) == ("none", None)
+
+    oof, _ = stored_oof(root, None)
+    rows, labels, groups, dev_ids = fusion_rows(ctx, "dev", oof)  # out of fold on dev
+    stacker = fit_stacker(rows, labels, groups)  # type: ignore[arg-type]
+    assert found.stacker == stacker
+    expected = cross_fit_scores(rows, labels, groups)  # type: ignore[arg-type]
+    assert found.dev_scores == pytest.approx(dict(zip(dev_ids, expected, strict=True)))
+    inputs, _, _ = split_inputs("windows", "calibration")
+    final = final_scores(root, "windows", None, inputs)
+    rows, labels, groups, _ = fusion_rows(ctx, "calibration", final)
+    scores = [attack_score(stacker, row) for row in rows]
+    assert found.thresholds == fit_thresholds(scores, labels)  # type: ignore[arg-type]
+    assert found.thresholds.lower is None  # too few calibration attacks
+    assert all(count.auto_close == 0 for count in found.calibration_counts.values())
+
+    report = run_on(ctx, "hybrid", "calibration")
+    assert [r.score for r in report.results] == pytest.approx(scores)
+    assert "benign" not in {r.prediction for r in report.results}
+    dev = run_on(ctx, "hybrid")
+    assert {r.alert_id: r.score for r in dev.results} == pytest.approx(found.dev_scores)
+
+
+def test_fit_fusion_takes_partial_agent_results_and_refuses_test_results(
+    tmp_data_dir: Path, tmp_path: Path
+) -> None:
+    root = trained_windows(tmp_data_dir)
+    ctx = context_of(tmp_data_dir, tmp_path, "windows")
+    manifest = load_manifest(ctx.paths.bench_manifest_file)
+    path = results_path(ctx, method="agents", mode="informed", split="dev")
+
+    def stored(item: BenchV2Item, split: str) -> None:
+        row = result(ctx, item, "informed").model_copy(
+            update={"split": split, "opinion": "benign", "errors": []}
+        )
+        runner._write_results(path, {item.alert_id: row})
+
+    dev = next(i for i in manifest.items if i.split == "dev")
+    held = next(i for i in manifest.items if i.split == "test")
+    stored(dev, "dev")
+    found = runner.fit_fusion(ctx, manifest)
+    assert (found.agents.coverage, found.agents.mode) == ("partial", "informed")
+    assert (found.agents.dev_opinions, found.agents.calibration_opinions) == (1, 0)
+
+    (root / "ml" / fr.FUSION_NAME).unlink()
+    for item, split in ((held, "test"), (held, "dev"), (dev, "test")):
+        stored(item, split)
+        with pytest.raises(RunError):
+            runner.fit_fusion(ctx, manifest)
+        assert not (root / "ml" / fr.FUSION_NAME).exists()
+
+
+@pytest.mark.parametrize("suite", ["ait_rm", "ait_santos", "real_web"])
+def test_fusion_is_fitted_for_the_training_suites_only(tmp_path: Path, suite: Suite) -> None:
+    ctx, manifest = make(tmp_path, suite, DEV_ROWS)
+    with pytest.raises(RunError, match="real_alerts and windows"):
+        runner.fit_fusion(ctx, manifest)
+
+
+def test_cli_fit_fusion_on_real_alerts(
+    tmp_data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trained_real_alerts(tmp_data_dir)
+    context_of(tmp_data_dir, tmp_path, "real_alerts")  # its config
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "warden"\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    reset_caches()
+    done = CliRunner().invoke(app, ["bench", "fit-fusion", "--suite", "real_alerts"])
+    assert done.exit_code == 0, done.output
+    assert "no agent results" in done.output
+    assert "calibration" in done.output
+    found = fr.load(tmp_data_dir.resolve() / "bench_v2" / "real_alerts" / "ml" / fr.FUSION_NAME)
+    assert found.uses_risk is False
+    refused = CliRunner().invoke(app, ["bench", "fit-fusion", "--suite", "ait_rm"])
+    assert refused.exit_code == 1

@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from test_fusion_runs import artifact
 
 from warden.agents.calibration_gate import (
     _context_match,
@@ -29,14 +30,16 @@ from warden.agents.calibration_gate import (
 )
 from warden.governance.audit_ledger import AuditLedger
 from warden.governance.policy_engine import LoadedPolicy
+from warden.graph.routing import route_gate
 from warden.models.alerts import Alert
 from warden.models.config_models import ActionSpec, PolicyConfig, SlotWeights, Thresholds
 from warden.models.events import FieldValue, NormalizedEvent, Tier
 from warden.models.evidence import EvidenceItem, EvidenceRef, KBChunk, KBRef
 from warden.models.field_analysis import BehaviorTag, FieldAnalysis
 from warden.models.gate import VerificationError, VerificationReport
+from warden.models.ml import MLAlertScore
 from warden.models.security import InjectionClass, InjectionFinding, TaintReport, make_finding_id
-from warden.models.state import NodeError, TriageState
+from warden.models.state import NodeError, RunConfig, TriageState
 from warden.models.verdict import ActionRequest, Claim, Verdict
 
 CASE_ID = "case-1"
@@ -859,3 +862,107 @@ def test_no_deferral_reopens_a_short_circuited_case(deferral: Any) -> None:
     decision = evaluate(state, _policy(), deferral)
     assert decision.outcome == "needs_human"
     assert apply_deferral(decision, deferral, _policy()).outcome == "needs_human"
+
+
+# ---------------------------------------------- fusion wired into the gate node (V5.4, §17.7)
+
+
+def _ml(probability: float, *, alert_id: str, version: str = "alert-test-1") -> MLAlertScore:
+    return MLAlertScore(
+        alert_id=alert_id,
+        probability=probability,
+        model_version=version,
+        novelty_max=0.0,
+        top_facts=[],
+    )
+
+
+def _fusion_config(tmp_path: Path, state: TriageState, probability: float, **more: Any) -> Any:
+    config = _config(tmp_path)
+    config["configurable"].update(
+        {"fusion": artifact(), "ml_score": _ml(probability, alert_id=state["alert"].alert_id)}
+        | more
+    )
+    return config
+
+
+@pytest.mark.parametrize(
+    ("probability", "outcome", "reason"),
+    [(0.02, "auto_close", None), (0.5, "needs_human", "uncertain_band"), (0.98, "escalate", None)],
+)
+def test_the_gate_node_applies_the_deferral_of_the_fusion_step(
+    tmp_path: Path, probability: float, outcome: str, reason: str | None
+) -> None:
+    state = _auto_close_state()
+    decision = gate(state, _fusion_config(tmp_path, state, probability))["gate"]
+    assert (decision.outcome, decision.reason) == (outcome, reason)
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        {"fusion": None},
+        {"fusion": "fusion.json"},
+        {"ml_score": None},
+        {"ml_score": _ml(0.02, alert_id="another-alert")},
+        {"rule_risk": "0.1"},
+    ],
+)
+def test_a_failed_fusion_step_is_an_error_and_never_no_deferral(
+    tmp_path: Path, broken: dict[str, Any]
+) -> None:
+    state = _auto_close_state()
+    update = gate(state, _fusion_config(tmp_path, state, 0.02, **broken))
+    assert "gate" not in update
+    assert [e.node for e in update["errors"]] == ["gate"]
+    assert route_gate({**state, **update}) == "needs_human"
+
+
+def test_thresholds_of_another_model_never_close(tmp_path: Path) -> None:
+    state = _auto_close_state()
+    other = _ml(0.02, alert_id=state["alert"].alert_id, version="alert-other")
+    decision = gate(state, _fusion_config(tmp_path, state, 0.02, ml_score=other))["gate"]
+    assert decision.outcome == "needs_human"
+
+
+def _skipped_state(*, cascade: bool = True) -> TriageState:
+    """A case the graph took straight to the gate: no verdict and no citation check."""
+    state: TriageState = {
+        "case_id": CASE_ID,
+        "alert": _alert(),
+        "run_config": RunConfig(config_name="t", cascade=cascade),
+    }
+    return state
+
+
+@pytest.mark.parametrize(("probability", "outcome"), [(0.02, "needs_human"), (0.98, "escalate")])
+def test_without_agents_the_gate_escalates_or_asks_a_person_and_never_closes(
+    tmp_path: Path, probability: float, outcome: str
+) -> None:
+    state = _skipped_state()
+    decision = gate(state, _fusion_config(tmp_path, state, probability))["gate"]
+    assert decision.outcome == outcome
+    assert decision.actions == []
+
+
+def test_without_agents_only_an_alert_outside_the_band_is_decided(tmp_path: Path) -> None:
+    state = _skipped_state()
+    decision = gate(state, _fusion_config(tmp_path, state, 0.5))["gate"]
+    assert decision.outcome == "needs_human"
+    assert route_gate({**state, "gate": decision}) == "report"
+
+
+def test_a_case_without_verification_stays_closed_to_fusion_without_cascade(
+    tmp_path: Path,
+) -> None:
+    state = _skipped_state(cascade=False)
+    decision = gate(state, _fusion_config(tmp_path, state, 0.98))["gate"]
+    assert decision.outcome == "needs_human"
+
+
+def test_a_cascade_without_a_fusion_step_needs_a_human(tmp_path: Path) -> None:
+    state = _auto_close_state()
+    state["run_config"] = RunConfig(config_name="t", cascade=True)
+    update = gate(state, _config(tmp_path))
+    assert "gate" not in update
+    assert [e.node for e in update["errors"]] == ["gate"]

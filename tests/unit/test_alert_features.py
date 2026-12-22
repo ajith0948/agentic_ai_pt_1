@@ -220,6 +220,59 @@ def test_full_variant_adds_request_params_and_body() -> None:
     assert frame.iloc[0]["text"] == "/a\np=1\nb=2"
 
 
+@pytest.mark.parametrize("text_fields", [TEXT_FIELDS, TEXT_FIELDS_FULL])
+def test_user_agent_versions_become_one_placeholder(text_fields: tuple[str, ...]) -> None:
+    """A client version can follow the label of a data set; the product and payload stay."""
+    agent = (
+        "python-requests/2.25.1 Mozilla/5.0 (Mac OS X 10_15_7; x64) sqlmap/1.7#stable "
+        "() { :; }; cat /etc/passwd"
+    )
+    event = _event(
+        1,
+        {
+            "cs-uri-stem": "/a/1.2.3",
+            "cs-uri-query": "v=2.25.1&id=1+union+select+1,2",
+            "cs-user-agent": agent,
+            "http-request-params": "p=10.5",
+        },
+    )
+    text = _frame(_alert([event]), [event], text_fields=text_fields).iloc[0]["text"]
+    lines = [
+        "/a/1.2.3",
+        "v=2.25.1&id=1+union+select+1,2",
+        "python-requests/<ver> Mozilla/<ver> (Mac OS X <ver>; x<ver>) sqlmap/<ver>#stable "
+        "() { :; }; cat /etc/passwd",
+    ]
+    if text_fields == TEXT_FIELDS_FULL:
+        lines.append("p=10.5")  # only the user agent is rewritten
+    assert text == "\n".join(lines)
+
+
+def test_two_builds_of_a_client_give_the_same_text() -> None:
+    texts = []
+    for agent in ("python-requests/2.22.0", "python-requests/2.23.0", "python-requests/3"):
+        event = _event(1, {"cs-user-agent": agent})
+        texts.append(_frame(_alert([event]), [event]).iloc[0]["text"])
+    assert texts == ["python-requests/<ver>"] * 3
+
+
+def test_identifiers_in_a_user_agent_are_removed_before_its_versions() -> None:
+    agent = "agent/1.0 web01-box 203.0.113.77 2001:db8:aa::5 2031-07-19T13:47:11Z"
+    event = _event(1, {"cs-user-agent": agent}, host="web01-box")
+    text = _frame(_alert([event], host="web01-box"), [event]).iloc[0]["text"]
+    assert text == "agent/<ver> <id> <ip> <ip> <time>"
+
+
+@pytest.mark.parametrize("unit", ["1", "1.", "1_", ".1", "1._", "a1.1 ", "\u0661."])
+def test_a_hostile_user_agent_is_handled_quickly(unit: str) -> None:
+    hostile = (unit * (65_000 // len(unit) + 1))[:65_000]
+    events = [_event(n, {"cs-user-agent": hostile}) for n in range(1, 9)]
+    started = time.perf_counter()
+    text = _frame(_alert(events), events).iloc[0]["text"]
+    assert time.perf_counter() - started < 2.0
+    assert not re.search(r"\d", text)
+
+
 def test_text_fields_outside_the_contract_are_refused() -> None:
     event = _process_event()
     with pytest.raises(ValueError, match="text_fields"):

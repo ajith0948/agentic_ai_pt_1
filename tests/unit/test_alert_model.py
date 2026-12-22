@@ -217,6 +217,25 @@ def test_a_reduced_column_set_trains_and_must_be_present_at_scoring() -> None:
         am.score_alerts(calibrated, reduced.drop(columns="risk_score"), facts)
 
 
+def test_a_model_without_novelty_columns_still_reports_the_real_novelty() -> None:
+    """The `windows` model does not learn from novelty, but its score still carries it."""
+    frame, labels, facts = _data()
+    reduced = frame.drop(columns=["novelty_max", "novelty_mean"])
+    model = am.train_alert_model(reduced, labels, kind="logreg")
+    assert not {"novelty_max", "novelty_mean"} & set(model.columns)
+    held, held_labels, _ = _data(100, 30)
+    calibrated = am.calibrate(
+        model, held.drop(columns=["novelty_max", "novelty_mean"]), held_labels
+    )
+    scores = am.score_alerts(calibrated, frame, facts)
+    assert [s.novelty_max for s in scores] == list(frame["novelty_max"])
+    moved = am.score_alerts(calibrated, frame.assign(novelty_max=123.0), facts)
+    assert [s.probability for s in moved] == [s.probability for s in scores]
+    # No novelty, no score: a made-up value would be read as a real one.
+    with pytest.raises(ValueError, match="novelty_max"):
+        am.score_alerts(calibrated, reduced, facts)
+
+
 def test_scoring_refuses_facts_that_do_not_match_the_rows() -> None:
     _, calibrated = _models("logreg")
     frame, _, facts = _data(200, 3)

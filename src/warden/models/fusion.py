@@ -7,7 +7,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from warden.models.agents_v2 import MAX_MENU_OPTIONS, VerdictV2
+from warden.models.bench_v2 import BinaryLabel
 from warden.models.config_models import MAX_CHECKLIST_ITEMS
+from warden.models.ml import TrainingSuite
 
 DeferralDecision = Literal["auto_close", "escalate", "human"]
 
@@ -88,3 +90,76 @@ class Stacker(BaseModel):
         ):
             raise ValueError("one mean, scale and coefficient is needed per feature")
         return self
+
+
+_Score = Annotated[float, Field(ge=0.0, le=1.0)]
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", strict=True, allow_inf_nan=False, hide_input_in_errors=True
+    )
+
+
+class MLProbabilities(_Record):
+    """What ``ml`` says about the alerts of one split. None: it could not score the alert."""
+
+    probabilities: dict[str, _Score | None]
+    reasons: dict[str, str]  # alerts that have no score for a reason of their own
+    missing: str  # why any other alert has none
+    model_version: str
+
+
+class AlertSignals(_Record):
+    """One labelled alert as the fit sees it."""
+
+    alert_id: str
+    label: BinaryLabel
+    group: str
+    risk: _Score | None  # None = no rule risk score for this suite
+    ml_probability: _Score | None  # None = `ml` could not score it; it is left out of the fit
+    opinion: BinaryLabel | None  # the agents' view before the closing rule; None = no result
+
+
+class AgentCoverage(_Record):
+    """Which agent results the fit had. ``mode`` is None when it had none (an agent-free fit)."""
+
+    mode: Literal["blind", "informed"] | None
+    coverage: Literal["none", "partial", "all"]
+    dev_opinions: int = Field(ge=0)
+    dev_alerts: int = Field(ge=0)
+    calibration_opinions: int = Field(ge=0)
+    calibration_alerts: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _none_means_no_mode(self) -> AgentCoverage:
+        if (self.coverage == "none") != (self.mode is None):
+            raise ValueError("a mode is named exactly when there are agent results")
+        return self
+
+
+class DecisionCounts(_Record):
+    """Deferral decisions on the alerts of one label. Alerts without a score count as human."""
+
+    auto_close: int = Field(default=0, ge=0)
+    escalate: int = Field(default=0, ge=0)
+    human: int = Field(default=0, ge=0)
+
+
+class FusionArtifact(_Record):
+    """``<suite root>/ml/fusion.json``: everything the hybrid method and the gate need."""
+
+    version: Literal[1]
+    suite: TrainingSuite
+    manifest_sha256: str  # of the manifest it was fitted on
+    ml_model_version: str  # of the alert model whose probabilities it was fitted on
+    uses_risk: bool  # fitted with a rule risk score
+    agents: AgentCoverage
+    stacker: Stacker
+    thresholds: DeferralThresholds  # on the stacker's score, from `calibration`
+    ml_thresholds: DeferralThresholds  # on the ML probability alone: the cascade band
+    dev_scores: dict[str, _Score]  # cross-fitted: the only honest scores of the `dev` alerts
+    n_dev_without_ml: int = Field(ge=0)
+    n_calibration_without_ml: int = Field(ge=0)
+    calibration_counts: dict[BinaryLabel, DecisionCounts]
+    ml_calibration_counts: dict[BinaryLabel, DecisionCounts]

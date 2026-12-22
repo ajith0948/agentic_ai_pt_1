@@ -1,9 +1,9 @@
 """Build ``summary.json`` and ``tables.md`` from the v2 results files (ARCHITECTURE §17.8).
 
 Inputs, all read and never changed: each suite's manifest, stored alerts, label files and test-run
-log, and the runner's results files. A missing results file is ``not run``; a doubtful input stops
-the report before anything is written. Output holds counts, metrics and cleaned dataset names
-only, never anything else from an alert or an event.
+log, the runner's results files and the ``dev`` ablation files. A missing results file is
+``not run``; a doubtful input stops the report before anything is written. Output holds counts,
+metrics and cleaned dataset names only, never anything else from an alert or an event.
 """
 
 from __future__ import annotations
@@ -24,6 +24,7 @@ import numpy as np
 
 from warden.canonical import canonical_json, sha256_hex
 from warden.eval.bench_builder import alert_sha256
+from warden.eval.bench_v2.ablation_runs import AblationError, read_ablations
 from warden.eval.bench_v2.freeze import FreezeError, load_manifest
 from warden.eval.bench_v2.runner import RESULTS_NAME, RunError, _read_results
 from warden.eval.bench_v2.test_lock import LOG_NAME
@@ -45,6 +46,8 @@ from warden.models.bench_v2 import (
 from warden.models.facts import AlertFacts
 from warden.models.measured import (
     Ablation,
+    AblationName,
+    AblationScores,
     BenignLoad,
     DayDecisions,
     Decisions,
@@ -123,7 +126,6 @@ _PUBLISHED = ReferenceRow(
     fpr=0.4413,
     f1=0.7092,
 )
-_ABLATIONS = ("no typed facts", "no challenger", "no ML evidence")
 _CONFIG_FILES = ("bench_v2.yaml", "risk_score.yaml", "models.yaml", "fact_polarity.yaml")
 _HYBRID_KEYS = ("hybrid-informed", "hybrid", "hybrid-blind")
 _REVIEW_LABELS = ("attack", "benign", "unsure", "")
@@ -517,6 +519,20 @@ def _read_sheet(path: Path, known: set[str]) -> dict[str, str]:
     return labels
 
 
+def _hybrid_key(results: _Results) -> str | None:
+    return next((key for key in _HYBRID_KEYS if key in results), None)
+
+
+def hybrid_results(
+    paths: WardenPaths, suite: Suite, split: SplitV2
+) -> tuple[str, dict[str, MethodResult]] | None:
+    """The hybrid results a split is judged by (informed before blind), or None if there are
+    none. The review sheets are drawn from the same ones."""
+    found = _results(paths, suite, split)
+    key = _hybrid_key(found)
+    return None if key is None else (key, found[key])
+
+
 def _review(data: _SuiteData | None, results: _Results) -> ReviewResult:
     pending = "not yet reviewed"
     if data is None:
@@ -530,7 +546,7 @@ def _review(data: _SuiteData | None, results: _Results) -> ReviewResult:
         raise ReportError("the two review sheets do not label the same alerts")
     if not first or "" in first.values() or "" in second.values():
         return ReviewResult(status=pending, reason="a sheet is not filled in")
-    method = next((key for key in _HYBRID_KEYS if key in results), None)
+    method = _hybrid_key(results)
     if method is None:
         return ReviewResult(status=pending, reason="no hybrid results to judge")
     agreed = {i: a for i, a in first.items() if a != "unsure" and a == second[i]}
@@ -691,6 +707,44 @@ def _suite_results(paths: WardenPaths, suite: Suite) -> tuple[SuiteResults, list
         review=_review(data, found["test_real"]) if suite == "real_web" else None,
     )
     return results, warnings
+
+
+def _ablations(paths: WardenPaths) -> list[Ablation]:
+    """Each ablation with the scores of every file there is, on ``dev`` alerts only."""
+    try:
+        runs = read_ablations(paths)
+    except AblationError as exc:
+        raise ReportError(str(exc)) from None
+    scores: defaultdict[str, list[AblationScores]] = defaultdict(list)
+    for run in runs:  # read_ablations has checked every alert against the dev split
+        manifest = load_manifest(paths.bench_v2_root / run.suite / "bench" / "manifest.json")
+        dev = {item.alert_id: item for item in manifest.items if item.split == "dev"}
+        rows = sorted(run.rows, key=lambda row: row.alert_id)
+        items = [dev[row.alert_id] for row in rows]
+        full_decided, full_strict = _views(items, [row.full for row in rows])
+        ablated_decided, ablated_strict = _views(items, [row.ablated for row in rows])
+        scores[run.name].append(
+            AblationScores(
+                suite=run.suite,
+                method=run.method,
+                mode=run.mode,
+                n_split=len(dev),
+                n_run=len(rows),
+                full_decided=full_decided,
+                full_strict=full_strict,
+                ablated_decided=ablated_decided,
+                ablated_strict=ablated_strict,
+            )
+        )
+    return [
+        Ablation(
+            name=name,
+            status="ok" if scores[name] else "not run",
+            agent_run_needed=not any(found.method == "agents" for found in scores[name]),
+            results=scores[name],
+        )
+        for name in get_args(AblationName)
+    ]
 
 
 def _config_hashes(paths: WardenPaths) -> dict[str, str]:
@@ -1039,6 +1093,56 @@ def _suite_section(suite: SuiteResults) -> list[str]:
     return lines
 
 
+def _ablation_lines(ablations: list[Ablation]) -> list[str]:
+    header = (
+        "Ablation",
+        "Suite",
+        "Method",
+        "Alerts",
+        "F1 decided with",
+        "F1 decided without",
+        "F1 strict with",
+        "F1 strict without",
+        "Coverage with",
+        "Coverage without",
+    )
+    rows: list[list[str]] = []
+    for ablation in ablations:
+        for found in ablation.results:
+            coverage = [
+                _number(None if view is None else view.report.coverage)
+                for view in (found.full_decided, found.ablated_decided)
+            ]
+            rows.append(
+                [
+                    ablation.name,
+                    found.suite,
+                    _key(found.method, found.mode),
+                    f"{found.n_run} of {found.n_split}",
+                    _metric(found.full_decided, "f1"),
+                    _metric(found.ablated_decided, "f1"),
+                    _metric(found.full_strict, "f1"),
+                    _metric(found.ablated_strict, "f1"),
+                    *coverage,
+                ]
+            )
+        missing = []
+        ran = {found.method for found in ablation.results}
+        if ablation.name == "no typed facts" and "ml" not in ran:
+            missing.append(("ml", "not run: run_no_typed_facts (no language model)"))
+        if ablation.agent_run_needed:
+            missing.append(("agents", "not run: needs an agent run"))
+        rows += [[ablation.name, "-", method, why, *["-"] * 6] for method, why in missing]
+    return [
+        "### Ablations (DEV)",
+        "",
+        "`with`: the method as it is. `without`: the named part removed, on the same alerts. The "
+        "`ml` arms are grouped cross-validation at the classifier's own threshold, uncalibrated: "
+        "compare them with each other, not with the `ml` rows above.",
+        *_table(header, rows),
+    ]
+
+
 def _markdown(measured: MeasuredResults) -> str:
     lines = [
         "# WARDEN-Bench v2: measured results",
@@ -1060,8 +1164,7 @@ def _markdown(measured: MeasuredResults) -> str:
             if suite.suite == "real_alerts":
                 lines += ["The attack-type majority is fitted on these same alerts.", ""]
             lines += _score_table(split)
-    lines += ["### Ablations (DEV)"]
-    lines += _table(("Ablation", "Result"), [[a.name, a.status] for a in measured.ablations])
+    lines += _ablation_lines(measured.ablations)
     forced = [run for run in measured.test_runs if run.forced]
     lines += ["## Forced re-runs", ""]
     if forced:
@@ -1108,7 +1211,7 @@ def build_report(paths: WardenPaths, out_dir: Path) -> MeasuredResults:
         suites=suites,
         test_runs=runs,
         warnings=warnings,
-        ablations=[Ablation(name=name) for name in _ABLATIONS],
+        ablations=_ablations(paths),
     )
     out_dir.mkdir(parents=True, exist_ok=True)
     # Not sort_keys: the order of the suites is part of the report.

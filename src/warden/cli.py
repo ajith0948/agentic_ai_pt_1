@@ -57,7 +57,12 @@ from warden.eval.bench_v2.freeze import (
 from warden.eval.bench_v2.freeze import (
     load_manifest as load_suite_manifest,
 )
-from warden.eval.bench_v2.runner import METHODS, RunError, format_report, run_method
+from warden.eval.bench_v2.fusion_runs import FUSION_NAME, format_fit
+from warden.eval.bench_v2.report import SUMMARY_NAME, TABLES_NAME
+from warden.eval.bench_v2.report import ReportError as BenchReportError
+from warden.eval.bench_v2.report import build_report as build_bench_report
+from warden.eval.bench_v2.review_sheet import ReviewSheetError, write_review_sheets
+from warden.eval.bench_v2.runner import METHODS, RunError, fit_fusion, format_report, run_method
 from warden.eval.bench_v2.sources import (
     SourceError,
     extract_members,
@@ -1321,7 +1326,18 @@ def bench_run(
     split: str = typer.Option(..., "--split", help=f"One of: {', '.join(get_args(SplitV2))}."),
     mode: str | None = typer.Option(None, "--mode", help="blind or informed, for agent methods."),
     limit: int | None = typer.Option(None, "--limit", min=1, help="A seeded sample of alerts."),
-    sample_seed: int = typer.Option(0, "--sample-seed", help="Seed of the --limit sample."),
+    sample_seed: int = typer.Option(0, "--sample-seed", help="Seed of a sample."),
+    attacks_plus: int | None = typer.Option(
+        None,
+        "--attacks-plus",
+        min=0,
+        help="Every alert labelled attack, and a seeded sample of this many of the others.",
+    ),
+    attacks_from: str | None = typer.Option(
+        None,
+        "--attacks-from",
+        help="With --attacks-plus: always keep the attack alerts of this group only.",
+    ),
     force_rerun: bool = typer.Option(
         False,
         "--force-rerun",
@@ -1341,6 +1357,8 @@ def bench_run(
                 limit=limit,
                 sample_seed=sample_seed,
                 force_rerun=force_rerun,
+                others=attacks_plus,
+                keep_group=attacks_from,
             )
     except (
         RunError,
@@ -1356,6 +1374,36 @@ def bench_run(
         raise typer.Exit(code=1) from exc
     typer.echo(format_report(report))
     typer.echo(f"results: {report.results_path}")
+
+
+@bench_app.command("fit-fusion")
+def bench_fit_fusion(
+    suite: str = typer.Option(..., "--suite", help="real_alerts or windows."),
+    mode: str = typer.Option(
+        "informed", "--mode", help="Which agents results to use, if there are any."
+    ),
+) -> None:
+    """Fit the stacker on dev and the deferral thresholds on calibration."""
+    name = _suite(suite)
+    try:
+        with bench_context(name) as ctx:
+            manifest = load_suite_manifest(ctx.paths.bench_manifest_file)
+            artifact = fit_fusion(ctx, manifest, mode=mode)
+            written = ctx.paths.data / "ml" / FUSION_NAME
+    except (
+        RunError,
+        FreezeError,
+        RiskConfigError,
+        BenchIsolationError,
+        ValueError,
+        OSError,
+        sqlite3.Error,
+    ) as exc:
+        typer.echo(f"bench fit-fusion: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    for line in format_fit(artifact):
+        typer.echo(line)
+    typer.echo(f"wrote {written}")
 
 
 @bench_app.command("train")
@@ -1409,6 +1457,48 @@ def bench_transfer() -> None:
         raise typer.Exit(code=1) from exc
     for line in lines:
         typer.echo(line)
+
+
+@bench_app.command("report")
+def bench_report() -> None:
+    """Write reports/final/bench_v2/summary.json and tables.md from the results files."""
+    paths = get_paths()
+    out = paths.final_reports / "bench_v2"
+    try:
+        measured = build_bench_report(paths, out)
+    except BenchReportError as exc:  # its messages are made by the code and quote no row
+        typer.echo(f"bench report: {' '.join(str(exc).split())}", err=True)
+        raise typer.Exit(code=1) from exc
+    except Exception as exc:  # any other message can quote a stored value: untrusted text
+        typer.echo(f"bench report: {type(exc).__name__}", err=True)
+        raise typer.Exit(code=1) from exc
+    for warning in measured.warnings:
+        typer.echo(f"warning: {warning}")
+    typer.echo(f"wrote {out / SUMMARY_NAME}")
+    typer.echo(f"wrote {out / TABLES_NAME}")
+
+
+@bench_app.command("review-sheet")
+def bench_review_sheet() -> None:
+    """Write the two blank review sheets of real_web from its hybrid test results."""
+    try:
+        with bench_context("real_web") as ctx:
+            summary = write_review_sheets(ctx)
+    except (ReviewSheetError, BenchIsolationError) as exc:
+        typer.echo(f"bench review-sheet: {' '.join(str(exc).split())}", err=True)
+        raise typer.Exit(code=1) from exc
+    except Exception as exc:  # any other message can quote a stored value: untrusted text
+        typer.echo(f"bench review-sheet: {type(exc).__name__}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"drawn from: {summary.method}")
+    typer.echo(
+        f"escalated {summary.escalated_sampled} of {summary.escalated_available}, "
+        f"closed {summary.closed_sampled} of {summary.closed_available}"
+    )
+    for note in summary.notes:
+        typer.echo(f"note: {note}")
+    for sheet in summary.sheets:
+        typer.echo(f"wrote {sheet}")
 
 
 @bench_app.command("bakeoff")

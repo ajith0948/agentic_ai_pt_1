@@ -50,7 +50,7 @@ class RunConfig(BaseModel):
     policy_sha256: str | None = None
     agent_design: Literal["v1", "v2"] = "v1"
     agent_mode: Literal["blind", "informed"] = "blind"
-    cascade: bool = False  # recorded only; nothing in the graph reads it yet
+    cascade: bool = False  # skip the agents outside the ML uncertain band (ARCHITECTURE §17.7)
 
     @model_serializer(mode="wrap")
     def _omit_v2_defaults(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:

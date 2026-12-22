@@ -4,6 +4,7 @@ This module is the guard against label leakage. A feature may come from three pl
 typed facts (closed vocabulary), the rule level, family and scores, and the ``text`` column, which
 holds the ``TEXT_FIELDS`` values of the trigger events. Rule identity, alert id, host, addresses,
 file names and timestamps never become a column, and are replaced inside ``text`` by a placeholder.
+So are the version numbers of a user agent: a client build can follow the label of a data set.
 
 Field values are untrusted text. Every pattern here has bounded repetition or is a set of literals.
 The text is for scikit-learn only; it is never placed in a prompt.
@@ -76,7 +77,10 @@ _TIMES = re.compile(
     r"|\d{1,2}/[A-Za-z]{3}/\d{4}(?::\d{2}:\d{2}:\d{2}(?: [+\-]\d{4})?)?"
     r"|\b(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ \d]?\d \d{2}:\d{2}:\d{2}"
 )
-
+# A version number: a run of digits, with dots or underscores between the digit groups. The
+# quantifiers are possessive, so hostile text cannot make it backtrack.
+_VERSION = re.compile(r"\d++(?:[._]\d++)*+")
+_USER_AGENT = "cs-user-agent"  # the one field whose version numbers are removed
 
 # The only non-ASCII letters that ``re.IGNORECASE`` takes for an ASCII one.
 _ASCII_LOOKALIKES = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s", "\u212a": "k"})
@@ -156,17 +160,25 @@ def _text(alert: Alert, events: Sequence[NormalizedEvent], text_fields: Sequence
     trigger_ids = set(alert.trigger_event_ids)
     if not trigger_ids <= by_id.keys():
         raise ValueError("a trigger event of an alert is missing from events_by_alert")
-    parts: list[str] = []
+    parts: list[tuple[str, str]] = []  # field name, value
     for event in sorted((by_id[i] for i in trigger_ids), key=event_order):
         for name in text_fields:
             field = event.fields.get(f"EventData.{name}") or event.fields.get(name)
             if field is not None and field.value:
-                parts.append(field.value[:_MAX_FIELD_CHARS])
+                # A lone surrogate would make pandas raise when it stores the column.
+                value = field.value[:_MAX_FIELD_CHARS].encode("utf-8", "replace").decode("utf-8")
+                parts.append((name, value))
     if not parts:
         return ""
-    # A lone surrogate would make pandas raise when it stores the column.
-    joined = "\n".join(parts).encode("utf-8", "replace").decode("utf-8")
-    return _redact(joined, _identifier_pattern(_identifiers(alert, events), joined))
+    everything = "\n".join(value for _, value in parts)
+    identifiers = _identifier_pattern(_identifiers(alert, events), everything)
+    redacted = []
+    for name, value in parts:
+        value = _redact(value, identifiers)
+        if name == _USER_AGENT:  # after the redaction: a host or address may hold digits
+            value = _VERSION.sub("<ver>", value)
+        redacted.append(value)
+    return "\n".join(redacted)
 
 
 def _lookup[T](values: Mapping[str, T], alert_id: str, name: str) -> T:
