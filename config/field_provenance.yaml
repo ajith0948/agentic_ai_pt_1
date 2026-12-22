@@ -29,6 +29,9 @@ rules:
   - {source: json, path_glob: "channel", tier: 0}
   - {source: apache, path_glob: "sc-status", tier: 0}
   - {source: ssh, path_glob: "host", tier: 0}
+  # Chosen by the loader from a fixed vocabulary, never copied from the line.
+  - {source: ssh, path_glob: "session_kind", tier: 0}
+  - {source: ssh, path_glob: "session_action", tier: 0}
 
   # ----- T1: sensor-observed, content attacker-influenceable
   - {path_glob: "*CommandLine", tier: 1}
@@ -47,6 +50,9 @@ rules:
   - {source: ssh, path_glob: "src_ip", tier: 1}
   - {source: ssh, path_glob: "auth_result", tier: 1}
   - {source: ssh, path_glob: "auth_method", tier: 1}
+  # Local accounts named by sudo, PAM and logind. "user" (a login attempt) stays T2 below.
+  - {source: ssh, path_glob: "actor_user", tier: 1}
+  - {source: ssh, path_glob: "target_user", tier: 1}
   - {source: apache, path_glob: "c-ip", tier: 1}
 
   # ----- T1: OpenSec Seeds adapter (TASKS T10.1) -- verified-telemetry artifact text with no
@@ -58,6 +64,7 @@ rules:
 
   # ----- T2: claimed by an external party or attacker-supplied
   - {source: ssh, path_glob: "user", tier: 2}
+  - {source: ssh, path_glob: "sudo_command", tier: 2}
   - {source: apache, path_glob: "cs-method", tier: 2}
   - {source: apache, path_glob: "cs-uri-stem", tier: 2}
   - {source: apache, path_glob: "cs-uri-query", tier: 2}

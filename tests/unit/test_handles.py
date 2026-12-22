@@ -92,6 +92,16 @@ def test_process_user_and_ip_fields_get_their_own_handle_kinds() -> None:
     assert second.fields["EventData.CommandLine"].handle.startswith("$F")
 
 
+def test_sudo_and_session_users_are_the_same_entity_as_login_users() -> None:
+    events = [
+        _event(0, [("user", "alice")]),
+        _event(1, [("actor_user", "alice"), ("target_user", "root")]),
+    ]
+    login, sudo = assign_handles(events)
+    assert login.fields["user"].handle == sudo.fields["actor_user"].handle == "$U1"
+    assert sudo.fields["target_user"].handle == "$U2"
+
+
 def test_handles_are_assigned_in_time_order() -> None:
     handled = assign_handles(_case())
     first_event = next(e for e in handled if e.event_id == "evtx:0")

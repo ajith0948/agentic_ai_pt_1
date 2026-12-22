@@ -143,7 +143,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   3. CLI: `warden bench sources verify`, `warden bench init --suite S` (creates the root, copies `kb_local_enriched/` from the default data directory if it exists), `warden bench extract --suite S` (into `<suite root>/extracted/`).
 - **Done when** the two test files pass; `uv run warden bench sources verify` prints 13 OK lines; `uv run warden bench extract --suite ait_rm` prints the member count and bytes and extracts nothing outside the configured globs.
 
-### [ ] V1.2 — Loaders that survive real logs
+### [x] V1.2 — Loaders that survive real logs
+> Status: done 2026-12-22. `tests/unit/test_real_log_loaders.py` and `test_loaders.py` pass; full suite 1957 passed. `ait_rm`: access logs 103,337 of 103,337 lines parsed; `auth.log` 6,631 of 6,818, 0 malformed, 187 skipped. Under 95%: `auth.log.1` of `davey_mail` (94.3%), `inet-dns` (93.0%), `morris_mail` (93.3%); the skipped lines are account management and sshd PAM session lines. Forms added: PAM session open/close for CRON, sudo, su and systemd-user; sudo commands, denials and errors; systemd-logind sessions; useradd group additions; Dovecot authentication failure; sshd "no identification string"; access lines with request `"-"`. sshd PAM session lines stay skipped (they repeat the `Accepted` line). Dovecot failures carry no `auth_result`, so they do not raise the SSH brute-force rule; V1.5 may add a mail rule on `session_action: auth_failure`. `actor_user` and `target_user` now get `$U` handles (`ingest/handles.py`).
+
 - **Model** Sonnet 5.5 · **Req** FR-RWD-04, FR-RWD-05 · **Depends** V1.1 · **Arch** §17.9
 - **Files** modify `src/warden/ingest/loaders/apache_loader.py`, `ssh_loader.py`, `src/warden/ingest/records.py`, `config/field_provenance.yaml`; create `tests/unit/test_real_log_loaders.py`
 - **Interfaces (produces)**

@@ -2376,9 +2376,14 @@ Commands (group `warden bench`, each takes `--suite`):
 
 ### 17.9 Real-life readiness
 
-- **Streaming loaders.** `load_apache` and `load_ssh` iterate the file line by line and yield records in batches; ingestion inserts per batch. A `.gz` file is opened with `gzip.open`. Memory stays bounded for any file size (FR-RWD-04).
-- **Line numbers.** `LoadResult` gains `line_numbers: list[int]`, the 1-based source line of each record in order. A malformed or skipped line still advances the count.
-- **Formats.** Access logs: combined; combined with a leading `vhost:port`; OpenLiteSpeed. Auth logs: `sshd`, `su`, `sudo`, `pam_unix` session lines and `CRON`, each mapped to `auth_result`, `session_kind`, user and source fields with provenance tiers in `config/field_provenance.yaml`. Unknown programs are counted as skipped.
+- **Streaming loaders.** `iter_apache_batches` and `iter_ssh_batches` read line by line and yield `LoadResult` batches (5,000 records by default); `load_apache` and `load_ssh` join them. A `.gz` file is opened with `gzip.open`, and its spans refer to the bytes of the decompressed line. A line over 64 KiB is counted as malformed and not held in memory. Memory stays bounded while batches are consumed (FR-RWD-04); `warden ingest` still collects all records before it stores them.
+- **Line numbers.** `LoadResult.line_numbers: list[int]` is the 1-based source line of each record in order, and `RawRecord.index` is that number minus one. Only `\n` ends a line. A malformed or skipped line still advances the count.
+- **Formats.** Access logs: combined; combined with a leading `vhost:port`; a request of `"-"` (status 408) gives no method or URI field. Auth logs:
+  - `sshd` authentication: `user`, `src_ip`, `auth_result`, `auth_method`.
+  - Dovecot PAM authentication failures: `session_kind` `dovecot`, `session_action` `auth_failure`, `user`, `src_ip`. No `auth_result`, so mail login failures never count as SSH brute force.
+  - `su`, `sudo`, `CRON`, `systemd-user` `pam_unix` session lines, `sudo` commands, `systemd-logind` sessions, `useradd` group additions, `sshd` "no identification string": `session_kind`, `session_action`, `actor_user`, `target_user`, `sudo_command`, `src_ip`. They carry **no** `auth_result`, because the brute-force detector reports an error and no hits if a matching event has no `src_ip`.
+  - Tiers (`config/field_provenance.yaml`): `session_kind` and `session_action` T0; `actor_user`, `target_user` T1; `user` and `sudo_command` T2. All three user fields get `$U` handles, so one account is one entity.
+  - `sshd` PAM session lines and unknown programs or messages are counted as skipped.
 - **Parse report.** Per file: lines, records, malformed, skipped, parse rate. Under 95% is flagged in the benchmark report.
 - **Shadow run** (`warden shadow run --logs <dir>`): ingests a user-supplied folder into `data/shadow/<run_id>/` (its own root), runs rules, facts and ML, takes no action, calls no agent unless `--agents` is given, and writes `review_sheet.csv` with a stratified sample of alerts for two reviewers. `warden shadow score` reads the two filled sheets and reports κ and accuracy against agreed labels.
 

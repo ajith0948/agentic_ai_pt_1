@@ -16,7 +16,9 @@ from collections.abc import Sequence
 from warden.models.events import FieldValue, NormalizedEvent
 
 HOST_PATHS = frozenset({"Computer", "host", "hostname"})
-USER_PATHS = frozenset({"TargetUserName", "SubjectUserName", "user", "User"})
+USER_PATHS = frozenset(
+    {"TargetUserName", "SubjectUserName", "user", "User", "actor_user", "target_user"}
+)
 IP_PATHS = frozenset({"src_ip", "c-ip", "SourceIp", "IpAddress", "DestinationIp"})
 
 
