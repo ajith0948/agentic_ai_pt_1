@@ -62,7 +62,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 
 ## Phase V0 — Local-only and a clean base
 
-### [ ] V0.1 — Every model route is local
+### [x] V0.1 — Every model route is local
+> Status: done 2026-12-22. `uv run pytest tests/unit/test_providers.py tests/unit/test_provider_policy.py -q`: 46 passed. Full suite: 1869 passed, 25 live tests deselected. ruff, format and mypy clean. Also changed the other readers of the removed roles (`cli.py`, `kb_server.py`, `graph/runner.py`, `governance/provider_policy.py`, `kb/embeddings.py`, `prompt_guard.py`, `config_models.py`) and their tests.
+
 - **Model** Sonnet 5.5 · **Req** C-1, §10.10 · **Depends** — · **Arch** §17.1, §8.1
 - **Files** modify `config/models.yaml`, `src/warden/settings.py`, `tests/unit/test_providers.py`, `tests/unit/test_provider_policy.py`, `ARCHITECTURE.md` §8.1
 - **Tests first**
@@ -75,18 +77,22 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   4. Rewrite the hosted rows of ARCHITECTURE §8.1.
 - **Done when** `uv run pytest tests/unit/test_providers.py tests/unit/test_provider_policy.py -q` passes and the full suite is green.
 
-### [ ] V0.2 — `.env.example` says local-only
+### [x] V0.2 — `.env.example` says local-only
+> Status: done 2026-12-22. `uv run warden doctor` exits 0; `tests/unit/test_doctor.py`: 12 passed.
+
 - **Model** Haiku 5.5 · **Req** C-1 · **Depends** V0.1
 - **Files** modify `.env.example` (never `.env`)
 - **Do** Keep every variable name. Change comments: `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY` are "unused since ADR-022, leave blank". Set `WARDEN_KB_LOCAL_ONLY=true`. Add `WARDEN_KB_LOCAL_INDEX=enriched` with a one-line comment.
 - **Done when** `uv run warden doctor` exits 0 and `uv run pytest tests/unit/test_doctor.py -q` passes.
 
-### [ ] V0.3 — Fix the flaky ordering test
+### [x] V0.3 — Fix the flaky ordering test
+> Status: done 2026-12-22. 29 passed, 10 times in a row (before the fix: 1 pass in 10).
+
 - **Model** Sonnet 5.5 · **Depends** —
 - **Files** modify `src/warden/governance/run_history.py`, `tests/unit/test_run_history.py`
 - **Context** `record_run` stamps `finished_at` from the real clock and `list_all` sorts on it. Two records with the same timestamp (common on Windows) come back in either order, so tests in `tests/unit/test_final_outcomes.py` fail now and then.
-- **Tests first** `test_list_all_keeps_append_order_for_equal_timestamps`: write three records with an identical `finished_at`; `list_all()` returns them in append order.
-- **Do** Make the sort stable on (timestamp, append position). Do not change stored data.
+- **Tests first** `test_list_all_puts_the_last_appended_first_for_equal_timestamps`: write three records with an identical `finished_at`; `list_all()` returns the last appended first. (Corrected 2026-12-22: the first version asked for append order, which contradicts the newest-first contract and was itself the cause of the flakiness.)
+- **Do** Sort newest first on (timestamp, append position). Do not change stored data.
 - **Done when** `uv run pytest tests/unit/test_final_outcomes.py tests/unit/test_run_history.py -q` passes 10 times in a row.
 
 ### [ ] V0.4 — Machine baseline and candidate models

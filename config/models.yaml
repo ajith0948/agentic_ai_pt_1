@@ -1,22 +1,15 @@
-# Role -> ordered provider chains (ARCHITECTURE §8.1, TECH_DECISIONS ADR-016).
+# Role -> ordered provider chains (ARCHITECTURE §8.1, TECH_DECISIONS ADR-022).
 #
-# Model ids were checked against the live provider lists (`warden doctor --live --list-models`,
-# 2026-10-03). Context windows were read from the provider APIs: every Gemini generateContent model
-# here takes 1,048,576 input tokens, and the Groq gpt-oss models take 131,072. Quota numbers are NOT
-# read from the API. Where the rpm/rpd below is a conservative assumption, the comment says so, and
-# docs/quota_snapshot.md must be filled from the consoles before any eval run.
+# Every route is local (Ollama). There is no hosted route and no fallback: a failed route fails
+# closed to needs_human. Needs the local `ollama serve` daemon with the named models already pulled
+# (`ollama pull llama3.2:3b-instruct-q4_K_M`, `ollama pull nomic-embed-text`). The rpm/rpd values
+# are a self-imposed soft cap on this one process, not a measured limit.
 # Python code must never name a model (tested).
 #
-# field_analyst/behavioral_analyst/adjudicator are local-only (ollama) as of the 2026-10-24
-# directive (TECH_DECISIONS ADR-019) -- no cloud fallback on any of the three. `baseline` keeps
-# its original cloud-first chain (plus its own, pre-existing ollama last resort) unchanged: it is
-# eval-only (B0/B1, TASKS T9.3) and exists to give those comparisons a cloud reference point.
+# The `injection_classifier` and `embeddings` roles are deliberately absent: both were hosted-only.
+# Code that needs one fails closed with "role not configured: local-only (ADR-022)".
 roles:
   field_analyst:
-    # Local-only (TECH_DECISIONS ADR-019, 2026-10-24 directive): no cloud fallback on purpose, so a
-    # provider outage fails closed to needs_human instead of silently sending case data to Gemini/
-    # Groq/OpenRouter. Needs the local `ollama serve` daemon with this model already pulled
-    # (`ollama pull llama3.2:3b-instruct-q4_K_M`).
     - provider: ollama
       model: llama3.2:3b-instruct-q4_K_M
       structured_method: json_schema
@@ -26,7 +19,6 @@ roles:
       rpd: 5000
 
   behavioral_analyst:
-    # Local-only (TECH_DECISIONS ADR-019, 2026-10-24 directive) -- see field_analyst's comment.
     - provider: ollama
       model: llama3.2:3b-instruct-q4_K_M
       structured_method: json_schema
@@ -36,7 +28,6 @@ roles:
       rpd: 5000
 
   adjudicator:
-    # Local-only (TECH_DECISIONS ADR-019, 2026-10-24 directive) -- see field_analyst's comment.
     - provider: ollama
       model: llama3.2:3b-instruct-q4_K_M
       structured_method: json_schema
@@ -46,41 +37,8 @@ roles:
       rpd: 5000
 
   baseline:
-    # Same chain as the adjudicator, so the comparison is fair (ARCH §8.1), plus one local,
-    # zero-cost last resort (TECH_DECISIONS ADR-019). `baseline` is the right (and only) role to
-    # carry this: B0/B1 are eval-only, never dispatched to the real or mock response server
-    # (TASKS T9.3), so a weaker local model landing here cannot affect a real triage decision --
-    # unlike field_analyst/behavioral_analyst/adjudicator, left untouched on purpose.
-    - provider: gemini
-      model: gemini-3.5-flash
-      structured_method: json_schema
-      max_tokens: 4096
-      timeout_s: 60
-      rpm: 5
-      rpd: 250
-      tpm: 250000
-    - provider: gemini
-      model: gemini-3.5-flash-lite
-      structured_method: json_schema
-      max_tokens: 4096
-      timeout_s: 60
-      rpm: 15
-      rpd: 500
-      tpm: 250000
-    - provider: groq
-      model: openai/gpt-oss-120b
-      structured_method: json_schema
-      max_tokens: 4096
-      timeout_s: 60
-      rpm: 30
-      rpd: 1000
-      tpm: 8000
-      tpd: 200000
+    # Eval-only (B0/B1). The same route as the adjudicator, so the comparison is fair (ARCH §8.1).
     - provider: ollama
-      # Local server, no API key, no provider-published quota -- rpm/rpd below are a SELF-IMPOSED
-      # soft cap on this one process, not a measured limit (contrast with every rpm/rpd above,
-      # which is a provider-stated or doctor-observed value). Model must already be pulled:
-      # `ollama pull llama3.2:3b-instruct-q4_K_M`. Needs the local `ollama serve` daemon running.
       model: llama3.2:3b-instruct-q4_K_M
       structured_method: json_schema
       max_tokens: 4096
@@ -88,45 +46,10 @@ roles:
       rpm: 30
       rpd: 5000
 
-  injection_classifier:
-    # Classifier, not a chat model. Used by security/prompt_guard.py (TASKS T2.2) and never via
-    # the structured router. Quota per TECH_DECISIONS: 14.4K RPD, 512-token context.
-    - provider: groq
-      model: meta-llama/llama-prompt-guard-2-86m
-      structured_method: json_schema
-      max_tokens: 1
-      timeout_s: 10
-      rpm: 30
-      rpd: 14400
-      tpm: 15000
-      tpd: 500000
-
-  embeddings:
-    # gemini-embedding-2 (768-d via output_dimensionality, unit-normalised output) replaced
-    # gemini-embedding-001 on 2026-10-03: the -001 free quota was exhausted (HTTP 429) after 700 of
-    # 1,064 chunks. The two models' vector spaces differ, so the index never mixes them: the cache is
-    # keyed by model and the index records one embedding_model per build (ADR-006).
-    # PLACEHOLDER limits: the free embedding quota is not published in our sources. Replace the
-    # rpm/rpd values from the AI Studio rate-limit page on day 1. Do not treat them as measured.
-    # timeout_s is 120 because a 100-text batch of knowledge-base chunks timed out at 30 s on
-    # 2026-10-03 (ReadTimeout, nothing cached).
-    - provider: gemini
-      model: gemini-embedding-2
-      structured_method: json_schema
-      max_tokens: 2048
-      timeout_s: 120
-      rpm: 100
-      rpd: 1000
-
   embeddings_local:
-    # Isolated local-only embedding role (2026-10-24 follow-on directive: `nomic-embed-text` now
-    # pulled via `ollama pull nomic-embed-text`). Deliberately a SEPARATE role from `embeddings`
-    # (still gemini-embedding-2, untouched) so nothing that reads the `embeddings` role -- `kb
-    # build`, `kb recall`, the real `kb.search` MCP tool -- ever resolves to this one. Only
-    # `cli.py`'s `kb build-local`/`kb recall-local` commands read this role, and they write to
-    # their own collection ("kb_local") and their own Qdrant directory (`data/kb_local/qdrant`),
-    # never the production `kb`/`data/qdrant`. 768-dimension native output, matches
-    # `kb/embeddings.py::EMBED_DIMS` with no code change.
+    # The local embedding role (`ollama pull nomic-embed-text`), read by `kb build-local`,
+    # `kb recall-local` and the local-only `kb.search` branch. 768-dimension native output, matches
+    # `kb/embeddings.py::EMBED_DIMS`.
     - provider: ollama
       model: nomic-embed-text
       structured_method: json_schema

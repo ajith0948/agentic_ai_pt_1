@@ -71,9 +71,21 @@ def _route(assessment: ProviderAssessment, stage: str) -> StageRoute:
     return next(route for route in assessment.routes if route.stage == stage)
 
 
+def _hosted(provider: str) -> dict[str, Any]:
+    """A hosted route for these tests only: none ships (ADR-022)."""
+    return {
+        "provider": provider,
+        "model": f"{provider}-test-model",
+        "max_tokens": 256,
+        "timeout_s": 20,
+        "rpm": 10,
+        "rpd": 100,
+    }
+
+
 def _use_cloud_adjudicator(document: dict[str, Any]) -> None:
-    """models.yaml edit: the adjudicator's only hop becomes the (Gemini) baseline's first hop."""
-    document["roles"]["adjudicator"][0] = document["roles"]["baseline"][0]
+    """models.yaml edit: the adjudicator's only hop becomes a Gemini route."""
+    document["roles"]["adjudicator"][0] = _hosted("gemini")
 
 
 # --- the shipped policy ------------------------------------------------------------------------
@@ -101,6 +113,13 @@ def test_the_real_configuration_passes_on_the_real_enriched_index() -> None:
     assert assessment.ok is True, assessment.reasons
     assert assessment.all_local is True
     assert assessment.kb_index == "enriched"
+
+
+def test_provider_policy_allows_only_ollama() -> None:
+    policy = load_provider_policy(REAL_ROOT / "config" / POLICY_FILENAME)
+
+    for stage, providers in policy.stages.items():
+        assert set(providers) <= {"ollama"}, stage
 
 
 # --- active routes ------------------------------------------------------------------------------
@@ -228,7 +247,7 @@ def test_a_cloud_fallback_hop_behind_an_allowed_first_hop_is_still_blocked(
     """The router falls through a chain in order, so every hop counts -- no silent fallback."""
     _edit_yaml(
         paths.config / "models.yaml",
-        lambda doc: doc["roles"]["field_analyst"].append(doc["roles"]["baseline"][2]),
+        lambda doc: doc["roles"]["field_analyst"].append(_hosted("groq")),
     )
 
     assessment = assess_provider_routes(_settings(groq_api_key=SECRET), paths)
@@ -244,15 +263,29 @@ def test_the_production_embedding_route_is_blocked_when_local_only_mode_is_off(
     (paths.data / "kb").mkdir()
     (paths.data / "kb" / "chunks.jsonl").write_text("{}\n", encoding="utf-8")
     (paths.data / "qdrant").mkdir()
+    _edit_yaml(
+        paths.config / "models.yaml",
+        lambda doc: doc["roles"].__setitem__("embeddings", [_hosted("gemini")]),
+    )
 
     assessment = assess_provider_routes(
-        Settings(_env_file=None, gemini_api_key=SECRET),  # type: ignore[call-arg]
-        paths,
+        _settings(warden_kb_local_only=False, gemini_api_key=SECRET), paths
     )
 
     assert assessment.ok is False
     assert assessment.kb_index is None
     assert any("'gemini'" in reason and "kb_retrieval" in reason for reason in assessment.reasons)
+
+
+def test_local_only_off_with_no_embeddings_role_is_blocked(paths: WardenPaths) -> None:
+    assessment = assess_provider_routes(_settings(warden_kb_local_only=False), paths)
+
+    assert assessment.ok is False
+    assert _route(assessment, "kb_retrieval").allowed is False
+    assert any(
+        "role not configured: local-only (ADR-022)" in reason and "WARDEN_KB_LOCAL_ONLY" in reason
+        for reason in assessment.reasons
+    )
 
 
 # --- a hybrid is a deliberate two-step change -----------------------------------------------------
@@ -443,7 +476,7 @@ def test_readiness_asks_only_for_the_models_the_active_ollama_routes_name(
     for role in ("field_analyst", "behavioral_analyst", "adjudicator"):
         _edit_yaml(
             paths.config / "models.yaml",
-            lambda doc, role=role: doc["roles"][role].__setitem__(0, doc["roles"]["baseline"][0]),
+            lambda doc, role=role: doc["roles"][role].__setitem__(0, _hosted("gemini")),
         )
         _edit_yaml(
             paths.config / POLICY_FILENAME,

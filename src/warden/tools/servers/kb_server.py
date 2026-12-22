@@ -39,7 +39,7 @@ from warden.kb.embeddings import (
 )
 from warden.kb.indexer import COLLECTION, ENRICHED_COLLECTION, LOCAL_COLLECTION
 from warden.llm.providers import load_models_config
-from warden.models.config_models import ModelRoute
+from warden.models.config_models import ROLE_NOT_CONFIGURED, ModelRoute
 from warden.models.tools import KBSearchResult
 from warden.paths import WardenPaths, get_paths
 from warden.settings import Settings, get_settings
@@ -73,7 +73,10 @@ def _embedder_adapter(route: ModelRoute, settings: Settings) -> Embedder:
 
 def _embedder() -> CachedEmbedder:
     paths = get_paths()
-    route = load_models_config(paths.config / "models.yaml").roles["embeddings"][0]
+    chain = load_models_config(paths.config / "models.yaml").roles.get("embeddings")
+    if not chain:
+        raise EmbeddingError(ROLE_NOT_CONFIGURED)
+    route = chain[0]
     adapter = _embedder_adapter(route, get_settings())
     return CachedEmbedder(adapter, EmbeddingCache(paths.kb_embeddings_db), model=route.model)
 

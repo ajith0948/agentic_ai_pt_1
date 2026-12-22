@@ -77,8 +77,22 @@ def test_kb_build_then_a_rebuild_makes_zero_embedding_calls(
     assert "embedding calls 0 (0 texts sent)" in second.output
 
 
+def _use_a_gemini_embeddings_role(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No hosted role ships (ADR-022); the Gemini key handling is tested against one built here."""
+    route = ModelRoute(
+        provider="gemini", model="hosted-test-model", max_tokens=8, timeout_s=10, rpm=10, rpd=100
+    )
+    monkeypatch.setattr(
+        "warden.cli.load_models_config",
+        lambda _path: SimpleNamespace(roles={"embeddings": [route]}),
+    )
+
+
 @needs_bundle
-def test_a_missing_gemini_key_fails_closed_with_exit_one(isolated: WardenPaths) -> None:
+def test_a_missing_gemini_key_fails_closed_with_exit_one(
+    isolated: WardenPaths, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _use_a_gemini_embeddings_role(monkeypatch)
     result = CliRunner().invoke(app, ["kb", "build"])
     assert result.exit_code == 1, result.output
     assert "kb build failed" in result.output
@@ -88,7 +102,9 @@ def test_a_missing_gemini_key_fails_closed_with_exit_one(isolated: WardenPaths) 
 @needs_bundle
 def test_choosing_the_extra_key_when_none_is_configured_fails_closed(
     isolated: WardenPaths,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    _use_a_gemini_embeddings_role(monkeypatch)
     result = CliRunner().invoke(app, ["kb", "build", "--embedding-key", "extra"])
     assert result.exit_code == 1, result.output
     assert "GEMINI_API_KEY_EXTRA" in result.output
@@ -143,6 +159,26 @@ def test_kb_embedder_fails_closed_on_an_unsupported_provider(
     paths = WardenPaths(root=REAL.root, data=tmp_path / "data", approver_key_dir=tmp_path / "keys")
     with pytest.raises(EmbeddingError, match="groq"):
         _kb_embedder(paths, Settings(_env_file=None), "primary")  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("command", [["kb", "build"], ["kb", "recall"]])
+def test_kb_commands_without_an_embeddings_role_fail_closed(
+    isolated: WardenPaths, command: list[str]
+) -> None:
+    result = CliRunner().invoke(app, command)
+    assert result.exit_code == 1
+    assert "role not configured: local-only (ADR-022)" in result.output
+
+
+def test_kb_embedder_local_without_its_role_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "warden.kb.embeddings.load_models_config", lambda _path: SimpleNamespace(roles={})
+    )
+    paths = WardenPaths(root=REAL.root, data=tmp_path / "data", approver_key_dir=tmp_path / "keys")
+    with pytest.raises(EmbeddingError, match="role not configured"):
+        _kb_embedder_local(paths, Settings(_env_file=None))  # type: ignore[call-arg]
 
 
 # --- _kb_embedder_local / kb build-local / kb recall-local (follow-on directive: an isolated

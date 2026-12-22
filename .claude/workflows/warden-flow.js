@@ -95,7 +95,8 @@ const result = (t, status, r) => {
     id: t.id,
     status, // passed | needs_director | stopped
     files_changed: changed,
-    outside_scope: changed.filter(f => !t.files.includes(f)),
+    // Agents may report absolute paths, so match on the end of the path too.
+    outside_scope: changed.filter(f => !t.files.some(x => f === x || f.endsWith('/' + x))),
     check_output: (r && r.check_output) || '',
     problems: (r && r.problems) || '',
   }

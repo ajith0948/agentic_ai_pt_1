@@ -24,17 +24,20 @@ def _paths(tmp_path: Path) -> WardenPaths:
     return WardenPaths(root=REAL_ROOT, data=tmp_path / "data", approver_key_dir=tmp_path / "keys")
 
 
-def test_kb_server_env_omits_local_only_keys_by_default(tmp_path: Path) -> None:
-    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+def test_kb_server_env_forwards_an_explicit_local_only_off(tmp_path: Path) -> None:
+    """The setting defaults to on, so an omitted key would turn an explicit "false" back on in
+    the subprocess."""
+    settings = Settings(warden_kb_local_only=False, _env_file=None)  # type: ignore[call-arg]
     servers = _servers(_paths(tmp_path), settings)
-    assert "WARDEN_KB_LOCAL_ONLY" not in servers["kb"].env
-    assert "WARDEN_KB_LOCAL_INDEX" not in servers["kb"].env
+    assert servers["kb"].env["WARDEN_KB_LOCAL_ONLY"] == "false"
 
 
-def test_kb_server_env_forwards_local_only_and_defaults_to_the_baseline_index(
+def test_kb_server_env_forwards_local_only_and_the_baseline_index(
     tmp_path: Path,
 ) -> None:
-    settings = Settings(warden_kb_local_only=True, _env_file=None)  # type: ignore[call-arg]
+    settings = Settings(  # type: ignore[call-arg]
+        warden_kb_local_only=True, warden_kb_local_index="local", _env_file=None
+    )
     servers = _servers(_paths(tmp_path), settings)
     assert servers["kb"].env["WARDEN_KB_LOCAL_ONLY"] == "true"
     assert servers["kb"].env["WARDEN_KB_LOCAL_INDEX"] == "local"

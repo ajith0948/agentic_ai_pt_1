@@ -41,7 +41,7 @@ import yaml
 from pydantic import ValidationError
 
 from warden.llm.providers import OLLAMA_BASE_URL, ModelsConfigError, load_models_config
-from warden.models.config_models import ModelsConfig, ProviderPolicyConfig
+from warden.models.config_models import ROLE_NOT_CONFIGURED, ModelsConfig, ProviderPolicyConfig
 from warden.models.provider_policy import (
     CredentialStatus,
     ProviderAssessment,
@@ -214,15 +214,15 @@ def _kb_route(
         description = "production KB with the 'embeddings' role (WARDEN_KB_LOCAL_ONLY is not on)"
         if not paths.kb_chunks_file.exists() or not paths.qdrant_dir.exists():
             reasons.append("KB retrieval: the production KB index is not available on disk")
-    chain = models.roles.get(role)
-    if not chain:
-        reasons.append(f"KB retrieval: models.yaml has no '{role}' role")
-        route = StageRoute(stage="kb_retrieval", label="KB retrieval", active=True, allowed=False)
-        return route, index
-    first = chain[0]
     source = f"the '{role}' role"
     if not settings.warden_kb_local_only:
         source += " (the production KB, because WARDEN_KB_LOCAL_ONLY is not on)"
+    chain = models.roles.get(role)
+    if not chain:
+        reasons.append(f"KB retrieval: {source}: {ROLE_NOT_CONFIGURED}")
+        route = StageRoute(stage="kb_retrieval", label="KB retrieval", active=True, allowed=False)
+        return route, index
+    first = chain[0]
     route = _stage_route(
         "kb_retrieval",
         "KB retrieval",

@@ -38,22 +38,15 @@ class Settings(BaseSettings):
     warden_cassette_mode: CassetteMode = "replay_or_live"
     warden_approver_key_dir: Path | None = None
     warden_log_level: LogLevel = "INFO"
-    # Local-only KB retrieval mode (2026-10-24 "activate the local KB safely" directive): when
-    # true, the kb MCP server answers only from the isolated `kb_local` index (Ollama
-    # `embeddings_local` role), never the production Gemini-embedded `kb` collection, and never
-    # falls back to it on an Ollama failure (kb_server.py's branch is selected before any call is
-    # made, not tried after Gemini fails). Default False keeps every existing deployment's
-    # behaviour unchanged.
-    warden_kb_local_only: bool = False
-    # Explicit local-only KB index selection (2026-10-25 "final end-to-end integration" directive,
-    # Task A): consulted only when ``warden_kb_local_only`` is True -- the production branch above
-    # never reads this field, so it is never a route to the cloud-embedded collection. "local"
-    # (default) keeps selecting the existing isolated `data/kb_local/` baseline, unchanged for every
-    # existing deployment. "enriched" explicitly opts into the persistent, human-reviewed content-
-    # enrichment experiment at `data/kb_local_enriched/` (TECH_DECISIONS.md's "Sixth follow-on
-    # decision", Recall@5 0.800 -> 0.880) -- selected by `kb_server.py::_kb_target`, never a
-    # default, never inferred, never substituted for `kb_local` or the production collection.
-    warden_kb_local_index: KBLocalIndex = "local"
+    # Local-only KB retrieval (ADR-022), on by default: the kb MCP server answers only from a local
+    # index (Ollama `embeddings_local` role) and never falls back to the production `kb` collection
+    # on a failure (kb_server.py picks the branch before any call is made). Turning it off selects
+    # the `embeddings` role, which the shipped models.yaml does not configure, so it fails closed.
+    warden_kb_local_only: bool = True
+    # Which local index, read only when ``warden_kb_local_only`` is on. "enriched" (default) is the
+    # human-reviewed content-enrichment index at `data/kb_local_enriched/` (Recall@5 0.88);
+    # "local" is the baseline `data/kb_local/` (0.80).
+    warden_kb_local_index: KBLocalIndex = "enriched"
     # Explicit opt-in for the automatic background triage worker (2026-10-25 "opt-in control"
     # directive). Default False: starting the application -- including restarting it after the
     # local-only configuration is fixed -- never starts processing real alerts. The worker reads

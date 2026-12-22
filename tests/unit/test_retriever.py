@@ -26,7 +26,6 @@ from warden.kb.retriever import (
     load_eval_cases,
     open_index,
 )
-from warden.llm.providers import load_models_config
 from warden.models.evidence import KBChunk
 from warden.models.field_analysis import BehaviorTag
 from warden.models.kb import EvalCase, KBHit, RecallReport
@@ -345,9 +344,10 @@ def test_opening_the_default_collection_name_against_only_a_local_build_is_refus
 
 @needs_index
 def test_recall_at_five_on_the_real_index_reaches_point_eight() -> None:
-    route = load_models_config(REAL.config / "models.yaml").roles["embeddings"][0]
-    embedder = CachedEmbedder(CacheOnly(), EmbeddingCache(REAL.kb_embeddings_db), model=route.model)
-    client = open_index(REAL.qdrant_dir, route.model)
+    # The index on disk was built with this model; no hosted role ships (ADR-022).
+    model = "gemini-embedding-2"
+    embedder = CachedEmbedder(CacheOnly(), EmbeddingCache(REAL.kb_embeddings_db), model=model)
+    client = open_index(REAL.qdrant_dir, model)
     try:
         report = evaluate_recall(client, embedder, _cases(), k=5)
     finally:

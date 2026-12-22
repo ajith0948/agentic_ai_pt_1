@@ -83,10 +83,33 @@ def test_an_unsupported_provider_fails_closed() -> None:
 # --- _kb_target / _search_impl: local-only mode (2026-10-24 "activate the local KB safely") -----
 
 
-def test_kb_target_selects_the_production_branch_by_default(tmp_path: Path) -> None:
-    paths = _paths(tmp_path)
+def test_the_settings_default_to_local_only_on_the_enriched_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("WARDEN_KB_LOCAL_ONLY", raising=False)
+    monkeypatch.delenv("WARDEN_KB_LOCAL_INDEX", raising=False)
     settings = Settings(_env_file=None)  # type: ignore[call-arg]
-    assert settings.warden_kb_local_only is False
+    assert settings.warden_kb_local_only is True
+    assert settings.warden_kb_local_index == "enriched"
+
+
+def test_the_production_branch_without_an_embeddings_role_fails_closed(tmp_path: Path) -> None:
+    settings = Settings(warden_kb_local_only=False, _env_file=None)  # type: ignore[call-arg]
+    with pytest.raises(EmbeddingError, match=r"role not configured: local-only \(ADR-022\)"):
+        _search_impl(_paths(tmp_path), settings, query="powershell", k=3)
+
+
+def test_kb_target_selects_the_production_branch_when_local_only_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    paths = _paths(tmp_path)
+    settings = Settings(warden_kb_local_only=False, _env_file=None)  # type: ignore[call-arg]
+    monkeypatch.setattr(
+        "warden.tools.servers.kb_server._embedder",
+        lambda: CachedEmbedder(
+            _SeededEmbedder(), EmbeddingCache(tmp_path / "c.sqlite"), model="hosted-test-model"
+        ),
+    )
     index_dir, collection, _embedder = _kb_target(paths, settings)
     assert index_dir == paths.qdrant_dir
     assert collection == COLLECTION
@@ -102,7 +125,9 @@ def test_kb_target_selects_the_isolated_local_branch_when_enabled(
             _SeededEmbedder(), EmbeddingCache(tmp_path / "c.sqlite"), model="nomic-embed-text"
         ),
     )
-    settings = Settings(warden_kb_local_only=True, _env_file=None)  # type: ignore[call-arg]
+    settings = Settings(  # type: ignore[call-arg]
+        warden_kb_local_only=True, warden_kb_local_index="local", _env_file=None
+    )
     index_dir, collection, embedder = _kb_target(paths, settings)
     assert index_dir == paths.kb_local_qdrant_dir
     assert collection == LOCAL_COLLECTION
@@ -147,13 +172,21 @@ def test_kb_target_selects_the_enriched_branch_when_explicitly_requested(
 
 
 def test_kb_target_local_index_setting_is_ignored_outside_local_only_mode(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """``warden_kb_local_index="enriched"`` with ``warden_kb_local_only`` left at its default
-    (False) must never select the enriched -- or any local -- branch: the production branch below
+    """``warden_kb_local_index="enriched"`` with ``warden_kb_local_only`` turned off
+     must never select the enriched -- or any local -- branch: the production branch below
     never even reads this setting, so it can never be a route to or around the cloud provider."""
     paths = _paths(tmp_path)
-    settings = Settings(warden_kb_local_index="enriched", _env_file=None)  # type: ignore[call-arg]
+    monkeypatch.setattr(
+        "warden.tools.servers.kb_server._embedder",
+        lambda: CachedEmbedder(
+            _SeededEmbedder(), EmbeddingCache(tmp_path / "c.sqlite"), model="hosted-test-model"
+        ),
+    )
+    settings = Settings(  # type: ignore[call-arg]
+        warden_kb_local_only=False, warden_kb_local_index="enriched", _env_file=None
+    )
     index_dir, collection, _embedder = _kb_target(paths, settings)
     assert index_dir == paths.qdrant_dir
     assert collection == COLLECTION
@@ -180,7 +213,9 @@ def test_search_impl_in_local_mode_fails_closed_with_an_actionable_message_and_n
             _RaisingEmbedder(), EmbeddingCache(tmp_path / "query.sqlite"), model="nomic-embed-text"
         ),
     )
-    settings = Settings(warden_kb_local_only=True, _env_file=None)  # type: ignore[call-arg]
+    settings = Settings(  # type: ignore[call-arg]
+        warden_kb_local_only=True, warden_kb_local_index="local", _env_file=None
+    )
     with pytest.raises(ToolRefusedError, match="no cloud fallback"):
         _search_impl(paths, settings, query="an encoded powershell command", k=3)
 
@@ -197,7 +232,7 @@ def test_search_impl_in_production_mode_never_mentions_local_only_on_failure(
             _RaisingEmbedder(), EmbeddingCache(tmp_path / "c.sqlite"), model="gemini-embedding-2"
         ),
     )
-    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    settings = Settings(warden_kb_local_only=False, _env_file=None)  # type: ignore[call-arg]
     with pytest.raises(ToolRefusedError) as excinfo:
         _search_impl(paths, settings, query="anything", k=3)
     assert "local-only" not in str(excinfo.value)

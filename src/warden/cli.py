@@ -108,6 +108,7 @@ from warden.kb.sigma_loader import SigmaKBError
 from warden.llm.budget import Budget
 from warden.llm.providers import ModelsConfigError, load_models_config
 from warden.ml.train import DEFAULT_CONTAMINATION, TrainError, run_training
+from warden.models.config_models import ROLE_NOT_CONFIGURED
 from warden.models.state import RunConfig
 from warden.paths import WardenPaths, get_paths
 from warden.settings import Settings, get_settings
@@ -422,13 +423,17 @@ def data_stats() -> None:
 
 
 def _kb_embedder(paths: WardenPaths, settings: Settings, slot: str) -> CachedEmbedder:
-    """The embeddings role from models.yaml, behind the on-disk vector cache.
+    """The embeddings role from models.yaml, behind the on-disk vector cache. The shipped config has
+    no such role (ADR-022), so this fails closed.
 
     ``ollama`` is local and keyless (``slot`` has no effect on it -- 2026-10-24 directive).
     ``gemini`` is keyed by ``slot`` ('primary' or 'extra', see ``embedding_key``), as before.
     """
     config = load_models_config(paths.config / "models.yaml")
-    route = config.roles["embeddings"][0]
+    chain = config.roles.get("embeddings")
+    if not chain:
+        raise EmbeddingError(ROLE_NOT_CONFIGURED)
+    route = chain[0]
     adapter: Embedder
     if route.provider == "ollama":
         adapter = OllamaEmbedder(route.model)

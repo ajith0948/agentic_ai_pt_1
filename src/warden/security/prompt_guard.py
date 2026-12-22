@@ -1,7 +1,8 @@
 """Prompt Guard 2 client: the injection classifier behind the sentinel (ARCH §6.2, TASKS T2.2).
 
 The route comes from ``config/models.yaml`` (role ``injection_classifier``); nothing here names a
-model. Text is split into windows of the sentinel's size with its overlap, and each window is scored
+model. The shipped config has no such role (ADR-022), so :func:`classifier_route` raises.
+Text is split into windows of the sentinel's size with its overlap, and each window is scored
 by the provider. The text's score is the highest window score, so one malicious window is enough.
 
 Every failure raises :class:`ClassifierUnavailable`: a rate limit, a transport error, a reply that
@@ -20,7 +21,7 @@ from typing import Any
 import httpx
 
 from warden.llm.cassette import Cassette, CassetteMiss
-from warden.models.config_models import ModelRoute
+from warden.models.config_models import ROLE_NOT_CONFIGURED, ModelRoute, ModelsConfig
 from warden.security.injection_sentinel import (
     WINDOW_CHARS,
     WINDOW_OVERLAP,
@@ -32,6 +33,14 @@ CHUNK_CHARS = WINDOW_CHARS
 CHUNK_OVERLAP = WINDOW_OVERLAP
 
 Poster = Callable[[dict[str, Any]], tuple[int, bytes]]
+
+
+def classifier_route(models: ModelsConfig) -> ModelRoute:
+    """The classifier's route. No role means unavailable, never a score (fail closed)."""
+    chain = models.roles.get("injection_classifier")
+    if not chain:
+        raise ClassifierUnavailable(ROLE_NOT_CONFIGURED)
+    return chain[0]
 
 
 def chunks(text: str) -> list[str]:

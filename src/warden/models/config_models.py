@@ -22,10 +22,11 @@ REQUIRED_ROLES = frozenset(
         "behavioral_analyst",
         "adjudicator",
         "baseline",
-        "injection_classifier",
-        "embeddings",
     }
 )
+# Accepted but not required. The first two are hosted-only and not shipped (ADR-022).
+OPTIONAL_ROLES = frozenset({"injection_classifier", "embeddings", "embeddings_local"})
+ROLE_NOT_CONFIGURED = "role not configured: local-only (ADR-022)"
 WEIGHT_TOLERANCE = 1e-9
 # The graph's node names (ARCHITECTURE §5.1). A test checks this set against graph/build.py.
 GRAPH_NODES: frozenset[str] = frozenset(
@@ -140,6 +141,9 @@ class ModelsConfig(BaseModel):
         missing = REQUIRED_ROLES - set(self.roles)
         if missing:
             raise ValueError(f"models.yaml is missing roles: {sorted(missing)}")
+        unknown = set(self.roles) - REQUIRED_ROLES - OPTIONAL_ROLES
+        if unknown:
+            raise ValueError(f"models.yaml names unknown roles: {sorted(unknown)}")
         empty = [role for role, chain in self.roles.items() if not chain]
         if empty:
             raise ValueError(f"roles with no provider chain: {sorted(empty)}")

@@ -58,6 +58,25 @@ def test_list_all_sorts_most_recently_finished_first(tmp_path: Path) -> None:
     assert [r.run_id for r in store.list_all()] == ["b", "a"]
 
 
+def test_list_all_puts_the_last_appended_first_for_equal_timestamps(tmp_path: Path) -> None:
+    """The Windows clock often stamps consecutive runs with the same time. The later append is the
+    more recent run, so newest-first must put it first."""
+    store = RunHistoryStore(tmp_path / "run_history.jsonl")
+    for run_id in ("a", "b", "c"):
+        store.append(
+            RunRecord(
+                run_id=run_id,
+                run_type="doctor_offline",
+                label=run_id,
+                started_at="2026-10-18T10:00:00+00:00",
+                finished_at="2026-10-18T10:00:01+00:00",
+                duration_s=1.0,
+                status="success",
+            )
+        )
+    assert [r.run_id for r in store.list_all()] == ["c", "b", "a"]
+
+
 def test_get_finds_a_record_by_run_id(tmp_path: Path) -> None:
     store = RunHistoryStore(tmp_path / "run_history.jsonl")
     record = RunRecord(

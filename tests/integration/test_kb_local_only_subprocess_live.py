@@ -64,7 +64,11 @@ def _kb_chunks() -> list[KBChunk]:
 
 @asynccontextmanager
 async def _local_only_kb_server(data_dir: Path) -> AsyncIterator[ClientSession]:
-    env = {"WARDEN_DATA_DIR": str(data_dir), "WARDEN_KB_LOCAL_ONLY": "true"}
+    env = {
+        "WARDEN_DATA_DIR": str(data_dir),
+        "WARDEN_KB_LOCAL_ONLY": "true",
+        "WARDEN_KB_LOCAL_INDEX": "local",
+    }
     params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "warden.tools.servers.kb_server"],

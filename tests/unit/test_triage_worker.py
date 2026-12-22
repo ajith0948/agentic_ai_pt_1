@@ -28,7 +28,9 @@ from warden.governance.triage_worker import (
     reset_worker_singleton_for_tests,
 )
 from warden.ingest.event_store import EventStore
+from warden.llm.providers import load_models_config
 from warden.models.alerts import Alert
+from warden.models.config_models import ModelRoute
 from warden.models.final_outcome import FinalOutcome, MethodContribution, ReconcileReport
 from warden.models.provider_policy import RuntimeReadiness
 from warden.models.state import RunConfig
@@ -144,8 +146,21 @@ def test_preflight_passes_with_the_local_routes_and_the_enriched_index(tmp_data_
     assert preflight.reasons == []
 
 
-def test_preflight_blocks_when_local_only_is_not_enabled(tmp_data_dir: Path) -> None:
-    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+def test_preflight_blocks_when_local_only_is_not_enabled(
+    tmp_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # No hosted role ships (ADR-022), so one is added here to show the policy still refuses it.
+    shipped = load_models_config(get_paths().config / "models.yaml")
+    hosted = ModelRoute(
+        provider="gemini", model="hosted-test-model", max_tokens=8, timeout_s=10, rpm=10, rpd=100
+    )
+    monkeypatch.setattr(
+        "warden.governance.provider_policy.load_models_config",
+        lambda _path: shipped.model_copy(
+            update={"roles": {**shipped.roles, "embeddings": [hosted]}}
+        ),
+    )
+    settings = Settings(warden_kb_local_only=False, _env_file=None)  # type: ignore[call-arg]
     preflight = check_provider_preflight(settings, get_paths())
     assert preflight.ok is False
     assert any("WARDEN_KB_LOCAL_ONLY" in reason for reason in preflight.reasons)
@@ -153,7 +168,9 @@ def test_preflight_blocks_when_local_only_is_not_enabled(tmp_data_dir: Path) -> 
 
 
 def test_preflight_blocks_when_the_index_is_not_explicitly_enriched(tmp_data_dir: Path) -> None:
-    settings = Settings(warden_kb_local_only=True, _env_file=None)  # type: ignore[call-arg]
+    settings = Settings(  # type: ignore[call-arg]
+        warden_kb_local_only=True, warden_kb_local_index="local", _env_file=None
+    )
     preflight = check_provider_preflight(settings, get_paths())
     assert preflight.ok is False
     assert any("WARDEN_KB_LOCAL_INDEX" in reason for reason in preflight.reasons)
@@ -212,7 +229,9 @@ def test_tick_is_blocked_and_never_calls_triage_when_preflight_fails(tmp_data_di
     paths = get_paths()
     EventStore(paths.warden_db).store_alerts([_alert("a" * 32)])
     # Opted in, but local-only mode is off: the preflight (not the opt-in flag) is what blocks.
-    not_local_only = Settings(warden_worker_enabled=True, _env_file=None)  # type: ignore[call-arg]
+    not_local_only = Settings(  # type: ignore[call-arg]
+        warden_worker_enabled=True, warden_kb_local_only=False, _env_file=None
+    )
 
     def must_not_be_called(alert_id: str, run_config: RunConfig) -> dict[str, Any]:
         raise AssertionError("must never be called while preflight fails")
@@ -359,7 +378,9 @@ def test_a_blocked_or_disabled_worker_records_nothing(tmp_data_dir: Path) -> Non
 
     blocked = TriageWorker(
         paths,
-        Settings(warden_worker_enabled=True, _env_file=None),  # type: ignore[call-arg]
+        Settings(  # type: ignore[call-arg]
+            warden_worker_enabled=True, warden_kb_local_only=False, _env_file=None
+        ),
         reconcile=must_not_reconcile,
     )
     disabled = TriageWorker(paths, _preflight_ok_but_not_opted_in(), reconcile=must_not_reconcile)
@@ -542,7 +563,9 @@ def test_manual_processing_is_refused_when_opted_in_but_the_preflight_fails(
 def test_manual_processing_is_refused_when_opted_in_without_local_only_mode(
     tmp_data_dir: Path,
 ) -> None:
-    settings = Settings(warden_worker_enabled=True, _env_file=None)  # type: ignore[call-arg]
+    settings = Settings(  # type: ignore[call-arg]
+        warden_worker_enabled=True, warden_kb_local_only=False, _env_file=None
+    )
 
     reason = manual_processing_block_reason(settings, get_paths())
 
@@ -722,7 +745,9 @@ def test_the_worker_state_is_distinct_for_disabled_blocked_running_and_stopped(
     disabled = TriageWorker(paths, _preflight_ok_but_not_opted_in(), triage=idle_triage)
     blocked = TriageWorker(
         paths,
-        Settings(warden_worker_enabled=True, _env_file=None),  # type: ignore[call-arg]
+        Settings(  # type: ignore[call-arg]
+            warden_worker_enabled=True, warden_kb_local_only=False, _env_file=None
+        ),
         triage=idle_triage,
         poll_interval_s=5.0,
     )

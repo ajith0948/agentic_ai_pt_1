@@ -26,7 +26,7 @@ from pydantic import SecretStr
 from tenacity import Retrying, retry_if_exception, stop_after_attempt, wait_exponential
 
 from warden.llm.providers import OLLAMA_BASE_URL, load_models_config
-from warden.models.config_models import ModelRoute
+from warden.models.config_models import ROLE_NOT_CONFIGURED, ModelRoute
 from warden.paths import WardenPaths
 from warden.settings import Settings
 
@@ -175,7 +175,10 @@ def local_embedder(paths: WardenPaths, *, embeddings_db: Path | None = None) -> 
     index's own, already-isolated cache instead -- still never the baseline's or production's.
     """
     config = load_models_config(paths.config / "models.yaml")
-    route = config.roles["embeddings_local"][0]
+    chain = config.roles.get("embeddings_local")
+    if not chain:
+        raise EmbeddingError(ROLE_NOT_CONFIGURED)
+    route = chain[0]
     if route.provider != "ollama":
         raise EmbeddingError(
             f"embeddings_local role must use provider 'ollama', got {route.provider!r}"

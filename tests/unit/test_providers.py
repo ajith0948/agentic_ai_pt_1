@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Literal
 
 import pytest
+import yaml
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_groq import ChatGroq
 from langchain_ollama import ChatOllama
@@ -63,9 +64,29 @@ def test_field_analyst_behavioral_analyst_and_adjudicator_are_ollama_only() -> N
         assert route.model == "llama3.2:3b-instruct-q4_K_M"
 
 
-def test_injection_classifier_is_the_prompt_guard_model() -> None:
-    (route,) = load_models_config(SHIPPED).roles["injection_classifier"]
-    assert (route.provider, route.model) == ("groq", "meta-llama/llama-prompt-guard-2-86m")
+def test_every_route_is_local() -> None:
+    """ADR-022: no role names a hosted provider anywhere in its chain."""
+    config = load_models_config(SHIPPED)
+    hosted = {
+        role: [route.provider for route in chain if route.provider != "ollama"]
+        for role, chain in config.roles.items()
+    }
+    assert {role: found for role, found in hosted.items() if found} == {}
+
+
+def test_the_hosted_only_roles_are_not_shipped() -> None:
+    roles = load_models_config(SHIPPED).roles
+    assert "injection_classifier" not in roles
+    assert "embeddings" not in roles
+
+
+def test_an_unknown_role_name_is_rejected(tmp_path: Path) -> None:
+    document = yaml.safe_load(SHIPPED.read_text(encoding="utf-8"))
+    document["roles"]["adjudicater"] = document["roles"]["adjudicator"]
+    broken = tmp_path / "models.yaml"
+    broken.write_text(yaml.safe_dump(document), encoding="utf-8")
+    with pytest.raises(ModelsConfigError, match="unknown roles"):
+        load_models_config(broken)
 
 
 def test_python_source_never_hard_codes_a_model_id() -> None:
@@ -141,13 +162,12 @@ def test_provider_key_is_always_none_for_ollama() -> None:
     assert provider_key(Settings(), "ollama") is None  # type: ignore[arg-type]
 
 
-def test_baseline_chain_ends_with_the_local_ollama_fallback() -> None:
-    # `baseline` is eval-only (B0/B1, TASKS T9.3) and keeps its original cloud-first chain plus
-    # this local last resort, deliberately left untouched by the 2026-10-24 directive -- it exists
-    # to give the eval harness a cloud reference point, unlike the three now-ollama-only live roles.
-    chain = load_models_config(SHIPPED).roles["baseline"]
-    assert chain[-1].provider == "ollama"
-    assert any(route.provider == "gemini" for route in chain)
+def test_baseline_has_the_same_single_local_route_as_the_adjudicator() -> None:
+    # `baseline` is eval-only (B0/B1); ADR-022 makes it local, on the adjudicator's route so the
+    # comparison stays fair.
+    roles = load_models_config(SHIPPED).roles
+    assert roles["baseline"] == roles["adjudicator"]
+    assert [route.provider for route in roles["baseline"]] == ["ollama"]
 
 
 def test_a_role_with_no_fallback_needs_a_human_if_its_sole_route_fails_rather_than_falling_back(
@@ -185,12 +205,16 @@ class _Toy(BaseModel):
     answer: Literal["yes", "no"]
 
 
-def _first_route(provider: str) -> ModelRoute:
-    for chain in load_models_config(SHIPPED).roles.values():
-        for route in chain:
-            if route.provider == provider:
-                return route
-    raise AssertionError(f"no route for {provider} in models.yaml")
+# No hosted route ships (ADR-022), so the hosted live checks name their own.
+_HOSTED_MODELS = {
+    "gemini": "gemini-3.5-flash-lite",
+    "groq": "openai/gpt-oss-120b",
+    "openrouter": "openrouter/auto",
+}
+
+
+def _shipped_ollama_route() -> ModelRoute:
+    return load_models_config(SHIPPED).roles["adjudicator"][0]
 
 
 @pytest.mark.live
@@ -199,7 +223,7 @@ def test_live_provider_returns_a_structured_reply(provider: str) -> None:
     key = provider_key(Settings(), provider)  # type: ignore[arg-type]
     if key is None:
         pytest.skip(f"no {provider} key in the environment")
-    route = _first_route(provider)
+    route = _route(provider, _HOSTED_MODELS[provider])
     chat = build_chat_model(route, api_key=key)
     reply = chat.with_structured_output(_Toy, method=route.structured_method).invoke(
         "Is 2 + 2 equal to 4? Answer yes or no."
@@ -211,7 +235,7 @@ def test_live_provider_returns_a_structured_reply(provider: str) -> None:
 def test_live_ollama_returns_a_structured_reply() -> None:
     # "live" here means "a local server, which may not be running or may not have the model
     # pulled" -- not a cloud call. Skipped, never failed, when that local precondition is absent.
-    route = _first_route("ollama")
+    route = _shipped_ollama_route()
     chat = build_chat_model(route, api_key=None)
     try:
         reply = chat.with_structured_output(_Toy, method=route.structured_method).invoke(

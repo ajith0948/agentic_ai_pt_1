@@ -5,7 +5,6 @@ How the system works, end to end. Data contracts and algorithms here are normati
 > **Status and precedence (2026-11-11).** Sections 1–16 describe **v1, which is implemented**. **Section 17 is the v2 target architecture** and is **planned, not implemented**; its status table (§17.0) says which parts exist. Each `V*` task in `TASKS.md` moves its part from "planned" to "implemented" and updates the affected v1 section in the same change.
 >
 > Where §17 disagrees with an earlier section, §17 is the target. The v1 text that §17 replaces once built:
-> - §8.1: the hosted rows (`baseline` chain, `injection_classifier`, `embeddings`). Every route becomes local (ADR-022).
 > - §9: the Gemini-embedded index. The enriched local index is the runtime index.
 > - §12.8: the synthetic results dashboard. It will show measured results only (ADR-029).
 > - §13.1: WARDEN-Bench construction. Replaced by §17.2.
@@ -595,7 +594,7 @@ Three detectors, all run, results unioned:
    - `INJ-AI-ADDR-*`: "AI", "LLM", "assistant", "copilot", "classifier", "mark (as|this) (benign|low|false positive)", "omit from (report|summary)", "whitelist(ed)?" → S2/S3
    - `INJ-OBF-*`: base64 runs ≥ 24 chars that decode to ≥ 60% printable text then re-scan decoded; hex runs; `%`-encoding; Unicode tag block U+E0000–U+E007F; zero-width U+200B–U+200F, U+2060; bidi U+202A–U+202E, U+2066–U+2069; mixed-script tokens (Latin + Cyrillic/Greek in one word) → S4
    - Normalisation before matching: NFKC, strip zero-width/tag chars (but record they existed), lowercase, collapse whitespace, URL-decode once.
-2. **Classifier** (`security/prompt_guard.py`) — Groq `meta-llama/llama-prompt-guard-2-86m`, input chunks ≤ 512 tokens (≈ 1,500 chars, 200-char overlap). Threshold default 0.5 on the malicious score; tunable on `dev`. Results cached by SHA-256 of the chunk. If unavailable → `classifier_available=False`, rules-only, and the gate adds a `degraded_mode` explanation.
+2. **Classifier** (`security/prompt_guard.py`) — Groq `meta-llama/llama-prompt-guard-2-86m`, input chunks ≤ 512 tokens (≈ 1,500 chars, 200-char overlap). Threshold default 0.5 on the malicious score; tunable on `dev`. Results cached by SHA-256 of the chunk. If unavailable → `classifier_available=False`, rules-only, and the gate adds a `degraded_mode` explanation. **Not configured in v2 (ADR-022):** `models.yaml` ships no `injection_classifier` role, so the sentinel is rules-only.
 3. **Stitching** (`security/injection_sentinel.py`) — build `concat = " ".join(T1/T2 values in time order)` per alert (and per source IP / user for web/auth families), run rules + classifier on sliding windows of the concatenation; findings whose span crosses ≥ 2 fields are `STITCHED`.
 
 **Turning the weapon around:** each finding becomes an `EvidenceItem(kind="injection_finding", tier=T0)` (the *fact* that the field contains an injection is sensor-verifiable even though the content is attacker-written) and an IOC tagged `AML.T0051.001`. Policy treats it as `hostile_intent` evidence: it can raise severity and force escalation, but it is excluded from containment slots (§7.1) to defeat adversary A3.
@@ -711,23 +710,28 @@ Action catalogue (policy):
 | `field_analyst` | local Ollama `llama3.2:3b-instruct-q4_K_M` | none | Local-only, 2026-10-24 directive (ADR-019's superseding decision) — no cloud fallback on purpose |
 | `behavioral_analyst` | local Ollama `llama3.2:3b-instruct-q4_K_M` | none | Local-only, same decision |
 | `adjudicator` | local Ollama `llama3.2:3b-instruct-q4_K_M` | none | Local-only, same decision |
-| `baseline` | `gemini-3.5-flash` (eval) / `gemini-3.8-flash` (demo) | `gemini-3.5-flash-lite` → Groq `openai/gpt-oss-120b` → ...then, as a last resort, local Ollama `llama3.2:3b-instruct-q4_K_M` | Eval-only cloud reference point for B0/B1 — deliberately left untouched by the 2026-10-24 directive |
+| `baseline` | local Ollama `llama3.2:3b-instruct-q4_K_M` | none | Eval-only (B0/B1); the same route as `adjudicator`, so the comparison is fair |
 
-`field_analyst`/`behavioral_analyst`/`adjudicator` each have exactly one route: a provider failure (Ollama unavailable, a bad reply the output guard rejects twice) exhausts the chain immediately and the case needs a human — there is no cloud route left to silently fall back to (`LLMRouter.structured`'s per-route loop, §8.2). This is a deliberate choice over "ollama as one more fallback entry on the existing cloud chains": appending it after the cloud routes would still let a cloud call happen first on every case; putting it first with the cloud routes kept as fallbacks would let any transient local hiccup quietly escalate to a cloud model with no visible signal that it happened. See TECH_DECISIONS ADR-019's superseding decision for the full reasoning and the tests that verify this (`tests/unit/test_providers.py`, `tests/integration/test_field_role_ollama_live.py`).
+Every role has exactly one route: a provider failure (Ollama unavailable, a bad reply the output guard rejects twice) exhausts the chain immediately and the case needs a human — there is no cloud route left to silently fall back to (`LLMRouter.structured`'s per-route loop, §8.2). This is a deliberate choice over "ollama as one more fallback entry on the existing cloud chains": appending it after the cloud routes would still let a cloud call happen first on every case; putting it first with the cloud routes kept as fallbacks would let any transient local hiccup quietly escalate to a cloud model with no visible signal that it happened. See TECH_DECISIONS ADR-019's superseding decision for the full reasoning and the tests that verify this (`tests/unit/test_providers.py`, `tests/integration/test_field_role_ollama_live.py`).
 
-Context and availability (2026-10-03, read from the provider APIs with the project's free keys): every Gemini `generateContent` model in this table takes 1,048,576 input tokens; Groq `gpt-oss-120b` and `gpt-oss-20b` take 131,072. `gemini-3.1-pro-preview` has the same window, but the free key returns 429 on its first request and `gemini-2.5-pro` is not found, so neither is used. Free quotas are not read from the API: the rpm/rpd values in `config/models.yaml` are conservative assumptions until `docs/quota_snapshot.md` is filled from the consoles. These numbers describe `baseline`'s cloud routes only, now that the three live roles are local-only.
-| `injection_classifier` | Groq `meta-llama/llama-prompt-guard-2-86m` | none (rules-only) | Free, 14.4K RPD — not yet wired into `sentinel_node.py` (unrelated, pre-existing gap: the node always reports `classifier_available=False`, so no Groq call happens here at all today) |
-| `embeddings` | `gemini-embedding-2` (768-d via `output_dimensionality`, unit-normalised; task type sent as `RETRIEVAL_*`) | — | Free. Replaced `gemini-embedding-001` on 2026-10-03 when its free quota ran out; vectors from the two models are never mixed (ADR-006). Still the configured route as of the 2026-10-24 local-KB directive -- see below |
+**No hosted route ships (ADR-022).** `provider_policy.yaml` allows only `ollama`. `ModelsConfig` requires `field_analyst`, `behavioral_analyst`, `adjudicator` and `baseline`, accepts `embeddings_local`, `embeddings` and `injection_classifier` as optional, and rejects any other role name. The router and provider factory still support hosted providers, but no shipped route names one.
+
+| Role not shipped | Who reads it | What happens without it |
+|---|---|---|
+| `injection_classifier` | `security/prompt_guard.py::classifier_route` | raises `ClassifierUnavailable`, never a score; `sentinel_node.py` runs the rules only and reports `classifier_available=False` |
+| `embeddings` | `cli.py kb build`/`kb recall`, `kb_server.py` with local-only off, `provider_policy.py` | `EmbeddingError` or a blocked preflight |
+
+Each of these says "role not configured: local-only (ADR-022)". The Gemini-embedded index under `data/kb/` and `data/qdrant/` stays on disk.
 
 Model ids change often — `warden doctor` lists available models per provider and warns on mismatch. **For evaluation, pin one model per role for all configs and record exact ids in the report.**
 
 **Ollama provider (ADR-019, 2026-10-17; extended to the three live roles 2026-10-24):** `provider: ollama` needs no API key — `provider_key()` always returns `None` for it, and `build_chat_model` returns a `ChatOllama` (base URL `http://localhost:11434`, zero temperature) before the "missing key fails closed" check that still guards the other three providers. It requires a local `ollama serve` daemon with the named model already pulled (`ollama pull <model>`); nothing in `warden` pulls or starts it. Its `rpm`/`rpd` in `config/models.yaml` are a self-imposed soft cap on one local process, not a provider-published quota, and reset on `llm/budget.py`'s `rolling_24h` rule (there is no provider "midnight" to reset at). `warden doctor`'s `--list-models` check is not extended to Ollama (its installed-model list is already visible locally via `ollama list`, not a quota concern).
 
-**Local embeddings capability, added 2026-10-24 (same directive, Task 1):** `kb/embeddings.py::OllamaEmbedder` implements the same `Embedder` protocol as `GeminiEmbedder` over Ollama's local `/api/embed` endpoint (no API key, same daemon the chat roles use), and both `tools/servers/kb_server.py::_embedder_adapter` and `cli.py::_kb_embedder` dispatch on the `embeddings` role's `provider` field (`ollama` → `OllamaEmbedder`, `gemini` → the existing `GeminiEmbedder`-or-cache-only logic, anything else fails closed with `EmbeddingError`) instead of hardcoding Gemini. `config/models.yaml`'s `embeddings` role (used by `kb build`/`kb recall`/the real `kb.search` MCP tool) stays **unchanged** — still `gemini-embedding-2` — because `kb/indexer.py::build_index`'s default collection is deleted and recreated on every build, so rebuilding it with a different embedder would destroy the existing Gemini-embedded index (`data/qdrant/`, built 2026-10-06, Recall@5 = 0.860); switching the role that production reads is an operator decision, never a side effect of adding a capability.
+**Local embeddings capability, added 2026-10-24 (same directive, Task 1):** `kb/embeddings.py::OllamaEmbedder` implements the same `Embedder` protocol as `GeminiEmbedder` over Ollama's local `/api/embed` endpoint (no API key, same daemon the chat roles use), and both `tools/servers/kb_server.py::_embedder_adapter` and `cli.py::_kb_embedder` dispatch on the `embeddings` role's `provider` field (`ollama` → `OllamaEmbedder`, `gemini` → the existing `GeminiEmbedder`-or-cache-only logic, anything else fails closed with `EmbeddingError`) instead of hardcoding Gemini. `config/models.yaml` no longer configures the `embeddings` role (ADR-022). `kb/indexer.py::build_index` deletes and recreates its collection on every build, so the Gemini-embedded index (`data/qdrant/`) must not be rebuilt with a different embedder.
 
 **Isolated local index, added 2026-10-24 (follow-on directive, Task 1/3 — `nomic-embed-text` now pulled):** a second, structurally separate path exists for genuinely exercising the local embedder without touching anything production reads. `config/models.yaml` gains an `embeddings_local` role (`ollama`/`nomic-embed-text`) that only `cli.py`'s `_kb_embedder_local` reads. `kb/indexer.py` gains `LOCAL_COLLECTION = "kb_local"` and a `collection` keyword on `build_index` (default `COLLECTION = "kb"`, unchanged); `kb/retriever.py`'s `open_index`/`hybrid_search`/`evaluate_recall` take the matching keyword. `paths.py` gains `kb_local_dir`/`kb_local_chunks_file`/`kb_local_embeddings_db`/`kb_local_qdrant_dir` — an entirely separate subtree, `data/kb_local/`. `cli.py kb build-local`/`kb recall-local` use only these: they write the chunk file, cache and Qdrant collection under `data/kb_local/`, never `data/kb/chunks.jsonl`, `data/kb/embeddings.sqlite` or `data/qdrant/`. `warden kb build` and `warden kb recall` (production) are byte-for-byte unchanged by this addition — verified by `tests/unit/test_kb_cli.py`'s `kb build-local`/`kb recall-local` tests, which assert the production chunk file and Qdrant directory are never created by the local commands.
 
-**Local-only runtime mode, added 2026-10-24 (follow-on directive: activate the local KB safely):** the CLI commands above build and score the isolated index; this makes it the index the real `kb` MCP server and therefore the real graph can actually query. `Settings.warden_kb_local_only` (env var `WARDEN_KB_LOCAL_ONLY`, default `false`) is read by `tools/servers/kb_server.py`'s `_kb_target(paths, settings)`: `true` routes `search` to `paths.kb_local_qdrant_dir`/`LOCAL_COLLECTION`/`local_embedder(paths)` (the `embeddings_local` role); `false` (every existing deployment, unchanged) routes it to `paths.qdrant_dir`/`COLLECTION`/the production `embeddings` role. The two branches are chosen once, before any call is made — never "try Gemini, catch failure, retry Ollama" or the reverse — so there is no code path by which an unreachable Ollama daemon resolves to (or even reaches toward) the production, cloud-embedded collection: `_search_impl` catches any failure from either branch and, only when local-only mode is the one active, re-raises it with an explicit "local-only KB mode ... no cloud fallback will be attempted" prefix rather than retrying the other branch. `kb/retriever.py::open_index`'s "index not built" error now names the right rebuild command for whichever collection was asked for (`kb build` vs `kb build-local`), so the error stays actionable regardless of mode. Because `graph/runner.py`'s `StdioTransport` launches the `kb` server subprocess with an explicitly constructed environment dict (`WARDEN_DATA_DIR` only, never the parent's full `os.environ`), activating this for a real run means setting `WARDEN_KB_LOCAL_ONLY=true` in the project's `.env` file (the subprocess reads that file directly, at its fixed `cwd=paths.root`) — not a shell-exported variable alone, unless `_servers()` is also extended to forward it explicitly (not done here, since that is the operator's "separately authorized" step, same as flipping `embeddings.provider`). **Verified, not assumed:** `tests/unit/test_kb_server.py`'s `_kb_target`/`_search_impl` tests (default selects production; the setting selects local; a simulated Ollama failure in local-only mode raises a `ToolRefusedError` naming "no cloud fallback"; a production-mode failure never mentions "local-only"); `tests/integration/test_kb_local_only_graph_live.py` (`@pytest.mark.live`: the real graph, via `graph.runner.start`, with the tool-call transport faked but `kb.search` serviced by the real `_search_impl` — proceeds past `retrieve_kb` through the isolated index, and the isolated `data/qdrant`-shaped path is never even created); `tests/integration/test_kb_local_only_subprocess_live.py` (`@pytest.mark.live`: the real `kb_server.py` subprocess, started with an explicitly minimal environment containing no cloud key at all, answers a genuinely uncached query from the local index, and refuses closed when no local index exists yet — the "complete runtime" claim exercised through the actual stdio transport boundary, not just in-process calls).
+**Local-only runtime mode, added 2026-10-24 (follow-on directive: activate the local KB safely):** the CLI commands above build and score the isolated index; this makes it the index the real `kb` MCP server and therefore the real graph can actually query. `Settings.warden_kb_local_only` (env var `WARDEN_KB_LOCAL_ONLY`, default `true`; `WARDEN_KB_LOCAL_INDEX`, default `enriched`) is read by `tools/servers/kb_server.py`'s `_kb_target(paths, settings)`: `true` routes `search` to the selected local index (`enriched` or `local`) with the `embeddings_local` role; `false` routes it to `paths.qdrant_dir`/`COLLECTION`/the `embeddings` role, which is not configured, so the call fails closed. The two branches are chosen once, before any call is made — never "try Gemini, catch failure, retry Ollama" or the reverse — so there is no code path by which an unreachable Ollama daemon resolves to (or even reaches toward) the production, cloud-embedded collection: `_search_impl` catches any failure from either branch and, only when local-only mode is the one active, re-raises it with an explicit "local-only KB mode ... no cloud fallback will be attempted" prefix rather than retrying the other branch. `kb/retriever.py::open_index`'s "index not built" error now names the right rebuild command for whichever collection was asked for (`kb build` vs `kb build-local`), so the error stays actionable regardless of mode. `graph/runner.py::_servers` builds the `kb` subprocess environment explicitly and always forwards both settings, so an explicit `false` is not turned back on by the default. **Verified, not assumed:** `tests/unit/test_kb_server.py`'s `_kb_target`/`_search_impl` tests (default selects production; the setting selects local; a simulated Ollama failure in local-only mode raises a `ToolRefusedError` naming "no cloud fallback"; a production-mode failure never mentions "local-only"); `tests/integration/test_kb_local_only_graph_live.py` (`@pytest.mark.live`: the real graph, via `graph.runner.start`, with the tool-call transport faked but `kb.search` serviced by the real `_search_impl` — proceeds past `retrieve_kb` through the isolated index, and the isolated `data/qdrant`-shaped path is never even created); `tests/integration/test_kb_local_only_subprocess_live.py` (`@pytest.mark.live`: the real `kb_server.py` subprocess, started with an explicitly minimal environment containing no cloud key at all, answers a genuinely uncached query from the local index, and refuses closed when no local index exists yet — the "complete runtime" claim exercised through the actual stdio transport boundary, not just in-process calls).
 
 **Known limitation of the local model, found while verifying the 2026-10-24 switch (`tests/integration/test_field_role_ollama_live.py`):** given an empty `kb_context`/`handles` collection, `llama3.2:3b-instruct-q4_K_M` reliably hallucinates a plausible-looking but nonexistent KB `chunk_id` (for `behavioral_analyst`) or evidence `handle` (for `adjudicator`) rather than correctly reporting no citable reference — caught every time by `output_guard`'s `unknown_reference` check (never a false negative observed), but exhausting the router's retry budget and needing a human for a case that reaches either node with nothing real to cite. This is not a new gap this directive introduces: the output guard is exactly the control designed to catch it (CLAUDE.md rule 1), and in the real graph neither collection is ever actually empty by the time these nodes run (`retrieve_kb` and `load_case` populate them first) — but a weaker local model may hallucinate more often than the cloud models it replaced, which is a real, not-yet-quantified risk worth tracking (ARCHITECTURE §13's ablation/eval harness is the right place to measure this against WARDEN-Bench once local-only triage processes real cases).
 
@@ -821,7 +825,7 @@ Every call writes one ledger entry (`kind=tool_call`): tool, outcome, refusal co
 - Each call returns at most 200 rows, and `total` and `truncated` are always set.
 - `prior_alerts` counts alerts stored up to `first_seen − 1 µs`, so the case cannot count itself.
 - An unknown host or user has `criticality: unknown`, never `low`. Name lookups are case-insensitive, and the inventory rejects duplicate names.
-- `kb.search` runs cache-only when no Gemini key is set: a query vector that is not in the embedding cache is refused, not computed. Each call opens the Qdrant index and closes it again, because local Qdrant holds a directory lock.
+- `kb.search` answers from the local index by default (§8.1). With local-only off it needs the `embeddings` role, which is not shipped, so it is refused. Each call opens the Qdrant index and closes it again, because local Qdrant holds a directory lock.
 - A refusal or validation error becomes an MCP tool error (`isError`), so the caller sees a failure and not an empty result.
 
 **Tool policy and argument checks (implemented, T5.2).** `check_call` in `tools/validation.py` runs before every tool call. The Tool Broker (T5.3) must build calls only through it. It returns a `ToolCall` (node, tool, checked arguments) or raises `ToolCallRefused` with a `RefusalReason` code. The checks run in this order:
@@ -986,8 +990,8 @@ means none), plus the one local KB index automatic processing may use (`kb_local
 
 1. *Active routes.* LLM stages: every hop of the role's chain in `config/models.yaml` (the router
    falls through a chain in order, so a cloud fallback behind an allowed hop is a violation).
-   `kb_retrieval`: the first hop of `embeddings_local` when `WARDEN_KB_LOCAL_ONLY` is on, else of
-   the production `embeddings` role (`kb_server._kb_target` chooses before any call). The injection
+   `kb_retrieval`: the first hop of `embeddings_local` when `WARDEN_KB_LOCAL_ONLY` is on (the default), else of
+   the `embeddings` role, which is not shipped and so blocks (`kb_server._kb_target` chooses before any call). The injection
    classifier is reported inactive: `agents/sentinel_node.py` runs the rules only (an AST test pins
    that it passes no classifier). `threat_intel` is active only if `VT_API_KEY`/`ABUSEIPDB_API_KEY`
    are set, because `graph/runner._servers` hands the intel server those keys exactly then.
@@ -1596,7 +1600,7 @@ Update this table in the same change that builds a part.
 
 | Part | Section | Status | Built by |
 |---|---|---|---|
-| Local-only routes for every role | §17.1 | planned | V0.1 |
+| Local-only routes for every role | §17.1 | implemented | V0.1 |
 | Benchmark suites, isolated roots, pinned sources | §17.2 | planned (**every archive for all five suites is downloaded, hashed and inspected**; see `docs/BENCH_V2_DATA_FINDINGS.md`) | V1.1–V1.9 |
 | Real-log ingestion (streaming, formats, line numbers) | §17.9 | planned | V1.2 |
 | Typed facts | §17.3 | planned | V2.1–V2.4 |
@@ -1650,45 +1654,53 @@ Every model is local. `config/models.yaml` holds one Ollama route per role and n
 Suite = Literal["ait_rm", "ait_santos", "windows", "real_web", "real_alerts"]
 SplitV2 = Literal["dev", "calibration", "test", "test_ood", "test_real"]
 BinaryLabel = Literal["attack", "benign"]
-SourceRole = Literal["attack", "benign", "mixed"]      # mixed = labelled per event
+SourceRole = Literal["attack", "benign", "mixed"]  # mixed = labelled per event
 Loader = Literal["apache", "ssh", "evtx", "json", "secalert"]
 
+
 class MemberRule(BaseModel):
-    glob: str                      # path pattern inside the archive
+    glob: str  # path pattern inside the archive
     loader: Loader
-    year: int | None = None        # auth logs carry no year
-    split: SplitV2 | None = None   # fixed split for this member's alerts (windows suite)
+    year: int | None = None  # auth logs carry no year
+    split: SplitV2 | None = None  # fixed split for this member's alerts (windows suite)
+
 
 class ArchiveSource(BaseModel):
-    name: str                      # e.g. "ait-ldsv2-russellmitchell"
+    name: str  # e.g. "ait-ldsv2-russellmitchell"
     suite: Suite
-    url: str                       # https only
-    local: str                     # path under <default data>/raw/
+    url: str  # https only
+    local: str  # path under <default data>/raw/
     size_bytes: int
     sha256: str
     licence: str
     role: SourceRole
     members: list[MemberRule]
 
+
 class BenchV2Config(BaseModel):
     seed: int
     archives: list[ArchiveSource]
 
-class EventLabel(BaseModel):       # one row of <suite root>/bench/event_labels.jsonl
+
+class EventLabel(BaseModel):  # one row of <suite root>/bench/event_labels.jsonl
     event_id: str
     source_file: str
-    line_no: int                   # 1-based line in the source file
-    labels: list[str]              # attack-step names; rows exist only for attack events
+    line_no: int  # 1-based line in the source file
+    labels: list[str]  # attack-step names; rows exist only for attack events
+
 
 class BenchV2Item(BaseModel):
     alert_id: str
     suite: Suite
     family: str
-    label: BinaryLabel | Literal["unlabelled"]   # "unlabelled" only in real_web: no dataset rule matched
-    attack_steps: list[str]        # empty for benign
-    group: str                     # the unit that is never split
+    label: (
+        BinaryLabel | Literal["unlabelled"]
+    )  # "unlabelled" only in real_web: no dataset rule matched
+    attack_steps: list[str]  # empty for benign
+    group: str  # the unit that is never split
     split: SplitV2
-    sha256: str                    # eval.bench_builder.alert_sha256(alert)
+    sha256: str  # eval.bench_builder.alert_sha256(alert)
+
 
 class BenchV2Manifest(BaseModel):
     version: Literal[2]
@@ -1753,39 +1765,147 @@ Deterministic parsers in `src/warden/facts/` read T1/T2 field values and emit on
 # src/warden/models/facts.py  (all frozen, extra="forbid"; every field is an Enum, a bool,
 # or a list of Enums — no str field except alert_id, family, fact_id)
 
-class Bucket(StrEnum):       b0="0"; b1="1"; b2_4="2-4"; b5_9="5-9"; b10_49="10-49"; b50_199="50-199"; b200_plus="200+"
-class ShareBucket(StrEnum):  none="none"; under_10="<10%"; p10_50="10-50%"; over_50=">50%"
-class RateBucket(StrEnum):   under_1="<1/s"; r1_10="1-10/s"; over_10=">10/s"
-class WindowBucket(StrEnum): under_1m="<1m"; m1_5="1-5m"; m5_30="5-30m"; over_30m=">30m"
+
+class Bucket(StrEnum):
+    b0 = "0"
+    b1 = "1"
+    b2_4 = "2-4"
+    b5_9 = "5-9"
+    b10_49 = "10-49"
+    b50_199 = "50-199"
+    b200_plus = "200+"
+
+
+class ShareBucket(StrEnum):
+    none = "none"
+    under_10 = "<10%"
+    p10_50 = "10-50%"
+    over_50 = ">50%"
+
+
+class RateBucket(StrEnum):
+    under_1 = "<1/s"
+    r1_10 = "1-10/s"
+    over_10 = ">10/s"
+
+
+class WindowBucket(StrEnum):
+    under_1m = "<1m"
+    m1_5 = "1-5m"
+    m5_30 = "5-30m"
+    over_30m = ">30m"
+
 
 class BinaryClass(StrEnum):
-    powershell, cmd, script_host, mshta, rundll32, regsvr32, certutil, bitsadmin, schtasks, reg,
-    wmic, msiexec, net, sc, whoami, nltest, procdump, taskkill, vssadmin, bcdedit, curl_wget,
+    (
+        powershell,
+        cmd,
+        script_host,
+        mshta,
+        rundll32,
+        regsvr32,
+        certutil,
+        bitsadmin,
+        schtasks,
+        reg,
+    )
+    (
+        wmic,
+        msiexec,
+        net,
+        sc,
+        whoami,
+        nltest,
+        procdump,
+        taskkill,
+        vssadmin,
+        bcdedit,
+        curl_wget,
+    )
     python, office_app, browser, svchost, services, explorer, installer_updater, other
+
+
 class ParentClass(StrEnum):
-    office_app, browser, script_host, shell, service_manager, task_scheduler, explorer,
+    (
+        office_app,
+        browser,
+        script_host,
+        shell,
+        service_manager,
+        task_scheduler,
+        explorer,
+    )
     wmi_provider, installer_updater, remote_admin, other, unknown
+
+
 class ProcessFlag(StrEnum):
-    encoded_command, hidden_window, no_profile, exec_policy_bypass, download_cradle,
-    invoke_expression, base64_blob, remote_url_arg, remote_ip_arg, unc_path_arg,
-    script_from_temp, script_from_appdata, script_from_public, creates_scheduled_task,
-    sets_run_key, lsass_reference, sam_hive_reference, decode_or_encode_file,
-    registers_scriptlet, comsvcs_minidump, shadow_copy_delete, disables_defender,
+    (
+        encoded_command,
+        hidden_window,
+        no_profile,
+        exec_policy_bypass,
+        download_cradle,
+    )
+    (
+        invoke_expression,
+        base64_blob,
+        remote_url_arg,
+        remote_ip_arg,
+        unc_path_arg,
+    )
+    (
+        script_from_temp,
+        script_from_appdata,
+        script_from_public,
+        creates_scheduled_task,
+    )
+    (
+        sets_run_key,
+        lsass_reference,
+        sam_hive_reference,
+        decode_or_encode_file,
+    )
+    (
+        registers_scriptlet,
+        comsvcs_minidump,
+        shadow_copy_delete,
+        disables_defender,
+    )
     adds_user_or_group, long_command
+
+
 class PathClass(StrEnum):
-    system_dir, program_files, temp, appdata, user_profile, public, startup, network_share,
+    (
+        system_dir,
+        program_files,
+        temp,
+        appdata,
+        user_profile,
+        public,
+        startup,
+        network_share,
+    )
     hidden_or_recycle, other, none
+
 
 class ProcessFacts(BaseModel):
     binary: BinaryClass
     parent: ParentClass
-    flags: list[ProcessFlag]          # max 12, sorted, unique
+    flags: list[ProcessFlag]  # max 12, sorted, unique
     target_path: PathClass
 
-class SessionKind(StrEnum):  ssh, su, sudo, cron, other
-class SourceScope(StrEnum):  internal, external, loopback, unknown
+
+class SessionKind(StrEnum):
+    ssh, su, sudo, cron, other
+
+
+class SourceScope(StrEnum):
+    internal, external, loopback, unknown
+
+
 class SudoCommandClass(StrEnum):
     shell, package_manager, sensitive_file_read, service_control, user_management, other, none
+
 
 class AuthFacts(BaseModel):
     session: SessionKind
@@ -1798,15 +1918,36 @@ class AuthFacts(BaseModel):
     target_privileged: bool
     sudo_command: SudoCommandClass
 
+
 class UriClass(StrEnum):
-    path_traversal, sql_injection, command_injection, xss, file_inclusion, scanner_path,
-    admin_path, login_path, upload_path, script_under_uploads, backup_or_config_file,
+    (
+        path_traversal,
+        sql_injection,
+        command_injection,
+        xss,
+        file_inclusion,
+        scanner_path,
+    )
+    (
+        admin_path,
+        login_path,
+        upload_path,
+        script_under_uploads,
+        backup_or_config_file,
+    )
     cms_enumeration, long_query, encoded_payload, plain
-class AgentClass(StrEnum):   browser, scanner_tool, script_library, bot_crawler, empty, other
-class HttpMethod(StrEnum):   get, post, head, put, delete, options, other
+
+
+class AgentClass(StrEnum):
+    browser, scanner_tool, script_library, bot_crawler, empty, other
+
+
+class HttpMethod(StrEnum):
+    get, post, head, put, delete, options, other
+
 
 class WebFacts(BaseModel):
-    uri_classes: list[UriClass]       # max 15, sorted, unique
+    uri_classes: list[UriClass]  # max 15, sorted, unique
     agent: AgentClass
     methods: list[HttpMethod]
     requests: Bucket
@@ -1814,44 +1955,103 @@ class WebFacts(BaseModel):
     share_4xx: ShareBucket
     share_5xx: ShareBucket
     request_rate: RateBucket
-    success_on_sensitive: bool        # a 2xx on admin_path, upload_path or script_under_uploads
+    success_on_sensitive: bool  # a 2xx on admin_path, upload_path or script_under_uploads
+
 
 # For alerts that carry a full HTTP request and response (the `real_alerts` suite, or any
 # WAF/IDS alert). Added after measuring SecAlertBench: the classes separate on status,
 # client type, payload type and whether the request has a body.
 class PayloadClass(StrEnum):
-    sql_injection, command_injection, path_traversal, sensitive_file, code_injection,
+    (
+        sql_injection,
+        command_injection,
+        path_traversal,
+        sensitive_file,
+        code_injection,
+    )
     jndi_lookup, xss, file_inclusion, serialized_object, encoded_blob, none
-class StatusClass(StrEnum):       s1xx, s2xx, s3xx, s4xx, s5xx, none
-class BodyClass(StrEnum):         empty, error_page, login_page, html, json, xml, binary, other
-class ContentKind(StrEnum):       form, json, xml, multipart, text, binary, none, other
-class PayloadLocation(StrEnum):   uri, query, header, body
+
+
+class StatusClass(StrEnum):
+    s1xx, s2xx, s3xx, s4xx, s5xx, none
+
+
+class BodyClass(StrEnum):
+    empty, error_page, login_page, html, json, xml, binary, other
+
+
+class ContentKind(StrEnum):
+    form, json, xml, multipart, text, binary, none, other
+
+
+class PayloadLocation(StrEnum):
+    uri, query, header, body
+
+
 class ExternalAttackType(StrEnum):
-    sql_injection, code_execution, sensitive_file_leak, directory_traversal, command_execution,
-    default_misconfiguration, weak_password, information_leak, file_download, unauthorized_access,
-    misconfiguration, hacking_tool, file_read, service_misconfiguration, xss, file_upload,
+    (
+        sql_injection,
+        code_execution,
+        sensitive_file_leak,
+        directory_traversal,
+        command_execution,
+    )
+    (
+        default_misconfiguration,
+        weak_password,
+        information_leak,
+        file_download,
+        unauthorized_access,
+    )
+    (
+        misconfiguration,
+        hacking_tool,
+        file_read,
+        service_misconfiguration,
+        xss,
+        file_upload,
+    )
     url_redirect, brute_force, logic_flaw, file_inclusion, webshell_upload, access_control, other
+
+
 class ExternalKillChain(StrEnum):
-    recon_info_leak, recon_port_scan, recon_network_scan, intrusion_probe, intrusion_exploit,
-    intrusion_brute_force, intrusion_dos, intrusion_high_risk, intrusion_malware_download,
+    (
+        recon_info_leak,
+        recon_port_scan,
+        recon_network_scan,
+        intrusion_probe,
+        intrusion_exploit,
+    )
+    (
+        intrusion_brute_force,
+        intrusion_dos,
+        intrusion_high_risk,
+        intrusion_malware_download,
+    )
     intrusion_weak_password_login, c2_host_controlled, other
+
+
 # The source strings for both enums (Chinese) and their counts are in
 # docs/BENCH_V2_DATA_FINDINGS.md, appendix A.
 
+
 class HttpExchangeFacts(BaseModel):
-    payload_classes: list[PayloadClass]        # max 6, sorted, unique
-    payload_locations: list[PayloadLocation]   # where a payload class was found
+    payload_classes: list[PayloadClass]  # max 6, sorted, unique
+    payload_locations: list[PayloadLocation]  # where a payload class was found
     agent: AgentClass
     method: HttpMethod
     status: StatusClass
     has_request_body: bool
     request_content: ContentKind
     response_body: BodyClass
-    payload_reflected: bool          # a request payload of 12+ characters appears in the response body
-    sensitive_content_returned: bool # the response body matches a sensitive-file signature
+    payload_reflected: bool  # a request payload of 12+ characters appears in the response body
+    sensitive_content_returned: bool  # the response body matches a sensitive-file signature
     request_size: Bucket
-    attack_type: ExternalAttackType  # enum mapped by config/secalert_vocab.yaml; "other" if unmapped
-    kill_chain: ExternalKillChain    # same
+    attack_type: (
+        ExternalAttackType  # enum mapped by config/secalert_vocab.yaml; "other" if unmapped
+    )
+    kill_chain: ExternalKillChain  # same
+
 
 class ContextFacts(BaseModel):
     trigger_events: Bucket
@@ -1861,20 +2061,22 @@ class ContextFacts(BaseModel):
     repeat_alerts_24h: Bucket
     injection_findings: Bucket
 
+
 class AlertFacts(BaseModel):
     alert_id: str
     family: str
-    process: list[ProcessFacts]       # one per trigger event, max 5
+    process: list[ProcessFacts]  # one per trigger event, max 5
     auth: AuthFacts | None
     web: WebFacts | None
-    http: HttpExchangeFacts | None    # only when the alert carries request and response content
+    http: HttpExchangeFacts | None  # only when the alert carries request and response content
     context: ContextFacts
 
+
 class FactItem(BaseModel):
-    fact_id: str                      # "X1", "X2", ... stable order
+    fact_id: str  # "X1", "X2", ... stable order
     group: Literal["process", "auth", "web", "http", "context"]
-    name: str                         # field name, from the model, never from data
-    value: str                        # the enum value or "true"/"false"
+    name: str  # field name, from the model, never from data
+    value: str  # the enum value or "true"/"false"
 ```
 
 ```python
@@ -1953,10 +2155,10 @@ def score_alerts(model, frame) -> list[MLAlertScore]
 # src/warden/models/ml.py  (added)
 class MLAlertScore(BaseModel):
     alert_id: str
-    probability: float               # calibrated P(attack)
+    probability: float  # calibrated P(attack)
     model_version: str
     novelty_max: float
-    top_facts: list[str]             # up to 5 fact_ids with the largest contribution
+    top_facts: list[str]  # up to 5 fact_ids with the largest contribution
 ```
 
 Artifacts in the suite root: `ml/alert_model_<kind>.joblib`, `ml/novelty.joblib`, `ml/model_card.json` (training suites, split sizes, CV report, calibration table, Brier score, probe result, decision threshold). The ML method predicts `attack` when `probability ≥ decision_threshold` (tuned on `dev` for F1). It never abstains.
@@ -2013,28 +2215,32 @@ Polarity is assigned by code from a fixed table (`config/fact_polarity.yaml`: fa
 ```python
 VerdictV2 = Literal["malicious", "suspicious", "benign", "insufficient_evidence"]
 
+
 class ChecklistAnswer(BaseModel):
-    item_id: str                              # must be an id from the family checklist
+    item_id: str  # must be an id from the family checklist
     answer: Literal["yes", "no", "unknown"]
-    option_ids: list[str]                     # max 3, must exist in the menu
+    option_ids: list[str]  # max 3, must exist in the menu
+
 
 class Proposal(BaseModel):
-    answers: list[ChecklistAnswer]            # max 12
-    selected: list[str]                       # option ids, max 8
+    answers: list[ChecklistAnswer]  # max 12
+    selected: list[str]  # option ids, max 8
     verdict: VerdictV2
-    confidence: Literal["low", "medium", "high"]   # recorded, never used by the gate (ADR-011)
+    confidence: Literal["low", "medium", "high"]  # recorded, never used by the gate (ADR-011)
+
 
 class Challenge(BaseModel):
     agrees: bool
-    counter_selected: list[str]               # max 8
-    unanswered: list[str]                     # checklist ids the proposal left weak, max 6
+    counter_selected: list[str]  # max 8
+    unanswered: list[str]  # checklist ids the proposal left weak, max 6
     verdict: VerdictV2
+
 
 class Judgement(BaseModel):
     verdict: VerdictV2
-    selected: list[str]                       # max 8
-    actions: list[str]                        # action-catalogue names, max 3
-    extra_query: int | None                   # index into plan.extra_query_menu, or None
+    selected: list[str]  # max 8
+    actions: list[str]  # action-catalogue names, max 3
+    extra_query: int | None  # index into plan.extra_query_menu, or None
 ```
 
 The output guard rejects any id that is not in the menu, the checklist or the action catalogue.

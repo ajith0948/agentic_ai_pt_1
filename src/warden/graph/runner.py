@@ -133,10 +133,11 @@ def _servers(paths: WardenPaths, settings: Settings) -> dict[str, ServerSpec]:
     # Gemini-embedded collection instead -- exactly the accidental cloud fallback this directive
     # says never to allow. Only the kb server's own env carries these two keys; the other servers
     # below have no use for them.
+    # Both values are always sent: local-only defaults to on, so an omitted key would turn an
+    # explicit "false" back on in the subprocess.
     kb_env = dict(data_env)
-    if settings.warden_kb_local_only:
-        kb_env["WARDEN_KB_LOCAL_ONLY"] = "true"
-        kb_env["WARDEN_KB_LOCAL_INDEX"] = settings.warden_kb_local_index
+    kb_env["WARDEN_KB_LOCAL_ONLY"] = "true" if settings.warden_kb_local_only else "false"
+    kb_env["WARDEN_KB_LOCAL_INDEX"] = settings.warden_kb_local_index
     return {
         "siem": ServerSpec(args=("-m", "warden.tools.servers.siem_server"), env=data_env),
         "assets": ServerSpec(args=("-m", "warden.tools.servers.assets_server"), env=data_env),

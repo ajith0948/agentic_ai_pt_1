@@ -187,7 +187,9 @@ class _LocalOnlyBroker:
 def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> WardenPaths:
     paths = WardenPaths(root=REAL_ROOT, data=tmp_path / "data", approver_key_dir=tmp_path / "keys")
     paths.ensure_dir(paths.data)
-    settings = Settings(warden_kb_local_only=True, _env_file=None)  # type: ignore[call-arg]
+    settings = Settings(  # type: ignore[call-arg]
+        warden_kb_local_only=True, warden_kb_local_index="local", _env_file=None
+    )
     monkeypatch.setattr("warden.graph.runner.get_paths", lambda: paths)
     monkeypatch.setattr("warden.graph.runner.get_settings", lambda: settings)
 

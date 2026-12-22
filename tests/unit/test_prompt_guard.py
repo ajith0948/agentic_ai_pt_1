@@ -20,6 +20,7 @@ import pytest
 from warden.ingest.handles import assign_handles
 from warden.llm.cassette import Cassette
 from warden.llm.providers import load_models_config, provider_key
+from warden.models.config_models import ModelRoute
 from warden.models.events import FieldValue, NormalizedEvent, Tier
 from warden.paths import get_paths
 from warden.security.injection_sentinel import (
@@ -32,6 +33,7 @@ from warden.security.prompt_guard import (
     CHUNK_OVERLAP,
     PromptGuardClassifier,
     chunks,
+    classifier_route,
     parse_score,
 )
 from warden.settings import get_settings
@@ -44,8 +46,28 @@ def _recorded() -> list[dict[str, Any]]:
     return [json.loads(path.read_text(encoding="utf-8")) for path in RECORDINGS]
 
 
-def _route() -> Any:
-    return load_models_config(get_paths().config / "models.yaml").roles["injection_classifier"][0]
+def _route() -> ModelRoute:
+    """No classifier role ships (ADR-022); the client is tested against a route built here."""
+    return ModelRoute(
+        provider="groq",
+        model="meta-llama/llama-prompt-guard-2-86m",
+        max_tokens=1,
+        timeout_s=10,
+        rpm=30,
+        rpd=14400,
+    )
+
+
+def test_the_shipped_config_has_no_classifier_and_says_so_instead_of_scoring() -> None:
+    models = load_models_config(get_paths().config / "models.yaml")
+    with pytest.raises(ClassifierUnavailable, match=r"role not configured: local-only \(ADR-022\)"):
+        classifier_route(models)
+
+
+def test_a_configured_classifier_route_is_returned() -> None:
+    shipped = load_models_config(get_paths().config / "models.yaml")
+    models = shipped.model_copy(update={"roles": {"injection_classifier": [_route()]}})
+    assert classifier_route(models) == _route()
 
 
 class Replay:

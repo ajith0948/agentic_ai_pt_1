@@ -17,8 +17,8 @@ stages:
   behavioral_analyst: [ollama]
   adjudicator: [ollama]
   # Query embeddings for kb.search. Local `embeddings_local` role (Ollama nomic-embed-text) when
-  # WARDEN_KB_LOCAL_ONLY is on; the production `embeddings` role (Gemini) otherwise, which this
-  # policy does not allow.
+  # WARDEN_KB_LOCAL_ONLY is on (the default). Off selects the `embeddings` role, which
+  # models.yaml no longer configures (ADR-022), so processing is refused.
   kb_retrieval: [ollama]
   # The Groq Prompt Guard classifier is not wired into the triage graph (agents/sentinel_node.py
   # runs the deterministic rules only), so no provider is active for this stage. Listing nothing
@@ -28,6 +28,6 @@ stages:
   threat_intel: []
 
 # The local KB index automatic processing may use when WARDEN_KB_LOCAL_ONLY is on: the enriched
-# index (Recall@5 0.88 vs 0.80 baseline). The Gemini-embedded production index and the baseline
+# index (Recall@5 0.88 vs 0.80 baseline). The Gemini-embedded index and the baseline
 # local index stay on disk, untouched.
 kb_local_index: enriched

@@ -81,7 +81,7 @@ class RunHistoryStore:
                 handle.flush()
 
     def list_all(self) -> list[RunRecord]:
-        """Every run record, most recently finished first."""
+        """Every run record, most recently finished first. Equal timestamps: last appended first."""
         if not self.path.exists():
             return []
         records = [
@@ -89,7 +89,8 @@ class RunHistoryStore:
             for line in self.path.read_text(encoding="utf-8").splitlines()
             if line.strip()
         ]
-        return sorted(records, key=lambda r: r.finished_at, reverse=True)
+        # ``reverse=True`` keeps the input order of ties, so the input is newest-append first.
+        return sorted(reversed(records), key=lambda r: r.finished_at, reverse=True)
 
     def get(self, run_id: str) -> RunRecord | None:
         return next((record for record in self.list_all() if record.run_id == run_id), None)

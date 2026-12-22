@@ -11,10 +11,12 @@ Outputs in the current folder:
     WARDEN_Architecture.svg  Scalable diagram (can be inserted directly into Word)
     WARDEN_Architecture.png  Optional; requires Cairo native libraries on Windows
 """
+
 from pathlib import Path
+
 from merm import render_to_file
 
-DIAGRAM = r'''flowchart TD
+DIAGRAM = r"""flowchart TD
     A[Security Events] --> B[Rule-Based Detection]
     B --> C[Alert Generation]
     C --> D[ML Anomaly Detection - Isolation Forest]
@@ -27,7 +29,7 @@ DIAGRAM = r'''flowchart TD
 
     classDef node fill:#ffffff,stroke:#222222,color:#111111,stroke-width:1.5px;
     class A,B,C,D,E,F,G,H node;
-'''
+"""
 
 
 def main() -> None:
