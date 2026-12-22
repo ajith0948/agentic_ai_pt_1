@@ -35,5 +35,12 @@ keys.txt
 
 # Local tool state and scratch data, never committed
 .claude-flow/
+.swarm/
+.claude/settings.local.json
+data_repro_tmp/
+
+# Local tool state and scratch data, never committed
+.claude-flow/
+.swarm/
 .claude/settings.local.json
 data_repro_tmp/
