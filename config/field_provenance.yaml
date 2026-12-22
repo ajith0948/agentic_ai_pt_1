@@ -76,3 +76,15 @@ rules:
   # OpenSec Seeds adapter (TASKS T10.1) -- email bodies (always "claimed by an external party") and
   # any artifact that carries an injection_id, regardless of the dataset's own trust_tier label.
   - {source: json, path_glob: "opensec_untrusted_text", tier: 2}
+
+  # SecAlertBench adapter (TASKS V1.7, eval/bench_v2/secalert_adapter.py). Every rule is limited to
+  # channel "secalert", so another JSON log with the same key names gains no trust. Its request and
+  # response fields, cs-host, xff, src_ip, dst_ip and http-request-params stay at the default, T2.
+  - {source: json, channel: secalert, path_glob: "sc-status", tier: 0}
+  - {source: json, channel: secalert, path_glob: "src_port", tier: 0}
+  - {source: json, channel: secalert, path_glob: "dst_port", tier: 0}
+  # Enum values chosen by code from config/secalert_vocab.yaml, never the source strings.
+  - {source: json, channel: secalert, path_glob: "external_attack_type", tier: 0}
+  - {source: json, channel: secalert, path_glob: "external_kill_chain", tier: 0}
+  # Text from an external file that nearly decides the label. Never shown to a privileged model.
+  - {source: json, channel: secalert, path_glob: "external_rule_name", tier: 1}

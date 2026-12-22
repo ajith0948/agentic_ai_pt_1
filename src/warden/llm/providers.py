@@ -67,6 +67,9 @@ def build_chat_model(route: ModelRoute, *, api_key: SecretStr | None) -> BaseCha
             base_url=OLLAMA_BASE_URL,
             temperature=0,
             num_predict=route.max_tokens,
+            reasoning=route.think,  # sent as Ollama's `think`; None keeps the model's default
+            num_ctx=route.num_ctx,
+            client_kwargs={"timeout": route.timeout_s},  # else a hung model stalls the run
         )
     if api_key is None:
         raise ProviderKeyMissing(f"no API key configured for provider {route.provider!r}")

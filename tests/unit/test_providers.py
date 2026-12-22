@@ -147,6 +147,67 @@ def test_ollama_route_builds_a_zero_temperature_chat_model_with_no_key() -> None
     assert chat.base_url == "http://localhost:11434"
 
 
+def test_think_and_num_ctx_reach_the_ollama_chat_model() -> None:
+    route = _route("ollama").model_copy(update={"think": False, "num_ctx": 8192})
+    chat = build_chat_model(route, api_key=None)
+    assert isinstance(chat, ChatOllama)
+    assert chat.reasoning is False
+    assert chat.num_ctx == 8192
+    params = chat._chat_params([])
+    assert params["think"] is False  # explicit false, not merely falsy
+    assert params["options"]["num_ctx"] == 8192
+
+
+def test_the_route_timeout_reaches_the_ollama_http_client() -> None:
+    route = _route("ollama").model_copy(update={"timeout_s": 7.0})
+    chat = build_chat_model(route, api_key=None)
+    assert isinstance(chat, ChatOllama)
+    assert chat._client._client.timeout.read == 7.0
+
+
+def test_unset_think_and_num_ctx_stay_unset() -> None:
+    chat = build_chat_model(_route("ollama"), api_key=None)
+    assert isinstance(chat, ChatOllama)
+    params = chat._chat_params([])
+    assert params["think"] is None
+    assert "num_ctx" not in params["options"]
+
+
+def test_shipped_candidates_are_local_and_thinking_is_off_where_the_model_thinks() -> None:
+    candidates = load_models_config(SHIPPED).candidates
+    assert len(candidates) == 5
+    assert {c.provider for c in candidates} == {"ollama"}
+    for candidate in candidates:
+        if candidate.model.startswith("qwen"):
+            assert candidate.think is False, candidate.name
+        else:
+            assert candidate.think is None, candidate.name
+
+
+def test_a_hosted_candidate_fails_validation(tmp_path: Path) -> None:
+    document = yaml.safe_load(SHIPPED.read_text(encoding="utf-8"))
+    document["candidates"][0]["provider"] = "gemini"
+    broken = tmp_path / "models.yaml"
+    broken.write_text(yaml.safe_dump(document), encoding="utf-8")
+    with pytest.raises(ModelsConfigError, match="candidates"):
+        load_models_config(broken)
+
+
+def test_duplicate_candidate_names_fail_validation(tmp_path: Path) -> None:
+    document = yaml.safe_load(SHIPPED.read_text(encoding="utf-8"))
+    document["candidates"].append(document["candidates"][0])
+    broken = tmp_path / "models.yaml"
+    broken.write_text(yaml.safe_dump(document), encoding="utf-8")
+    with pytest.raises(ModelsConfigError, match="unique"):
+        load_models_config(broken)
+
+
+def test_the_v2_agent_roles_share_the_adjudicator_route() -> None:
+    roles = load_models_config(SHIPPED).roles
+    for role in ("proposer", "challenger", "judge"):
+        assert roles[role] == roles["adjudicator"], role
+
+
 def test_missing_key_fails_closed_instead_of_calling_anonymously() -> None:
     with pytest.raises(ProviderKeyMissing, match="groq"):
         build_chat_model(_route("groq"), api_key=None)

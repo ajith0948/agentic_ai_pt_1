@@ -36,6 +36,34 @@ roles:
       rpm: 30
       rpd: 5000
 
+  # The v2 agents (ARCHITECTURE §17.6): the adjudicator's route until the bake-off chooses (V4.2).
+  proposer:
+    - provider: ollama
+      model: llama3.2:3b-instruct-q4_K_M
+      structured_method: json_schema
+      max_tokens: 4096
+      timeout_s: 120
+      rpm: 30
+      rpd: 5000
+
+  challenger:
+    - provider: ollama
+      model: llama3.2:3b-instruct-q4_K_M
+      structured_method: json_schema
+      max_tokens: 4096
+      timeout_s: 120
+      rpm: 30
+      rpd: 5000
+
+  judge:
+    - provider: ollama
+      model: llama3.2:3b-instruct-q4_K_M
+      structured_method: json_schema
+      max_tokens: 4096
+      timeout_s: 120
+      rpm: 30
+      rpd: 5000
+
   baseline:
     # Eval-only (B0/B1). The same route as the adjudicator, so the comparison is fair (ARCH §8.1).
     - provider: ollama
@@ -57,3 +85,58 @@ roles:
       timeout_s: 120
       rpm: 30
       rpd: 5000
+
+# The bake-off candidates (`warden bench bakeoff`, TASKS V4.1): the installed local models. They
+# serve no role. All get the same context length, so their times and rates can be compared.
+# `think: false` is explicit for the Qwen models, which think by default and then break JSON output
+# (docs/machine_baseline.md). It is left unset for models without that option.
+candidates:
+  - name: qwen3.5-9b
+    provider: ollama
+    model: qwen3.5:9b
+    structured_method: json_schema
+    max_tokens: 4096
+    num_ctx: 8192
+    think: false
+    timeout_s: 120
+    rpm: 30
+    rpd: 5000
+  - name: qwen3.5-4b
+    provider: ollama
+    model: qwen3.5:4b
+    structured_method: json_schema
+    max_tokens: 4096
+    num_ctx: 8192
+    think: false
+    timeout_s: 120
+    rpm: 30
+    rpd: 5000
+  - name: qwen3-8b
+    provider: ollama
+    model: qwen3:8b
+    structured_method: json_schema
+    max_tokens: 4096
+    num_ctx: 8192
+    think: false
+    timeout_s: 120
+    rpm: 30
+    rpd: 5000
+  - name: llama3.2-3b
+    provider: ollama
+    model: llama3.2:3b-instruct-q4_K_M
+    structured_method: json_schema
+    max_tokens: 4096
+    num_ctx: 8192
+    timeout_s: 120
+    rpm: 30
+    rpd: 5000
+  # The plan names Foundation-Sec 1.0. Its publisher has no Q4 build of 1.0, so this is 1.1.
+  - name: foundation-sec-1.1-8b
+    provider: ollama
+    model: hf.co/fdtn-ai/Foundation-Sec-1.1-8B-Instruct-Q4_K_M-GGUF:latest
+    structured_method: json_schema
+    max_tokens: 4096
+    num_ctx: 8192
+    timeout_s: 120
+    rpm: 30
+    rpd: 5000

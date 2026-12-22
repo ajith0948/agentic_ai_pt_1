@@ -6,6 +6,9 @@ so that field is left out. Spans come from exact regex group offsets, so they ar
 
 A leading ``vhost:port`` is accepted but not kept as a field. Files are streamed line by line, so
 spans refer to the line's bytes (for ``.gz``, the decompressed line).
+
+A request, referer or agent may hold escaped quotes (``\\"``). They are kept as logged, not decoded,
+so a value and its span always show the same bytes.
 """
 
 from __future__ import annotations
@@ -31,6 +34,15 @@ LINE = re.compile(
     r'"(?:(?P<method>\S+) (?P<uri>\S+)(?: \S+)?|-)" '
     r'(?P<status>\d{3}) \S+ "(?P<referer>[^"]*)" "(?P<agent>[^"]*)"$'
 )
+# Fallback for lines with escaped quotes, tried only when LINE fails. A backslash takes the next
+# character with it. The quantifiers are possessive, so a hostile line cannot cause backtracking.
+_QUOTED = r'(?:[^"\\]++|\\.)*+'
+ESCAPED_LINE = re.compile(
+    r"^(?:(?:[^\s\":\[\]]+|\[[^\]\s]+\]):\d+ )?"  # vhost:port
+    r"(?P<c_ip>\S+) \S+ \S+ \[(?P<ts>[^\]]+)\] "
+    rf'"(?P<request>{_QUOTED})" '
+    rf'(?P<status>\d{{3}}) \S+ "(?P<referer>{_QUOTED})" "(?P<agent>{_QUOTED})"$'
+)
 TIME_FORMAT = "%d/%b/%Y:%H:%M:%S %z"
 
 
@@ -42,6 +54,19 @@ def _field(fields: dict[str, RawField], path: str, line: str, start: int, end: i
     )
 
 
+def _request_spans(match: re.Match[str]) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    """Method and URI positions in an :data:`ESCAPED_LINE` request, or None if it has neither."""
+    method, _, rest = match.group("request").partition(" ")
+    uri, _, protocol = rest.rpartition(" ")
+    if not protocol.startswith("HTTP/"):
+        uri = rest
+    if not method or not uri:
+        return None
+    start = match.start("request")
+    uri_start = start + len(method) + 1
+    return (start, start + len(method)), (uri_start, uri_start + len(uri))
+
+
 def iter_apache_batches(
     path: Path, *, batch_size: int = 5000, host: str | None = None
 ) -> Iterator[LoadResult]:
@@ -50,8 +75,18 @@ def iter_apache_batches(
 
     def parse(line_no: int, line: str, raw: bytes) -> RawRecord | Rejected:
         match = LINE.match(line)
-        if match is None:
-            return "malformed"
+        request: tuple[tuple[int, int], tuple[int, int]] | None = None
+        if match is not None:
+            if match.group("uri") is not None:  # "-": the client sent no request (status 408)
+                request = (match.span("method"), match.span("uri"))
+        else:
+            match = ESCAPED_LINE.match(line)
+            if match is None:
+                return "malformed"
+            if match.group("request") != "-":
+                request = _request_spans(match)
+                if request is None:
+                    return "malformed"
         try:
             ts = datetime.strptime(match.group("ts"), TIME_FORMAT)
         except ValueError:
@@ -59,10 +94,10 @@ def iter_apache_batches(
 
         fields: dict[str, RawField] = {}
         _field(fields, "c-ip", line, match.start("c_ip"), match.end("c_ip"))
-        if match.group("uri") is not None:  # "-": the client sent no request (status 408)
-            _field(fields, "cs-method", line, match.start("method"), match.end("method"))
-            uri_start = match.start("uri")
-            stem, _, query = match.group("uri").partition("?")
+        if request is not None:
+            (method_start, method_end), (uri_start, uri_end) = request
+            _field(fields, "cs-method", line, method_start, method_end)
+            stem, _, query = line[uri_start:uri_end].partition("?")
             _field(fields, "cs-uri-stem", line, uri_start, uri_start + len(stem))
             if query:
                 query_start = uri_start + len(stem) + 1

@@ -98,6 +98,8 @@ def test_the_shipped_policy_validates_and_allows_only_ollama() -> None:
     assert policy.stages["field_analyst"] == ["ollama"]
     assert policy.stages["behavioral_analyst"] == ["ollama"]
     assert policy.stages["adjudicator"] == ["ollama"]
+    for stage in ("proposer", "challenger", "judge"):
+        assert policy.stages[stage] == ["ollama"]
     assert policy.stages["kb_retrieval"] == ["ollama"]
     assert policy.stages["injection_classifier"] == []
     assert policy.stages["threat_intel"] == []
@@ -412,6 +414,36 @@ def test_a_policy_missing_a_stage_is_rejected(paths: WardenPaths) -> None:
     assert assess_provider_routes(_settings(), paths).ok is False
 
 
+@pytest.mark.parametrize("stage", ["proposer", "challenger", "judge"])
+def test_the_policy_requires_every_v2_agent_stage(paths: WardenPaths, stage: str) -> None:
+    _edit_yaml(paths.config / POLICY_FILENAME, lambda doc: doc["stages"].pop(stage))
+
+    with pytest.raises(ProviderPolicyError, match=stage):
+        load_provider_policy(paths.config / POLICY_FILENAME)
+
+
+@pytest.mark.parametrize("stage", ["proposer", "challenger", "judge"])
+def test_a_hosted_v2_agent_route_is_blocked(paths: WardenPaths, stage: str) -> None:
+    _edit_yaml(
+        paths.config / "models.yaml",
+        lambda doc: doc["roles"].__setitem__(stage, [_hosted("gemini")]),
+    )
+
+    assessment = assess_provider_routes(_settings(gemini_api_key=SECRET), paths)
+
+    assert assessment.ok is False
+    assert _route(assessment, stage).allowed is False
+
+
+def test_an_unconfigured_v2_agent_role_is_reported_inactive(paths: WardenPaths) -> None:
+    _edit_yaml(paths.config / "models.yaml", lambda doc: doc["roles"].pop("judge"))
+
+    assessment = assess_provider_routes(_settings(), paths)
+
+    assert assessment.ok is True, assessment.reasons
+    assert _route(assessment, "judge").active is False
+
+
 def test_a_policy_naming_an_unknown_provider_is_rejected(paths: WardenPaths) -> None:
     _edit_yaml(
         paths.config / POLICY_FILENAME,
@@ -471,9 +503,10 @@ def test_readiness_reports_an_unreachable_daemon_without_a_traceback(paths: Ward
 def test_readiness_asks_only_for_the_models_the_active_ollama_routes_name(
     paths: WardenPaths,
 ) -> None:
-    """A deliberate hybrid whose three LLM roles run in the cloud needs only the local embedding
+    """A deliberate hybrid whose LLM roles all run in the cloud needs only the local embedding
     model, so a daemon holding just that one is ready."""
-    for role in ("field_analyst", "behavioral_analyst", "adjudicator"):
+    roles = ("field_analyst", "behavioral_analyst", "adjudicator")
+    for role in (*roles, "proposer", "challenger", "judge"):
         _edit_yaml(
             paths.config / "models.yaml",
             lambda doc, role=role: doc["roles"][role].__setitem__(0, _hosted("gemini")),

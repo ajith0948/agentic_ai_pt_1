@@ -1601,14 +1601,14 @@ Update this table in the same change that builds a part.
 | Part | Section | Status | Built by |
 |---|---|---|---|
 | Local-only routes for every role | §17.1 | implemented | V0.1 |
-| Benchmark suites, isolated roots, pinned sources | §17.2 | partly implemented: pinned sources, isolated suite roots, `sources verify`, `init`, `extract` (V1.1); `ingest`, `label`, `detect` for the two AIT suites (V1.4). The other suites' builds, manifest and splits are planned. **Every archive for all five suites is downloaded, hashed and inspected**; see `docs/BENCH_V2_DATA_FINDINGS.md` | V1.1–V1.9 |
-| Real-log ingestion (streaming, formats, line numbers) | §17.9 | planned | V1.2 |
-| Typed facts | §17.3 | planned | V2.1–V2.4 |
-| Rule risk score | §17.4 | planned | V2.6 |
-| Supervised alert-level ML | §17.5 | planned | V3.1–V3.5 |
-| Multi-agent v2 | §17.6 | planned | V4.1–V4.8 |
-| Fusion and deferral | §17.7 | planned | V5.1–V5.4 |
-| Evaluation v2, measured dashboard | §17.8 | planned | V2.5, V6.1–V6.5 |
+| Benchmark suites, isolated roots, pinned sources | §17.2 | partly implemented: pinned sources, isolated suite roots, `sources verify`, `init`, `extract` (V1.1); `ingest`, `label`, `detect` for the two AIT suites (V1.4); `ingest` and `detect` for `windows` (V1.6). The other suites' builds, manifest and splits are planned. **Every archive for all five suites is downloaded, hashed and inspected**; see `docs/BENCH_V2_DATA_FINDINGS.md` | V1.1–V1.9 |
+| Real-log ingestion (streaming, formats, line numbers) | §17.9 | implemented | V1.2 |
+| Typed facts | §17.3 | partly implemented: models, parsers and builder; the `bench facts` command is planned | V2.1–V2.4 |
+| Rule risk score | §17.4 | partly implemented: scoring function; threshold untuned and no runner yet | V2.6 |
+| Supervised alert-level ML | §17.5 | partly implemented: feature frame (V3.1) | V3.1–V3.5 |
+| Multi-agent v2 | §17.6 | partly implemented: route options, candidates, bake-off code (V4.1) | V4.1–V4.8 |
+| Fusion and deferral | §17.7 | partly implemented: conformal thresholds (V5.1) | V5.1–V5.4 |
+| Evaluation v2, measured dashboard | §17.8 | partly implemented: metrics and bootstrap (V2.5) | V2.5, V6.1–V6.5 |
 | Own-environment shadow run | §17.9 | implemented | V1.8 |
 
 ### 17.1 Layers
@@ -1668,6 +1668,7 @@ class MemberRule(BaseModel):
     split: SplitV2 | None = None  # fixed split for this member's alerts (windows suite)
     dev_share: float | None = None  # instead of split: this share of files (by hash) is dev
     attack_steps: Literal["sigma_rule_tags", "tactic_folder"] | None = None  # windows attack files
+    max_records: int | None = None  # >= 500; record cap per file, benign windows members only
 
 
 class ArchiveSource(BaseModel):
@@ -1716,6 +1717,10 @@ class SourceFile(BaseModel):  # one row of bench/source_files.jsonl (windows)
     attack_steps: list[str]
     split: SplitV2
     events: int
+    chunks_total: int  # 64 KiB chunks in the file
+    chunks_taken: int
+    records_total: int  # records in every chunk
+    records_taken: int  # records read, before the channel filter
 
 
 class AlertLabel(BaseModel):  # one row of bench/alert_labels.jsonl (windows)
@@ -1787,11 +1792,13 @@ URLs: AIT `https://zenodo.org/api/records/5789064/files/<name>.zip/content` (CC 
 
 **Build, windows suite.** `extract` writes each archive to `extracted/<archive name>/`. `ingest` requires every selected member to be on disk (a quarantined file is an error), keeps only records of channels named by the compiled Windows rules (others count as skipped), opens only the benign files named after those channels, rebuilds the suite store, and writes `bench/source_files.jsonl`. The label is the archive's `role`; `mixed` or missing is an error, never benign. Sigma samples take the technique ids of their rule's tags and are split by `int(sha256(f"{seed}:{source_file}")[:8], 16) / 2**32 < dev_share`; EVTX-ATTACK-SAMPLES take the tactic folder name (none for a root file). `detect` writes `bench/alert_labels.jsonl` and `bench/alert_counts.json`: attack if a trigger event is from an attack file, benign only if no trigger or context event is, else ambiguous; `split` is null when its events span splits. `label` is for the AIT suites only.
 
+**EVTX reading and the record cap** (`ingest/loaders/evtx_loader.py`). An EVTX file is a 4096-byte header and self-contained 64 KiB chunks. `iter_evtx_batches` parses them chunk by chunk, in at most 10 processes (spawn; a worker gets only the path and chunk offsets) with at most 2 tasks per worker in flight, and returns records in file order. Uncapped, they equal `load_evtx`, including each record's index, so event ids do not depend on how a file was read. A chunk that raises, has a bad header, or stops yielding before its header's last record offset adds to `malformed` and the file continues. Every benign baseline member has `max_records: 100000`, fixed before any result was seen and the same for every machine and split; a cap on an attack archive is an error. The cap becomes a chunk count at an assumed 50 records per chunk (2,000 chunks), so the choice depends only on the file's chunk count and the cap. A bigger file is read as 10 blocks of 200 consecutive chunks, block `i` starting at chunk `i * (chunks - 200) // 9`; consecutive chunks keep process trees and 10-minute alert windows intact. The realised record count therefore differs from the cap with the file's real records per chunk. Skipped chunks are walked by record header only, to keep true record indexes. `bench/source_files.jsonl` records the chunks and records taken and in total.
+
 The joins fail closed. `join_ait` finds each log as the sibling `gather/` of `labels/`, and raises on a label file whose log has no event lines, a label or event line past the end of the file, a bad or empty label row, or a duplicate event. A labelled line that produced no event is counted per file and returned through `no_event` (in `ait_rm`, 2 of the 8 labelled `auth.log` lines). An unknown rule filter form raises. `label_alert` raises on an alert with no trigger events. `event_labels.jsonl` is written atomically, and an empty one is an error on write and on read.
 
 Under this approximation the per-label line counts of organisation Y equal the findings table. The table's smaller organisation X labels count rule matches, not lines (a line matching two rules of one label counts twice there).
 
-**`real_alerts` records** (`eval/bench_v2/secalert_adapter.py`). One event and one alert per record. The record's `rule_name` is external text and nearly decides the label (its majority label is right 94.3% of the time), so it is tier T1, never a feature and never shown to a privileged model. The alert's `rule_id` is `secalert:` plus the first 12 hex characters of `sha256(rule_name)`; `rule_title` is generated from the attack-type enum, for example `External alert: sql_injection`; `family` is `external_alert`. The 23 `attack_type` values and 11 `kill_chain_all` values are mapped to enums by `config/secalert_vocab.yaml`, with `other` for anything unmapped. `sip`, `dip`, `sport`, `dport` and `xff` are stored but banned as features (the addresses were randomised by the authors; `dport` and `xff` are environment shortcuts). The five records with `proto` `sip` have `null` HTTP fields and load as empty strings.
+**`real_alerts` records** (`eval/bench_v2/secalert_adapter.py`). One event and one alert per record. The record's `rule_name` is external text and nearly decides the label (its majority label is right 94.3% of the time), so it is tier T1, never a feature and never shown to a privileged model. The alert's `rule_id` is `secalert:` plus the first 12 hex characters of `sha256(rule_name)`; `rule_title` is generated from the attack-type enum, for example `External alert: sql_injection`; `family` is `external_alert`. The 23 `attack_type` values and 11 `kill_chain_all` values are mapped to enums by `config/secalert_vocab.yaml`, with `other` for anything unmapped. `sip`, `dip`, `sport`, `dport` and `xff` are stored but banned as features (the addresses were randomised by the authors; `dport` and `xff` are environment shortcuts). The five records with `proto` `sip` have `null` HTTP fields and load as empty strings. `to_event_and_alert(record, index, vocab, *, source_sha256)` writes a `source=\"json\"`, `channel=\"secalert\"` event; the tier rules in `field_provenance.yaml` are limited to that channel. `sc-status`, the ports and the two mapped enums are T0, `external_rule_name` T1, everything else T2. Raw bytes are the record re-serialised without `Label`. Label and group come from `record_label` and `record_group`. Each record gets its own host (`secalert-<index>`), so file order creates no correlation.
 
 **Alert label** (FR-BEN-04): `attack` if any trigger event is labelled; `benign` if no trigger and no context event is; otherwise `ambiguous` and excluded, with the count kept in the manifest.
 
@@ -2141,6 +2148,8 @@ def flatten(facts: AlertFacts) -> list[FactItem]
 def other_share(facts: Sequence[AlertFacts]) -> float     # FR-RWD-08
 ```
 
+`build_alert_facts` reads only the alert's trigger and context events. `process` has one entry per trigger event with an `Image` field, in time order. When there are more than five, the five with the most flags are kept, so harmless processes cannot push a hostile one out. `auth` and `web` count over trigger and context events. `http` comes from the trigger events: the first with a payload class, else the first with content. Neighbours are other alerts on the same host within 24 hours; `distinct_rules_on_entity` and `distinct_tactics_on_entity` include the alert itself, `repeat_alerts_24h` counts only the others with the same `rule_id`. `injection_findings` is 0 when no taint report is given. A trigger event missing from `events` raises `ValueError`. `flatten` orders items process, auth, web, http, context, then by model field order. `other_share` is the number of `other` values divided by the number of facts whose field has an `other` value (0.0 when there are none).
+
 Rules:
 1. A parser may compare, match and count untrusted text. It may only **return** vocabulary values.
 2. The vocabulary changes only by editing `models/facts.py` with a test. Data cannot add a value.
@@ -2148,11 +2157,18 @@ Rules:
 4. Facts are evidence about content the attacker chose, so an attacker can shape them (for example by avoiding a flagged binary). That is evasion, the same risk any detector has. Facts cannot carry an instruction.
 5. `source_scope` uses the private-address test already in `security/ioc.py`.
 6. Fields no parser covers still go to the quarantined Field Analyst (§6). With facts in place most alerts need no Field Analyst call.
+7. `flags`, `uri_classes` and `payload_classes` are sorted by value on construction. Every list of enums rejects duplicates; `methods` holds at most 7 and `payload_locations` at most 4, both in the order given. `FactItem.fact_id` matches `^X[1-9][0-9]*$`, and `name` and `value` are checked against the fields of its `group`, so a list field gives one item per member and an empty list gives none.
+8. Process facts (`facts/process.py`): read `Image`, `CommandLine`, `ParentImage`, `ParentCommandLine` (with or without the `EventData.` prefix); no `Image` field gives no `ProcessFacts`. Carets, backticks and quotes are removed before matching. `target_path` is the most notable class among the image and the path arguments, in the order startup, hidden_or_recycle, network_share, public, temp, appdata, user_profile, other, program_files, system_dir, none. PowerShell-only flags need PowerShell as the image or in the command line. `remote_url_arg` and `remote_ip_arg` exclude loopback. When more than 12 flags match, `long_command`, `base64_blob`, `no_profile`, `hidden_window` and `exec_policy_bypass` are dropped first.
+9. HTTP exchange (`facts/http.py`): content fields are `http-request-params`, `http-request-headers`, `http-request-body`, `http-response-headers`, `http-response-body`; with none present there are no HTTP facts. Values are percent-decoded up to twice. `cs-host`, `cs-user-agent`, `cs-referer` and headers are location `header`; parameters are `query`, or `body` when the body contains them. `encoded_blob` is looked for only in query, parameters and body. At most six classes are kept (jndi, code, command, SQL, serialized, file inclusion, traversal, sensitive file, XSS, blob, in that order). `request_size` buckets the number of started hundreds of characters of URI, query, headers and body. `payload_reflected` considers request values of 12+ characters that carry a payload class.
+
+**Auth and web counting.** Auth facts read events with `auth_result`, `session_kind` or `sudo_command`, ordered by timestamp. A failure is `auth_result` `failure` or `invalid_user`, or `session_action` `auth_failure`; `distinct_users` counts `user` on login attempts; `success_after_failures` needs a success after a failure from the same `src_ip`. `session` is `ssh` if any login is present, else `sudo`, `su`, `cron`, `other`. `source_scope` takes the widest of external, internal, loopback, using `internal_cidrs` from `config/policy.yaml`. Privileged targets are `root`, `toor`, `administrator`. With several sudo commands the order is shell, user_management, sensitive_file_read, service_control, package_manager, other.
+
+Web facts: `agent` takes the order scanner_tool, script_library, bot_crawler, other, browser, empty; `long_query` is over 512 characters; `request_rate` is `<1/s` for a single request, and otherwise requests divided by the span, with a span under 1 s counted as 1 s.
 
 ### 17.4 Rule risk score
 
 ```python
-# src/warden/detection/risk_score.py
+# src/warden/models/risk.py
 class RuleRisk(BaseModel):
     alert_id: str
     score: float                      # 0..1
@@ -2161,11 +2177,13 @@ class RuleRisk(BaseModel):
     distinct_tactics: int             # distinct "attack.<tactic>" tags, same scope
     repeats: int                      # alerts of the same rule on the entity in the window
 
+# src/warden/detection/risk_score.py
+def load_weights(path: Path) -> RiskWeights     # raises RiskConfigError
 def score_alert(alert: Alert, neighbours: Sequence[Alert], weights: RiskWeights) -> RuleRisk
 def neighbours_of(alert: Alert, alerts: Sequence[Alert], *, window: timedelta) -> list[Alert]
 ```
 
-`score = min(1, level_weight + rule_bonus·min(distinct_rules−1, 3) + tactic_bonus·min(distinct_tactics−1, 2))`. Defaults in `config/risk_score.yaml`: level weights informational 0.05, low 0.20, medium 0.45, high 0.75, critical 0.95; `rule_bonus` 0.10; `tactic_bonus` 0.10; `window_minutes` 30; `decision_threshold` tuned on `dev` and written back to the file. The entity is `alert.host`. The rule method predicts `attack` when `score ≥ decision_threshold`. It never abstains.
+`score = min(1, level_weight + rule_bonus·min(distinct_rules−1, 3) + tactic_bonus·min(distinct_tactics−1, 2))`. Defaults in `config/risk_score.yaml`: level weights informational 0.05, low 0.20, medium 0.45, high 0.75, critical 0.95; `rule_bonus` 0.10; `tactic_bonus` 0.10; `window_minutes` 30; `decision_threshold` tuned on `dev` and written back to the file. The entity is `alert.host`. A neighbour is another alert on the same host whose first_seen..last_seen span is at most `window_minutes` before or after the alert's (inclusive); `score_alert` applies this filter itself. `repeats` includes the alert. Only tags naming a known ATT&CK tactic count (including `stealth` and `defense-impairment`; `_` equals `-`). An alert with no tactic tag gets no tactic bonus. The score is rounded to 6 decimals. Until it is tuned on `dev`, `decision_threshold` is 0.50. The rule method predicts `attack` when `score ≥ decision_threshold`. It never abstains.
 
 ### 17.5 ML v2
 
@@ -2179,10 +2197,13 @@ BANNED_COLUMNS = frozenset({"host", "user", "src_ip", "c-ip", "hour", "weekday",
                             "rule_id", "rule_title", "external_rule_name", "dst_ip", "src_port", "dst_port", "xff"})
 
 def build_alert_frame(alerts, events_by_alert, facts_by_alert, risk_by_alert,
-                      novelty_by_alert) -> pd.DataFrame
-# columns: one-hot of every FactItem (name=value), rule_level, family, risk score,
-#          novelty_max, novelty_mean, and one "text" column = TEXT_FIELDS of the trigger events
-#          joined by "\n". No BANNED_COLUMNS member may appear (asserted).
+                      novelty_by_alert, *, text_fields=TEXT_FIELDS) -> pd.DataFrame
+# text_fields is TEXT_FIELDS_FULL for the `full` web variant; other names are refused.
+# columns: one 0/1 column "<group>.<name>=<value>" for every value in the fact vocabulary (fixed,
+#          not read from data), rule_level, family, risk_score, novelty_max, novelty_mean, and one
+#          "text" column = text_fields of the trigger events joined by "\n". The index is the
+#          alert's position, never its id. A missing or mismatched input raises ValueError.
+#          No BANNED_COLUMNS member may appear (asserted).
 
 # src/warden/ml/novelty.py
 def train_novelty(benign_events: Sequence[NormalizedEvent], *, random_state: int = 0) -> TrainedModel
@@ -2197,6 +2218,7 @@ def shortcut_probe(env_frame, labels, groups) -> float            # balanced acc
 def score_alerts(model, frame) -> list[MLAlertScore]
 ```
 
+- Leakage guard in `text`: the alert id, rule id and title, event ids, source file names, and the host, account and address values of the alert's own events are replaced by `<id>`; any IP address by `<ip>`; date and time forms by `<time>`. Built-in account names (SYSTEM, root and the like) are kept.
 - Text features: `HashingVectorizer(analyzer="char_wb", ngram_range=(3, 5), n_features=2**18, alternate_sign=False)` then `TfidfTransformer`. `logreg` takes the sparse matrix directly. `hgb` cannot take sparse input, so its text branch adds `TruncatedSVD(n_components=64, random_state=0)`.
 - `logreg`: `LogisticRegression(C=1.0, class_weight="balanced", max_iter=2000)`. `hgb`: `HistGradientBoostingClassifier(max_iter=300, learning_rate=0.06, class_weight="balanced", random_state=0)`.
 - Folds: `StratifiedGroupKFold` over the manifest groups.
@@ -2231,7 +2253,9 @@ On `real_alerts` two cross-validation numbers go in the model card: grouped by a
 
 The v1 graph asked a 3B model to write evidence ids, chunk ids and technique ids from memory. v2 asks it to choose.
 
-**Model routing.** `config/models.yaml` gains roles `proposer`, `challenger` and `judge`, all pointing at one Ollama route, and a `candidates:` list for the bake-off. `ModelRoute` gains optional `think: bool | None` and `num_ctx: int | None`, passed to Ollama. `config/provider_policy.yaml` gains the three stages, each `[ollama]`. The v1 roles stay so the v1 graph can run as an ablation arm.
+**Model routing.** `config/models.yaml` gains roles `proposer`, `challenger` and `judge` (optional in the schema, all on the adjudicator's route until V4.2) and a `candidates:` list of `CandidateRoute` (a `ModelRoute` with a unique `name`; provider must be `ollama`). `ModelRoute` gains optional `think: bool | None` and `num_ctx: int | None`, passed to Ollama as `think` and `num_ctx`; unset values are not set. `config/provider_policy.yaml` requires the three stages, each `[ollama]`. The v1 roles stay so the v1 graph can run as an ablation arm.
+
+**Bake-off** (`eval/bench_v2/bakeoff.py`, `warden bench bakeoff`). Over the first `limit` dev items only, each candidate gets one call per alert on the unchanged v1 adjudicator node (no retry, cassette, budget or ledger). Knowledge chunks and assessment techniques come from the alert's rule tags. `BakeoffRow` reports the share of replies passing schema and output guard, median and p95 seconds, VRAM from Ollama `/api/ps` (`None` if not measurable) and call errors. A set `think` or `num_ctx` is part of the recording key, so a reply is never replayed under other settings. The route's `timeout_s` is the Ollama client's HTTP timeout.
 
 **Privileged view v2.** `PrivilegedView` gains `facts: list[FactItem]` and, in informed mode, `ml: MLAlertScore | None` and `risk: RuleRisk | None`. Nothing else is added. The boundary test (§6.5) is extended to these prompts.
 
@@ -2357,7 +2381,8 @@ def decide(score: float, thresholds: DeferralThresholds) -> DeferralDecision
 
 - `k = floor(alpha_miss · (n + 1))`. If `k = 0`, `lower = None`. Otherwise `lower = a(k)`. Auto-close when `score < lower`. For exchangeable data this bounds the share of attack alerts that are auto-closed by `alpha_miss`. With `alpha_miss = 0.02`, fewer than 49 calibration attacks means `k = 0` and nothing is ever auto-closed.
 - `j = ceil((1 − alpha_false_escalation) · (m + 1))`. If `j > m`, `upper = None`. Otherwise `upper = b(j)`. Escalate when `score > upper`. This bounds the share of benign alerts that are auto-escalated by `alpha_false_escalation`.
-- Everything else is `human`. If both conditions hold for one score, `escalate` wins.
+- Everything else is `human`. If both conditions hold for one score, `escalate` wins. A score equal to either threshold is never auto-closed.
+- `alpha_miss` and `alpha_false_escalation` lie in [0, 1) and are read as the decimals written (`Fraction(repr(alpha))`). Scores and thresholds must be finite numbers in [0, 1]. A bad score, an unknown label, a length mismatch or an empty calibration set raises `ValueError`; a class with no scores gets no threshold. `decide` ignores a `lower` whose `n_cal_attack` gives `k = 0`.
 
 The guarantee holds for data like the calibration split. On `ait_santos` and `real_web` it may not hold, and the measured rates are reported as they are.
 
@@ -2384,7 +2409,7 @@ class MethodResult(BaseModel):
     tokens: int
     errors: list[str]
 
-# src/warden/eval/metrics_v2.py
+# src/warden/models/metrics_v2.py
 class BinaryReport(BaseModel):
     n: int; decided: int; coverage: float
     tp: int; fp: int; fn: int; tn: int
@@ -2392,13 +2417,17 @@ class BinaryReport(BaseModel):
     precision: float | None; recall: float | None; f1: float | None; mcc: float | None
     missed_attack_rate: float | None         # attack alerts predicted benign ÷ attack alerts
 
+# src/warden/eval/metrics_v2.py
 def binary_report(labels, predictions, *, strict: bool) -> BinaryReport
-def cluster_bootstrap_ci(labels, predictions, groups, metric, *, n: int = 1000, seed: int = 0)
+def cluster_bootstrap_ci(labels, predictions, groups, metric, *, n: int = 1000,
+                         seed: int = 0) -> tuple[float, float] | None
 ```
 
 - Mapping to a prediction. Agents: `malicious` or `suspicious` → attack; `benign` → benign; `insufficient_evidence`, `needs_human` or an error → abstained. Hybrid: `auto_close` → benign; `escalate` → attack; `human` → abstained.
 - Every table shows the score on decided alerts and the **strict** score, where an abstention counts as wrong, plus coverage.
 - A metric with a zero denominator is `None`, never 0.
+- `binary_report` refuses empty input and any value other than `attack`, `benign` or (for a prediction) `None`. In the strict view an abstention on an attack is a false negative and on a benign alert a false positive. `missed_attack_rate` is `fn / (tp + fn)` of the same counts. F1 is `None` when precision or recall is `None`.
+- `cluster_bootstrap_ci` calls `metric(labels, predictions)` on each resample of whole groups and returns the 95% percentile interval. Resamples where the metric is undefined are skipped; it returns `None` if the metric is undefined on the data or on every resample.
 - **Which suite reports what.** `real_alerts` and `windows`: the full `BinaryReport` with intervals. On `real_alerts` every table also shows three reference rows: always-attack, attack-type majority fitted on `dev`, and the published average of 16 LLMs from the dataset's paper (TPR 79.71%, FPR 44.13%, F1 70.92% on all 8,322 records, so a reference point and not the same split).
 - `ait_rm` and `ait_santos` report counts, not percentages: a **step-coverage table** (for each labelled attack step, the number of labelled lines, whether any alert has a trigger event in it, and WARDEN's decision on those alerts) and a **benign-load row** (alerts raised on unlabelled activity, and how many were escalated, closed or sent to a human).
 - `real_web` reports the parse table, the same step-coverage table against the dataset's labels (the 14 intrusion steps of organisation Y listed separately), alerts per day by decision, and the precision from a two-reviewer sheet of 60 sampled alerts. No accuracy, F1 or precision is computed against its pattern rules.
@@ -2428,7 +2457,7 @@ Commands (group `warden bench`, each takes `--suite`):
 
 - **Streaming loaders.** `iter_apache_batches` and `iter_ssh_batches` read line by line and yield `LoadResult` batches (5,000 records by default); `load_apache` and `load_ssh` join them. A `.gz` file is opened with `gzip.open`, and its spans refer to the bytes of the decompressed line. A line over 64 KiB is counted as malformed and not held in memory. Memory stays bounded while batches are consumed (FR-RWD-04); `warden ingest` still collects all records before it stores them.
 - **Line numbers.** `LoadResult.line_numbers: list[int]` is the 1-based source line of each record in order, and `RawRecord.index` is that number minus one. Only `\n` ends a line. A malformed or skipped line still advances the count.
-- **Formats.** Access logs: combined; combined with a leading `vhost:port`; a request of `"-"` (status 408) gives no method or URI field. Auth logs:
+- **Formats.** Access logs: combined; combined with a leading `vhost:port`; a request of `"-"` (status 408) gives no method or URI field; a second pattern reads lines whose request, referer or agent holds escaped quotes, and values are kept as logged, not decoded. Auth logs:
   - `sshd` authentication: `user`, `src_ip`, `auth_result`, `auth_method`.
   - Dovecot PAM authentication failures: `session_kind` `dovecot`, `session_action` `auth_failure`, `user`, `src_ip`. No `auth_result`, so mail login failures never count as SSH brute force.
   - `su`, `sudo`, `CRON`, `systemd-user` `pam_unix` session lines, `sudo` commands, `systemd-logind` sessions, `useradd` group additions, `sshd` "no identification string": `session_kind`, `session_action`, `actor_user`, `target_user`, `sudo_command`, `src_ip`. They carry **no** `auth_result`, because the brute-force detector reports an error and no hits if a matching event has no `src_ip`.

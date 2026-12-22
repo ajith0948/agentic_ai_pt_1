@@ -59,6 +59,9 @@ _LLM_STAGES: Final[tuple[tuple[str, str], ...]] = (
     ("field_analyst", "Field analyst"),
     ("behavioral_analyst", "Behavioral analyst"),
     ("adjudicator", "Adjudicator"),
+    ("proposer", "Proposer"),
+    ("challenger", "Challenger"),
+    ("judge", "Judge"),
 )
 # Settings field holding the key each provider's calls use, and that key's environment name. The
 # gemini "extra" key is deliberately absent from the first table: it is only ever used by the
@@ -153,6 +156,11 @@ def _llm_routes(
 ) -> list[StageRoute]:
     routes: list[StageRoute] = []
     for stage, label in _LLM_STAGES:
+        if stage not in models.roles:  # an optional v2 role: the router would refuse the call
+            routes.append(
+                StageRoute(stage=stage, label=label, active=False, note=ROLE_NOT_CONFIGURED)
+            )
+            continue
         hops = [RouteHop(provider=r.provider, model=r.model) for r in models.roles[stage]]
         routes.append(
             _stage_route(

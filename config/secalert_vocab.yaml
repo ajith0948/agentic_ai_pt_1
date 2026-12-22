@@ -1,0 +1,39 @@
+# SecAlertBench vocabulary (TASKS V1.7). Keys are the exact strings in the data; values are the
+# enums of ARCHITECTURE §17.3. Copied from docs/BENCH_V2_DATA_FINDINGS.md appendix A.
+# A string not listed here maps to "other".
+attack_type:
+  "SQL注入": sql_injection
+  "代码执行": code_execution
+  "敏感信息/重要文件泄漏": sensitive_file_leak
+  "目录遍历": directory_traversal
+  "命令执行": command_execution
+  "默认配置不当": default_misconfiguration
+  "弱口令": weak_password
+  "其他": other
+  "信息泄露": information_leak
+  "文件下载": file_download
+  "非授权访问/权限绕过": unauthorized_access
+  "配置不当/错误": misconfiguration
+  "黑市工具": hacking_tool
+  "文件读取": file_read
+  "系统/服务配置不当": service_misconfiguration
+  "跨站脚本攻击（XSS）": xss
+  "文件上传": file_upload
+  "URL跳转": url_redirect
+  "暴力猜解": brute_force
+  "逻辑/设计错误": logic_flaw
+  "文件包含": file_inclusion
+  "webshell上传": webshell_upload
+  "权限许可和访问控制": access_control
+kill_chain:
+  "入侵:0x02000000|漏洞利用:0x02020000": intrusion_exploit
+  "入侵:0x02000000|漏洞探测:0x02010000": intrusion_probe
+  "侦察:0x01000000|信息泄露:0x01020000": recon_info_leak
+  "命令控制:0x03000000|主机受控:0x03010000": c2_host_controlled
+  "入侵:0x02000000|高危操作:0x02050000|主动下载恶意程序:0x02050400": intrusion_malware_download
+  "侦察:0x01000000|端口扫描:0x01010000": recon_port_scan
+  "侦察:0x01000000|网络扫描:0x01050000": recon_network_scan
+  "入侵:0x02000000|高危操作:0x02050000": intrusion_high_risk
+  "入侵:0x02000000|暴力破解:0x02040000": intrusion_brute_force
+  "入侵:0x02000000|高危操作:0x02050000|弱口令成功登录:0x02050200": intrusion_weak_password_login
+  "入侵:0x02000000|拒绝服务:0x02030000": intrusion_dos

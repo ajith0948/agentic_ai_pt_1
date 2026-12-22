@@ -186,6 +186,10 @@ class LLMRouter:
             "temperature": 0,
             "max_tokens": route.max_tokens,
         }
+        # Only when set, so the keys of recordings made without these options do not change.
+        for option in ("think", "num_ctx"):
+            if (value := getattr(route, option)) is not None:
+                base_request[option] = value
         for attempt in range(MAX_CONTENT_ATTEMPTS):
             request = {**base_request, "attempt": attempt}
             text, tokens, cached, latency_ms = self._call_with_provider_retries(

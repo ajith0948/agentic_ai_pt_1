@@ -1,0 +1,12 @@
+# Rule risk score (ARCHITECTURE 17.4, FR-RSK-01). Schema: warden.models.risk.RiskWeights.
+level_weights:
+  informational: 0.05
+  low: 0.20
+  medium: 0.45
+  high: 0.75
+  critical: 0.95
+rule_bonus: 0.10
+tactic_bonus: 0.10
+window_minutes: 30
+# untuned: placeholder until it is tuned on dev for the best balanced accuracy (never on test).
+decision_threshold: 0.50

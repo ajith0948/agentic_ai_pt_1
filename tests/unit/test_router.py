@@ -18,7 +18,7 @@ from tenacity import wait_none
 
 from warden.governance.audit_ledger import AuditLedger
 from warden.llm.budget import Budget
-from warden.llm.cassette import Cassette
+from warden.llm.cassette import Cassette, request_key
 from warden.llm.providers import load_models_config
 from warden.llm.router import LLMRouter, NeedsHuman, ProviderError
 from warden.models.config_models import ModelRoute, ModelsConfig
@@ -222,6 +222,32 @@ def test_replay_serves_the_recorded_reply_without_calling_a_provider(tmp_path: P
     replayed, meta = _call(_router(tmp_path, _models([PRIMARY]), must_not_be_called, mode="replay"))
     assert replayed == first
     assert meta.cached is True
+
+
+def test_a_reply_recorded_under_other_model_settings_is_not_replayed(tmp_path: Path) -> None:
+    recording = ScriptedInvoker({"gemini/primary-model": [MALICIOUS]})
+    _call(_router(tmp_path, _models([PRIMARY]), recording, mode="record"))
+
+    for changed in ({"think": False}, {"num_ctx": 8192}):
+        route = PRIMARY.model_copy(update=changed)
+        with pytest.raises(NeedsHuman):
+            _call(_router(tmp_path, _models([route]), ScriptedInvoker({}), mode="replay"))
+
+
+def test_unset_model_settings_leave_the_recording_key_unchanged(tmp_path: Path) -> None:
+    invoker = ScriptedInvoker({"gemini/primary-model": [MALICIOUS]})
+    _, meta = _call(_router(tmp_path, _models([PRIMARY]), invoker))
+    request = {
+        "role": "field_analyst",
+        "messages": [dict(message) for message in MESSAGES],
+        "schema": Verdict.model_json_schema(),
+        "temperature": 0,
+        "max_tokens": PRIMARY.max_tokens,
+        "attempt": 0,
+    }
+    assert meta.request_sha256 == request_key(
+        kind="llm", provider="gemini", model="primary-model", request=request
+    )
 
 
 def test_the_real_degenerate_repetition_truncation_is_rejected_as_a_schema_failure(

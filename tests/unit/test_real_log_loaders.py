@@ -316,3 +316,77 @@ def test_streaming_a_50_mb_log_keeps_memory_flat(tmp_path: Path) -> None:
         tracemalloc.stop()
     assert seen == count
     assert peak < 64 * 1024 * 1024
+
+
+# ----- oddities of the web server logs (BENCH_V2_DATA_FINDINGS section 3, TASKS V1.7)
+
+HEAD = "203.0.113.5 - - [03/Oct/2025:12:00:01 +0000] "
+
+
+@pytest.mark.parametrize(
+    ("tail", "expected"),
+    [
+        (
+            r'''"GET /a\"b HTTP/1.1" 404 5 "-" "x"''',
+            {"cs-method": "GET", "cs-uri-stem": r"/a\"b", "cs-user-agent": "x"},
+        ),
+        (
+            r'''"GET /s?q=\"a b\" HTTP/1.1" 404 5 "-" "x"''',
+            {"cs-method": "GET", "cs-uri-stem": "/s", "cs-uri-query": r"q=\"a b\""},
+        ),
+        (
+            r'''"GET /a HTTP/1.1" 404 5 "http://r/\"q" "Mozilla \"x\" \\"''',
+            {"cs-referer": r"http://r/\"q", "cs-user-agent": r"Mozilla \"x\" \\"},
+        ),
+        ('"PRI * HTTP/2" 400 0 "-" "-"', {"cs-method": "PRI", "cs-uri-stem": "*"}),
+        ('"GET /h HTTP/2" 200 5 "-" "x"', {"cs-method": "GET", "cs-uri-stem": "/h"}),
+    ],
+    ids=["quote-uri", "quote-space", "quote-headers", "http2-preface", "http2"],
+)
+def test_access_line_oddities(tmp_path: Path, tail: str, expected: dict[str, str]) -> None:
+    result = load_apache(_write(tmp_path / "x.log", HEAD + tail))
+    assert result.malformed == 0
+    (record,) = result.records
+    values = _values(record)
+    assert {name: values[name] for name in expected} == expected
+    assert values["c-ip"] == "203.0.113.5"
+    _assert_spans(record)
+
+
+def test_an_escaped_quote_cannot_forge_the_status(tmp_path: Path) -> None:
+    tail = r'''"GET /a HTTP\" 200 1 \"-\" \"y" 404 5 "-" "x"'''
+    (record,) = load_apache(_write(tmp_path / "x.log", HEAD + tail)).records
+    assert record.fields["sc-status"].value == "404"
+
+
+def test_a_line_of_nul_bytes_is_malformed(tmp_path: Path) -> None:
+    result = load_apache(_write(tmp_path / "x.log", "\x00" * 4096, ACCESS))
+    assert (result.malformed, result.line_numbers) == (1, [2])
+
+
+@pytest.mark.parametrize("name", ["name.1", "name.2025_04_19", "name.2025_04_19.01", "name.2.gz"])
+def test_rotated_names_are_read(tmp_path: Path, name: str) -> None:
+    result = load_apache(_write(tmp_path / name, ACCESS))
+    assert (len(result.records), result.malformed) == (1, 0)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "a" * 60_000,
+        "a:1 " * 15_000,
+        "[" * 60_000,
+        HEAD + '"' + "\\" * 60_000,
+        HEAD + '"' + '\\"' * 30_000,
+        HEAD + '"GET ' + "a " * 30_000,
+        HEAD + '"GET / HTTP/1.1" 200 1 "' + '\\"' * 30_000,
+        HEAD + '"GET / HTTP/1.1" 200 1 "-" "' + "a\\a" * 20_000,
+    ],
+    ids=["run", "vhost", "brackets", "backslashes", "quotes", "spaces", "referer", "agent"],
+)
+def test_a_hostile_access_line_parses_quickly(tmp_path: Path, line: str) -> None:
+    path = _write(tmp_path / "x.log", line)
+    start = time.perf_counter()
+    result = load_apache(path)
+    assert time.perf_counter() - start < 1.0
+    assert (result.records, result.malformed) == ([], 1)

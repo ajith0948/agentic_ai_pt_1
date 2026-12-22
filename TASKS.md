@@ -226,8 +226,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Tests first** one unit test per new threshold detector: fires at the threshold, not below it.
 - **Done when** `uv run pytest tests/unit/test_custom_detectors.py tests/unit/test_sigma_runner.py -q` passes, and `uv run warden bench detect --suite ait_rm` followed by `label` gives: (a) at least 150 benign alerts spread over at least 5 rules; (b) at least one alert whose trigger events fall inside each of the labelled attack steps `service_scan`, `dirb`, `wpscan`, `webshell_upload`, `webshell_cmd` and the `su`/`sudo` escalation in `auth.log`. Expect roughly ten attack alerts in total, not hundreds: the whole attack lasts three minutes and alerts are one per rule, host and 10-minute bucket (findings §4). Do not change the 10-minute bucket to get more. Write the rule × label counts and the step-coverage table into `docs/bench_v2_counts.md`. A step that no generic rule covers is recorded as a miss, not fixed with a rule written for this dataset. If benign alerts fall short, follow the G1 fallback.
 
-### [ ] V1.6 — Build the Windows suite
-> Status: in progress 2026-12-22. Code, config and rules are in; the attack archives give 167 test alerts (target 150). The seven benign baselines are not ingested yet: `python-evtx` parses about 125 events per second, so all of them would take about 16 hours and 34 GB. 25 of 45 Sigma sample alerts span two splits and carry `split: null`; V1.9 decides what to do with them.
+### [x] V1.6 — Build the Windows suite
+> Status: done 2026-12-22, benign target missed. Ingest 971,985 events from 517 files (1 malformed), detect 356 alerts, no errors. Test split: 167 attack alerts (target 150, met), **77 benign (target 150, not met)**. Benign: dev 45, calibration 22. Sigma attack samples: dev 16, calibration 4, 25 with `split: null` for V1.9. Each benign file is capped at about 100,000 records, a rule fixed before any count was seen (ARCHITECTURE §17.2). Nothing was tuned after seeing counts. G1 needs 150 and names the fallback: an own-machine Sysmon capture, else `windows` becomes a secondary suite. Counts by source, label and split: `docs/bench_v2_counts.md`.
 
 - **Model** Sonnet 5.5 · **Req** FR-BEN-02, FR-BEN-05 · **Depends** V1.4
 - **Files** modify `config/bench_v2.yaml`, `config/sigma/curated.txt`, `config/alert_families.yaml`, `src/warden/eval/bench_v2/build.py`
@@ -240,6 +240,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** `warden bench ingest|detect --suite windows` complete and the status note has counts by source × label. Target: at least 150 benign alerts from the test machines and at least 150 attack alerts from EVTX-ATTACK-SAMPLES.
 
 ### [ ] V1.7 — Build the real-world suites
+> Status: in progress 2026-12-22. Adapter, vocabulary, tiers and access-log oddities are in and tested; on the real file: 8,322 records, 2,496 attack, 5,826 benign, 241 groups, no unmapped type. The two suite builds are not done.
+
 - **Model** Sonnet 5.5 · **Req** FR-RWD-02, FR-RWD-03, FR-BEN-02 · **Depends** V1.4
 - **Files** create `src/warden/eval/bench_v2/secalert_adapter.py`, `config/secalert_vocab.yaml`, `tests/unit/test_secalert_adapter.py`; modify `config/bench_v2.yaml`, `config/field_provenance.yaml`, `src/warden/ingest/loaders/apache_loader.py` (only if needed), `src/warden/eval/bench_v2/build.py`
 - **Data** Already downloaded and pinned (2026-11-11): `data/raw/weblog-realworld/organization-x.zip` and `organization-y.zip` (MIT), and `data/raw/secalertbench/SecAlertBench-42a84889.zip` (no licence stated: local evaluation only, never redistributed). Read `docs/BENCH_V2_DATA_FINDINGS.md` §2, §3, §6 and appendix A before starting; they give the field list, the file to load, what to ingest and skip, the disk rule, and the vocabulary to map.
@@ -309,7 +311,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 
 ## Phase V2 — Typed facts, metrics, rule risk score
 
-### [ ] V2.1 — Facts contract and vocabulary tests 🛡
+### [x] V2.1 — Facts contract and vocabulary tests 🛡
+> Status: done 2026-12-22. Built ahead of its gate on the user's request (2026-12-22).
+
 - **Model** Opus 5.5 · **Req** FR-FCT-01, FR-FCT-02, FR-FCT-04 · **Depends** G1 · **Arch** §17.3
 - **Files** create `src/warden/models/facts.py`, `tests/security/test_facts_vocabulary.py`
 - **Tests first**
@@ -320,7 +324,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Implement the models and enums exactly as ARCHITECTURE §17.3 lists them.
 - **Done when** `uv run pytest tests/security/test_facts_vocabulary.py -q` passes (the property test xfails) and `uv run mypy src` is clean.
 
-### [ ] V2.2 — Process facts
+### [x] V2.2 — Process facts
+> Status: done 2026-12-22. Built ahead of its gate on the user's request (2026-12-22).
+
 - **Model** Sonnet 5.5 · **Req** FR-FCT-01 · **Depends** V2.1 · **Arch** §17.3
 - **Files** create `src/warden/facts/__init__.py`, `src/warden/facts/process.py`, `tests/unit/test_facts_process.py`
 - **Interfaces (produces)** `def process_facts(event: NormalizedEvent) -> ProcessFacts | None` (None when the event has no `Image` field).
@@ -329,6 +335,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** `uv run pytest tests/unit/test_facts_process.py -q` passes.
 
 ### [ ] V2.3 — Auth, web and HTTP-exchange facts
+> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). All three parsers and tests are in; the share of `[none]` per label on `real_alerts` dev waits for V1.7.
+
 - **Model** Sonnet 5.5 · **Req** FR-FCT-01 · **Depends** V2.1 · **Arch** §17.3
 - **Files** create `src/warden/facts/auth.py`, `src/warden/facts/web.py`, `src/warden/facts/http.py`, `tests/unit/test_facts_auth.py`, `tests/unit/test_facts_web.py`, `tests/unit/test_facts_http.py`
 - **Interfaces (produces)** `def auth_facts(events: Sequence[NormalizedEvent]) -> AuthFacts | None` · `def web_facts(events: Sequence[NormalizedEvent]) -> WebFacts | None` · `def http_exchange_facts(event: NormalizedEvent) -> HttpExchangeFacts | None` (None when the event has no request or response content field; `attack_type` and `kill_chain` are read from the event's `external_attack_type` and `external_kill_chain` fields, which the adapter in V1.7 already mapped to enum values, and are `other` when absent)
@@ -341,6 +349,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** both test files pass.
 
 ### [ ] V2.4 — Build, flatten and cache facts
+> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). Builder, flatten and `other_share` are in, property test passes with no xfail; the `bench facts` command and its three runs are not done.
+
 - **Model** Sonnet 5.5 · **Req** FR-FCT-04, FR-RWD-08 · **Depends** V2.2, V2.3 · **Arch** §17.3
 - **Files** create `src/warden/facts/build.py`, `tests/unit/test_facts_build.py`; modify `tests/security/test_facts_vocabulary.py` (remove the xfail), `src/warden/cli.py`
 - **Interfaces (produces)** `build_alert_facts`, `flatten`, `other_share` as in ARCHITECTURE §17.3. CLI `warden bench facts --suite S` writes `<suite root>/bench/facts.jsonl` and prints the `other` share.
@@ -348,6 +358,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** `uv run pytest tests/unit/test_facts_build.py tests/security/test_facts_vocabulary.py -q` passes with no xfail, and `warden bench facts` has run for `ait_rm`, `windows` and `real_alerts`, with each `other` share in the status note.
 
 ### [ ] V2.5 — Metrics, result rows, test lock, runner
+> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). Metrics and bootstrap are in; test lock, runner, `MethodResult` and CLI are not.
+
 - **Model** Sonnet 5.5 · **Req** FR-EV2-01, FR-EV2-02, FR-BEN-08 · **Depends** V1.9 · **Arch** §17.8
 - **Files** create `src/warden/eval/metrics_v2.py`, `src/warden/eval/bench_v2/test_lock.py`, `runner.py`, `tests/unit/test_metrics_v2.py`, `tests/unit/test_test_lock.py`, `tests/unit/test_bench_runner.py`; modify `src/warden/models/bench_v2.py` (`MethodResult`), `src/warden/cli.py`
 - **Interfaces (produces)**
@@ -369,6 +381,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** the three test files pass.
 
 ### [ ] V2.6 — Rule risk score
+> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). Scoring function and config are in; runner registration, shadow column and tuning of `decision_threshold` on dev are not.
+
 - **Model** Sonnet 5.5 · **Req** FR-RSK-01 · **Depends** V2.5 · **Arch** §17.4
 - **Files** create `src/warden/detection/risk_score.py`, `config/risk_score.yaml`, `tests/unit/test_risk_score.py`; modify `src/warden/eval/bench_v2/runner.py` (register `rule`), `src/warden/eval/shadow.py` (risk column)
 - **Tests first** a lone medium alert scores 0.45; the same alert with two other distinct rules on its host inside 30 minutes scores 0.65; adding one more distinct tactic gives 0.75; the score never exceeds 1.0; neighbours outside the window or on another host do not count.
@@ -383,7 +397,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 
 ## Phase V3 — Supervised ML
 
-### [ ] V3.1 — Alert feature frame
+### [x] V3.1 — Alert feature frame
+> Status: done 2026-12-22. Built ahead of its gate on the user's request (2026-12-22).
+
 - **Model** Sonnet 5.5 · **Req** FR-ML2-01, FR-ML2-06 · **Depends** G2a · **Arch** §17.5
 - **Files** create `src/warden/ml/alert_features.py`, `tests/unit/test_alert_features.py`
 - **Tests first** the frame has no column in `BANNED_COLUMNS` and no column whose name starts with a banned name; the `text` column holds only `TEXT_FIELDS` of trigger events; column order is identical across calls; an alert with no facts for a group yields zeros, not an error; rule id is not a column.
@@ -429,6 +445,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 ## Phase V4 — Multi-agent v2
 
 ### [ ] V4.1 — Route options, candidates, reliability probe
+> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). Code and tests are in. The bake-off (USER RUNS) needs the frozen `ait_rm` manifest from V1.9.
+
 - **Model** Sonnet 5.5 · **Req** FR-AG2-01 · **Depends** G2a · **Arch** §17.6
 - **Files** create `src/warden/eval/bench_v2/bakeoff.py`, `tests/unit/test_bakeoff.py`; modify `src/warden/models/config_models.py` (`ModelRoute.think`, `ModelRoute.num_ctx`, `ModelsConfig.candidates`), `src/warden/llm/providers.py`, `config/models.yaml`, `config/provider_policy.yaml`, `src/warden/models/provider_policy.py`, `src/warden/cli.py`
 - **Interfaces (produces)**
@@ -522,7 +540,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 
 ## Phase V5 — Fusion and deferral
 
-### [ ] V5.1 — Conformal thresholds 🛡
+### [x] V5.1 — Conformal thresholds 🛡
+> Status: done 2026-12-22. Built ahead of its gate on the user's request (2026-12-22).
+
 - **Model** Opus 5.5 · **Req** FR-FUS-02 · **Depends** G2 · **Arch** §17.7
 - **Files** create `src/warden/models/fusion.py`, `src/warden/fusion/__init__.py`, `src/warden/fusion/conformal.py`, `tests/unit/test_conformal.py`
 - **Tests first**

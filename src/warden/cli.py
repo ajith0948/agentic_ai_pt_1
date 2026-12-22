@@ -32,6 +32,7 @@ from warden.eval.bench_builder import (
     resolve_missing_label_ids,
     run_build_bench,
 )
+from warden.eval.bench_v2.bakeoff import BakeoffError, run_bakeoff
 from warden.eval.bench_v2.build import BuildError, detect_suite, ingest_suite, label_suite
 from warden.eval.bench_v2.context import BenchIsolationError, assert_inside_bench, bench_context
 from warden.eval.bench_v2.sources import (
@@ -120,7 +121,7 @@ from warden.kb.sigma_loader import SigmaKBError
 from warden.llm.budget import Budget
 from warden.llm.providers import ModelsConfigError, load_models_config
 from warden.ml.train import DEFAULT_CONTAMINATION, TrainError, run_training
-from warden.models.bench_v2 import BenchV2Config, Suite
+from warden.models.bench_v2 import BenchV2Config, BenchV2Manifest, Suite
 from warden.models.config_models import ROLE_NOT_CONFIGURED
 from warden.models.state import RunConfig
 from warden.paths import WardenPaths, get_paths
@@ -1190,6 +1191,44 @@ def bench_detect(suite: str = typer.Option(..., "--suite", help="Benchmark suite
     )
     if errors:
         raise typer.Exit(code=1)
+
+
+@bench_app.command("bakeoff")
+def bench_bakeoff(
+    suite: str = typer.Option(..., "--suite", help="Benchmark suite."),
+    limit: int = typer.Option(40, "--limit", min=1, help="Dev alerts per candidate."),
+) -> None:
+    """Compare the candidate local models on the v1 adjudicator call over dev alerts."""
+    name = _suite(suite)
+    try:
+        candidates = load_models_config(get_paths().config / "models.yaml").candidates
+        if not candidates:
+            raise BakeoffError("models.yaml lists no candidates")
+        with bench_context(name) as ctx:
+            manifest_file = ctx.paths.bench_manifest_file
+            if not manifest_file.is_file():
+                raise BakeoffError(f"no suite manifest at {manifest_file}")
+            manifest = BenchV2Manifest.model_validate_json(
+                manifest_file.read_text(encoding="utf-8")
+            )
+            rows = run_bakeoff(ctx, manifest.items, candidates, limit=limit)
+    except (
+        BakeoffError,
+        BenchIsolationError,
+        ModelsConfigError,
+        ValueError,
+        OSError,
+        sqlite3.Error,
+    ) as exc:
+        typer.echo(f"bench bakeoff: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"{'valid':>6} {'median_s':>9} {'p95_s':>8} {'vram_mb':>8} {'errors':>6}  name")
+    for row in rows:
+        vram = "-" if row.vram_mb is None else str(row.vram_mb)
+        typer.echo(
+            f"{row.schema_valid_rate:>6.1%} {row.median_s:>9.2f} {row.p95_s:>8.2f} {vram:>8} "
+            f"{row.errors:>6}  {row.name}"
+        )
 
 
 def main() -> None:

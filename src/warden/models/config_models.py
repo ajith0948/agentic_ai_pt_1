@@ -24,8 +24,18 @@ REQUIRED_ROLES = frozenset(
         "baseline",
     }
 )
-# Accepted but not required. The first two are hosted-only and not shipped (ADR-022).
-OPTIONAL_ROLES = frozenset({"injection_classifier", "embeddings", "embeddings_local"})
+# Accepted but not required. The first two are hosted-only and not shipped (ADR-022). The last three
+# belong to the v2 graph (ARCHITECTURE §17.6); the v1 graph runs without them.
+OPTIONAL_ROLES = frozenset(
+    {
+        "injection_classifier",
+        "embeddings",
+        "embeddings_local",
+        "proposer",
+        "challenger",
+        "judge",
+    }
+)
 ROLE_NOT_CONFIGURED = "role not configured: local-only (ADR-022)"
 WEIGHT_TOLERANCE = 1e-9
 # The graph's node names (ARCHITECTURE §5.1). A test checks this set against graph/build.py.
@@ -129,12 +139,31 @@ class ModelRoute(BaseModel):
     rpd: int = Field(gt=0)
     tpm: int | None = Field(default=None, gt=0)
     tpd: int | None = Field(default=None, gt=0)
+    # Ollama only. None leaves the option unsent, so a model without it is unaffected.
+    think: bool | None = None
+    num_ctx: int | None = Field(default=None, gt=0)
+
+
+class CandidateRoute(ModelRoute):
+    """A local model the bake-off compares (ARCHITECTURE §17.6). Never a hosted one."""
+
+    name: str = Field(min_length=1)
+    provider: Literal["ollama"]
 
 
 class ModelsConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     roles: dict[str, list[ModelRoute]]
+    candidates: list[CandidateRoute] = Field(default_factory=list)
+
+    @field_validator("candidates")
+    @classmethod
+    def _unique_candidate_names(cls, candidates: list[CandidateRoute]) -> list[CandidateRoute]:
+        names = [candidate.name for candidate in candidates]
+        if len(names) != len(set(names)):
+            raise ValueError("candidate names must be unique")
+        return candidates
 
     @model_validator(mode="after")
     def _required_roles(self) -> ModelsConfig:
@@ -159,6 +188,9 @@ POLICY_STAGES: frozenset[str] = frozenset(
         "field_analyst",
         "behavioral_analyst",
         "adjudicator",
+        "proposer",
+        "challenger",
+        "judge",
         "kb_retrieval",
         "injection_classifier",
         "threat_intel",
