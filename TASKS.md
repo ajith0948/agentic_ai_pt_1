@@ -243,8 +243,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   4. `attack_steps`: the ATT&CK ids in the tags of the rule a Sigma regression sample belongs to; the tactic folder name for EVTX-ATTACK-SAMPLES.
 - **Done when** `warden bench ingest|detect --suite windows` complete and the status note has counts by source × label. Target: at least 150 benign alerts from the test machines and at least 150 attack alerts from EVTX-ATTACK-SAMPLES.
 
-### [ ] V1.7 — Build the real-world suites
-> Status: in progress 2026-12-22. `real_alerts` is built: 8,322 alerts, 2,496 attack, 5,826 benign, 241 groups. `real_web`: organisation X in full and one virtual host of Y as a sample; access parse rate 100%, and a loader-only pass over all of Y parsed 7,272,920 of 7,272,925 access lines with every labelled total matching the findings. Open: the full Y ingest (USER RUNS, about 20 GB, 30 minutes or more), and then `label`, `detect` and `freeze`. `detect` is now memory-bounded (100 MB for a million hits, alerts of the other three suites unchanged); `freeze` still loads every alert at once and needs the same change first.
+### [x] V1.7 — Build the real-world suites
+> Status: done 2026-12-23. `real_alerts`: 8,322 alerts, 2,496 attack, 5,826 benign, 241 groups. `real_web`: both organisations in full with no date restriction, 8,926,356 events, access logs parsed at 100.0%, 42,322 alerts, every labelled total equal to the loader-only pass.
 
 - **Model** Sonnet 5.5 · **Req** FR-RWD-02, FR-RWD-03, FR-BEN-02 · **Depends** V1.4
 - **Files** create `src/warden/eval/bench_v2/secalert_adapter.py`, `config/secalert_vocab.yaml`, `tests/unit/test_secalert_adapter.py`; modify `config/bench_v2.yaml`, `config/field_provenance.yaml`, `src/warden/ingest/loaders/apache_loader.py` (only if needed), `src/warden/eval/bench_v2/build.py`
@@ -288,8 +288,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Write the capture guide: installing Sysmon with `scripts/sysmon_config.xml`, exporting with `wevtutil epl Microsoft-Windows-Sysmon/Operational sysmon.evtx` and `wevtutil epl Security security.evtx`, copying web and SSH logs, and a note that the logs stay on the machine. The run takes no action and calls no model. V2.6 and V3.5 add the risk score and the ML probability as columns.
 - **Done when** `uv run pytest tests/unit/test_shadow.py -q` passes.
 
-### [ ] V1.9 — Splits, freeze, counts, hand check
-> Status: in progress 2026-12-22. `ait_rm`, `ait_santos`, `windows` and `real_alerts` are frozen; `real_alerts` matches all twelve expected split counts. Hand check, done by an AI agent and not by a person: 50 of 50 labels confirmed (5 attack and 15 benign from `ait_rm`, 15 and 15 from `real_alerts` dev). The AIT suites have 5 attack alerts each, not about ten. `windows` calibration has 15 attack alerts, below the 49 that automatic closing needs. `freeze` now reads alerts one at a time (173 MB peak on 5.67 GiB of alert JSON), rebuilds the four manifests byte for byte, and refuses a partial `real_web`. Open: the full Y ingest, a USER RUN, then freezing `real_web`.
+### [x] V1.9 — Splits, freeze, counts, hand check
+> Status: done 2026-12-23. All five manifests are frozen; `real_alerts` matches all twelve expected split counts; `real_web` holds 33,075 alerts (26,343 attack, 6,732 unlabelled). Hand check, done by an AI agent and not by a person: 50 of 50 labels confirmed (5 attack and 15 benign from `ait_rm`, 15 and 15 from `real_alerts` dev). The AIT suites have 5 attack alerts each, not about ten. `windows` calibration has 15 attack alerts, below the 49 that automatic closing needs.
 
 - **Model** Opus 5.5 · **Req** FR-BEN-05 to FR-BEN-07, FR-RWD-06 · **Depends** V1.5, V1.6, V1.7 · **Arch** §17.2
 - **Files** create `src/warden/eval/bench_v2/splits.py`, `freeze.py`, `tests/unit/test_bench_splits.py`; modify `src/warden/cli.py`, `docs/bench_v2_counts.md`
@@ -309,7 +309,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   3. Fill `docs/bench_v2_counts.md`: counts per suite and split, parse rates, excluded ambiguous alerts, the hand-check result.
 - **Done when** the tests pass, all five manifests are frozen, and the counts doc is complete.
 
-### [ ] G1 — Gate
+### [x] G1 — Gate
+> Status: passed 2026-12-23 **with the fallback: `windows` is a secondary suite**, because its test split has 167 attack but only 77 benign alerts (150 needed). The user left the choice to the director; no own-machine capture was made. Rule review (FR-BEN-09): all 177 vendored Sigma rules are identical to the pinned archive, the six custom rules and the thresholds name their origin, and no rule holds a data set's name, host or address. Labelled totals are within 1% of the findings table; one class of organisation X differs by 1.5% (`sql_injection_attempt`, 529 rule matches against 521).
+
 - **Model** Opus 5.5 · **Depends** V1.1–V1.9
 - **Done when** IMPLEMENTATION_PLAN §1.2 G1 holds. Review every rule added in V1.5 and V1.6 against FR-BEN-09.
 

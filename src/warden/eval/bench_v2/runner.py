@@ -545,10 +545,13 @@ def _write_results(path: Path, results: dict[str, MethodResult]) -> None:
     os.replace(partial, path)
 
 
-def _kept(item: BenchV2Item, keep_group: str | None) -> bool:
-    """Whether a sample always holds this alert: a labelled attack, of ``keep_group`` if given."""
-    attack = item.label == "attack" or bool(item.attack_steps)
-    return attack and (keep_group is None or item.group == keep_group)
+def _kept(item: BenchV2Item, intrusion_only: bool) -> bool:
+    """Whether a sample always holds this alert: a labelled attack, or with ``intrusion_only`` an
+    alert on a step of the documented break-in (`real_web` has 26,343 attack alerts, most of them
+    password guessing)."""
+    if intrusion_only:
+        return item.on_intrusion_step
+    return item.label == "attack" or bool(item.attack_steps)
 
 
 def _select(
@@ -558,7 +561,7 @@ def _select(
     seed: int,
     *,
     others: int | None = None,
-    keep_group: str | None = None,
+    intrusion_only: bool = False,
 ) -> list[BenchV2Item]:
     items = sorted((i for i in manifest.items if i.split == split), key=lambda i: i.alert_id)
     if not items:
@@ -569,8 +572,8 @@ def _select(
         picked = random.Random(seed).sample(items, limit)  # noqa: S311
         items = sorted(picked, key=lambda i: i.alert_id)
     if others is not None:
-        kept = [item for item in items if _kept(item, keep_group)]
-        rest = [item for item in items if not _kept(item, keep_group)]
+        kept = [item for item in items if _kept(item, intrusion_only)]
+        rest = [item for item in items if not _kept(item, intrusion_only)]
         picked = random.Random(seed).sample(rest, min(others, len(rest)))  # noqa: S311
         items = sorted([*kept, *picked], key=lambda i: i.alert_id)
     return items
@@ -583,14 +586,14 @@ def _sample_line(
     limit: int | None,
     seed: int,
     others: int | None,
-    keep_group: str | None,
+    intrusion_only: bool,
 ) -> str | None:
     total = sum(item.split == split for item in manifest.items)
     if others is not None:
-        kept = sum(_kept(item, keep_group) for item in items)
-        group = "" if keep_group is None else f" of group {_clean(keep_group)}"
+        kept = sum(_kept(item, intrusion_only) for item in items)
+        step = " on an intrusion step" if intrusion_only else ""
         return (
-            f"sample: every attack alert{group} ({kept}) and {len(items) - kept} of the "
+            f"sample: every attack alert{step} ({kept}) and {len(items) - kept} of the "
             f"{total - kept} others, seed {seed}"
         )
     if limit is not None and len(items) < total:
@@ -664,10 +667,10 @@ def run_method(
     sample_seed: int = 0,
     force_rerun: bool = False,
     others: int | None = None,
-    keep_group: str | None = None,
+    intrusion_only: bool = False,
 ) -> RunReport:
     """Run ``method`` over the split's alerts, or a seeded sample of ``limit`` of them, or every
-    attack alert (of ``keep_group`` only, if given) and ``others`` seeded ones of the rest.
+    attack alert (on an intrusion step only, if asked) and ``others`` seeded ones of the rest.
 
     Alerts already in the results file are skipped. ``force_rerun`` opens the test lock; on a
     split that is never locked it computes every selected alert again instead.
@@ -675,9 +678,11 @@ def run_method(
     _check_arguments(ctx, manifest, method, split, mode, limit)
     if others is not None and (limit is not None or others < 0):
         raise RunError("give a limit or a number of other alerts (0 or more), not both")
-    if keep_group is not None and others is None:
-        raise RunError("a group of attack alerts is kept only in a sample of others")
-    items = _select(manifest, split, limit, sample_seed, others=others, keep_group=keep_group)
+    if intrusion_only and (others is None or manifest.suite != "real_web"):
+        raise RunError("intrusion steps are kept only in a sample of others, on real_web")
+    items = _select(
+        manifest, split, limit, sample_seed, others=others, intrusion_only=intrusion_only
+    )
     path = results_path(ctx, method=method, mode=mode, split=split)
     recompute = force_rerun and not split.startswith("test")
     results = {} if recompute else _read_results(path, (ctx.suite, split, method, mode))
@@ -739,7 +744,7 @@ def run_method(
         computed=done,
         skipped=len(items) - done,
         results_path=path,
-        sample=_sample_line(manifest, split, items, limit, sample_seed, others, keep_group),
+        sample=_sample_line(manifest, split, items, limit, sample_seed, others, intrusion_only),
         notes=said,
     )
 

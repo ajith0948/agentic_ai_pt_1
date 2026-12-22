@@ -1333,10 +1333,10 @@ def bench_run(
         min=0,
         help="Every alert labelled attack, and a seeded sample of this many of the others.",
     ),
-    attacks_from: str | None = typer.Option(
-        None,
-        "--attacks-from",
-        help="With --attacks-plus: always keep the attack alerts of this group only.",
+    intrusion_only: bool = typer.Option(
+        False,
+        "--intrusion-only",
+        help="With --attacks-plus on real_web: always keep only the alerts of the break-in.",
     ),
     force_rerun: bool = typer.Option(
         False,
@@ -1358,7 +1358,7 @@ def bench_run(
                 sample_seed=sample_seed,
                 force_rerun=force_rerun,
                 others=attacks_plus,
-                keep_group=attacks_from,
+                intrusion_only=intrusion_only,
             )
     except (
         RunError,

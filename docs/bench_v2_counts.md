@@ -3,7 +3,7 @@
 ## Frozen manifests (V1.9, 2026-12-22)
 
 `warden bench freeze --suite S`; `<suite root>/bench/manifest.json`. Rebuilding each of the four
-from the same inputs gives byte-identical output. **`real_web` is not frozen** (see its section).
+from the same inputs gives byte-identical output. `real_web` was frozen on 2026-12-23.
 
 | Suite | Split | Attack | Benign | Total | Groups |
 |---|---|---|---|---|---|
@@ -15,10 +15,12 @@ from the same inputs gives byte-identical output. **`real_web` is not frozen** (
 | `real_alerts` | `dev` | 1,311 | 4,550 | 5,861 | 142 |
 | `real_alerts` | `calibration` | 396 | 393 | 789 | 47 |
 | `real_alerts` | `test` | 789 | 883 | 1,672 | 52 |
+| `real_web` | `test_real` | 26,343 | - (6,732 unlabelled) | 33,075 | 2 |
 
 `real_alerts` matches the counts required by TASKS V1.9 exactly.
 
-Excluded as ambiguous: `ait_rm` 1, `ait_santos` 2, `windows` 0, `real_alerts` 0. Excluded because
+Excluded as ambiguous: `ait_rm` 1, `ait_santos` 2, `windows` 0, `real_alerts` 0, `real_web` 9,247.
+Excluded because
 an alert's files are in two splits (`windows`): 0.
 
 | Manifest | SHA-256 |
@@ -27,6 +29,7 @@ an alert's files are in two splits (`windows`): 0.
 | `ait_santos` | `1cf40f2e4ec2522841b7cb1cb0c1cf8ea41f1471b7c6a4330f21e484593149fd` |
 | `windows` | `c74208b60358d99a4524c76a89a47d4383b809fddf4607f4d120a135590133cf` |
 | `real_alerts` | `337f536a9b431e8ee7c1bb082fc6fb92c48a14adb538b073ca311b291fa626b2` |
+| `real_web` | `133e8e127c909805f2d409b2ac4e0b6d8c51ceeba2e99fd9c0f1b463f549d33a` |
 
 Two counts are below what the design assumes:
 
@@ -299,22 +302,21 @@ One process: 734 s for the Sysmon log (109,188 records). Ten processes (`iter_ev
 `warden bench ingest --suite real_alerts` (10 s): 8,322 records, 8,322 events, 8,322 alerts.
 `bench/alert_labels.jsonl`: **2,496 attack, 5,826 benign, 241 groups**. No detection rule is run.
 
-## `real_web` (V1.7, 2026-12-22)
+## `real_web` (V1.7, full ingest 2026-12-23)
 
-**The store holds organisation X (without `syslog`) and only the smallest virtual host of
-organisation Y** (`vhost_sample`, two files). It is not the full suite until Y is ingested whole. No
-date restriction was applied. Y's `auth.log`, CyberPanel and LiteSpeed logs are not in the store.
-For this reason `real_web` is not frozen.
+The store holds both organisations in full: **8,926,356 events from 189 files**, 15.0 GB. No date
+restriction was applied. X's `syslog`, Y's `syslog` and the error logs are left out, as planned.
+Access logs parse at 100.0% (5 malformed lines of 7.6 million). The event total and every labelled
+total are those of the loader-only pass of 2026-12-22.
 
-### Parse table, as ingested
+### Parse table, organisation X
 
 | Organisation | Log | Files | Lines | Events | Malformed | Skipped | Parse rate |
 |---|---|---|---|---|---|---|---|
 | X | access | 17 (2 empty) | 213,205 | 213,205 | 0 | 0 | 100% |
 | X | `auth.log` | 5 | 4,334 | 4,333 | 0 | 1 | 99.98% |
-| Y sample | virtual-host access | 2 | 62,656 | 62,656 | 0 | 0 | 100% |
 
-### Parse table, all of organisation Y (loader run over the extracted logs, nothing stored)
+### Parse table, organisation Y
 
 | Log | Files | Lines | Events | Malformed | Skipped | Parse rate |
 |---|---|---|---|---|---|---|
@@ -349,44 +351,48 @@ Organisation X (a line matching two rules of one label is one line and two match
 The differences of 1 to 8 are not explained. X `auth.log`: 2 labelled lines (`remote_code`); the
 findings table gives 6 over `auth.log`, `syslog` and the error logs together.
 
-In the ingested store: 11,700 attack events (X access 11,478, X `auth.log` 2, Y sample 220), and no
-labelled line without an event.
+In the store: 5,846,907 attack events (access logs 4,867,823, `auth.log` 979,084).
 
 Over all of Y's `auth.log`, labelled lines that the loader turns into no event:
 `password_change` 2 of 2 (**no alert can cover this step**), `bruteforce_login_server_attempt`
 967,471 of 1,946,540, `dir_scan` 7 of 21. Every other intrusion step has its event.
 
-### Alerts (ingested store)
+### Alerts
 
-`warden bench detect`: 190 rules, 3,132 hits, 455 alerts, 0 errors. Labels: 92 attack,
-186 ambiguous, 177 unlabelled. By organisation: X 87 / 181 / 33, Y sample 5 / 5 / 144.
-An alert with no labelled event is `unlabelled`, never benign.
+`warden bench detect`: 190 rules, 7,118,209 hits, **42,322 alerts**, 0 errors, 24 minutes. Labels:
+26,343 attack, 9,247 ambiguous (left out of the manifest), 6,732 unlabelled. By organisation in the
+manifest: X 87 attack and 33 unlabelled, Y 26,256 and 6,699. An alert with no labelled event is
+`unlabelled`, never benign.
 
 | Rule | attack | ambiguous | unlabelled |
 |---|---|---|---|
-| Administration path accessed (informational) | 54 | 151 | 123 |
-| Script requested under an uploads path | 0 | 22 | 32 |
-| Path Traversal Exploitation Attempts | 32 | 3 | 1 |
-| Web scan: 50 or more 4xx responses in 1 minute | 2 | 5 | 0 |
-| Server errors: 14 or more 5xx responses in 2 minutes | 2 | 0 | 21 |
-| Suspicious Windows Strings In URI | 0 | 4 | 0 |
-| SSH login succeeded (informational) | 0 | 1 | 0 |
-| Sudo command executed (informational) | 1 | 0 | 0 |
+| Login POST burst (threshold) | 17,898 | 1,342 | 2,593 |
+| Administration path accessed (informational) | 547 | 3,165 | 1,118 |
+| SSH failed password | 4,589 | 0 | 0 |
+| 4xx scan (threshold) | 318 | 2,276 | 720 |
+| SSH brute force (threshold) | 2,933 | 0 | 0 |
+| 5xx burst (threshold) | 18 | 701 | 1,994 |
+| Script requested under an uploads path | 2 | 929 | 300 |
+| Sudo command executed (informational) | 5 | 647 | 1 |
+| Suspicious user agents of recon tools | 0 | 128 | 1 |
+| Path traversal exploitation attempts | 32 | 11 | 4 |
+| SSH login succeeded (informational) | 0 | 44 | 0 |
+| Suspicious Windows strings in URI | 0 | 4 | 1 |
 | Sudo to a shell | 1 | 0 | 0 |
 
-### Alerts per day
+**The break-in.** Four alerts cover it: all twelve steps on the two rogue sites (`add_vhost`,
+`make_directory`, `change_ownership`, `change_permissions`, `make_files`, `delete_vhost`). The
+`password_change` step has no event and so no alert. Every other attack alert of organisation Y carries
+a password guessing (25,417), scanning or file inclusion label.
 
-X, 24 September to 7 October 2025 (301 alerts, 4 to 44 a day):
+### Alerts per month
 
-| 09-24 | 09-25 | 09-26 | 09-27 | 09-28 | 09-29 | 09-30 | 10-01 | 10-02 | 10-03 | 10-04 | 10-05 | 10-06 | 10-07 |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 9 | 12 | 21 | 16 | 14 | 22 | 29 | 32 | 23 | 19 | 31 | 44 | 25 | 4 |
+42,322 alerts on 195 days from 14 December 2023 to 7 October 2025. April
+2025 holds 40,730; the busiest day is 23 April (3,332).
 
-Y sample virtual host, April 2025 (154 alerts, 2 to 22 a day, none on the 27th):
-
-| 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 28 | 29 | 30 |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 9 | 11 | 22 | 13 | 7 | 8 | 12 | 9 | 14 | 11 | 8 | 17 | 6 | 5 | 2 |
+| 2023-12 | 2024 | 2025-01 | 2025-02 | 2025-03 | 2025-04 | 2025-05 | 2025-09 | 2025-10 |
+|---|---|---|---|---|---|---|---|---|
+| 108 | 472 | 75 | 11 | 577 | 40,730 | 48 | 123 | 178 |
 
 ### Year of `auth.log`
 
@@ -394,22 +400,39 @@ Y sample virtual host, April 2025 (154 alerts, 2 to 22 a day, none on the 27th):
 (X: September and October; Y: March to May). The archive member dates are in 2026 (X 8 April,
 Y 10 March), so they do not contradict 2025 but cannot confirm it.
 
-### Estimate for the full organisation Y ingest
+## `real_alerts` errors of the alert model (V3.4, G2, 2026-12-23)
 
-Measured on the sample virtual host (62,656 events): **1,993 bytes of store and 193 µs per
-event**, plus 253 bytes of `event_lines.jsonl`. Full Y is 8,708,818 events.
+`ml` on `dev`, out of fold, after the second leakage fix: 1,207 attacks found, 104 missed, 512 false
+alarms, 4,038 benign alerts passed. F1 0.797 at the decision threshold and 0.7996 in grouped
+cross-validation, under the 0.80 target.
 
-| Item | Estimate |
-|---|---|
-| `warden.sqlite` | about 16 GB |
-| side files (`event_lines.jsonl`, `event_labels.jsonl`) | about 3.5 GB |
-| extracted logs (already on disk) | 1.8 GB |
-| ingest time | 30 minutes or more (slower as the store grows) |
-| label time | about 6 minutes |
+| Where | Count | Share |
+|---|---|---|
+| False alarms on a request the server refused (4xx) | 279 | 54% of 512 |
+| False alarms on alerts labelled code or command execution | 194 | 38% of 512 |
+| False alarms in the five largest alert types | 145 | 28% of 512 |
+| Misses in the two largest alert types (sensitive paths, Log4j) | 30 | 29% of 104 |
 
-139 GB is free on D:, so no date restriction is needed for disk.
+Of the 142 alert types, 25 hold both labels, and in several of them the model calls every alert an
+attack: the dataset marks many failed probes of an exploit as benign and others of the same type as
+attack. No field mapping error and no single cause was found. The model was not tuned on these
+numbers.
 
-**`detect` on full Y will not fit in memory as the code is now.** The threshold detectors and
-`build_alerts` hold every hit. Counted over Y's access logs: login POST burst 4,617,375 hits, 4xx
-scan 332,044, 5xx burst 69,757, and 236,028 events on an administration path. One hit takes about
-2.4 KB, so the login burst alone needs about 11 GB; the machine has 15.8 GB, about 6 GB of it free.
+## Typed facts and fusion without agents (2026-12-23)
+
+**Without typed facts** (`run_no_typed_facts`, `dev`, grouped cross-validation at the classifier's own
+threshold), the chosen model's F1 falls from 0.7996 to 0.6829 on `real_alerts` and from 0.873 to
+0.815 on `windows`.
+
+**Fusion fitted without agent results** (`bench fit-fusion`). Decisions on `calibration`, before the
+gate; the thresholds were fitted on the same alerts, so this is not an independent check:
+
+| Suite | Label | close | escalate | person |
+|---|---|---|---|---|
+| `real_alerts` | attack | 3 | 273 | 120 |
+| `real_alerts` | benign | 155 | 23 | 215 |
+| `windows` | attack | 0 | 11 | 4 |
+| `windows` | benign | 0 | 1 | 21 |
+
+On `windows` nothing can be closed: 15 calibration attacks are too few. Without agents `hybrid`
+closes nothing on any suite, so "close" here is only what the deferral would allow.

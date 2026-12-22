@@ -33,9 +33,8 @@ from warden.models.review import ReviewSheetSummary
 COLUMNS = tuple(name for name in SHEET_COLUMNS if name not in ("risk", "ml"))
 HALF = 30
 SEED = 0
-# The hybrid sample of TASKS V6.2: every alert on a labelled intrusion step of organisation Y
-# (the dataset's folder name, which is the alert's group), and this many of the others.
-_ORGANISATION_Y = "organization-y"
+# The hybrid sample of TASKS V6.2: every alert on a step of the documented break-in, and this many
+# of the others.
 _OTHERS = 300
 _HALVES: tuple[tuple[str, BinaryLabel], ...] = (("escalated", "attack"), ("closed", "benign"))
 
@@ -65,11 +64,7 @@ def _check_unfilled(path: Path) -> None:
 
 
 def _check_finished(items: Mapping[str, BenchV2Item], results: Mapping[str, MethodResult]) -> None:
-    intrusion = {
-        alert_id
-        for alert_id, item in items.items()
-        if item.group == _ORGANISATION_Y and item.label == "attack"
-    }
+    intrusion = {alert_id for alert_id, item in items.items() if item.on_intrusion_step}
     missing = len(intrusion - results.keys())
     others = len(results.keys() - intrusion)
     wanted = min(_OTHERS, len(items) - len(intrusion))

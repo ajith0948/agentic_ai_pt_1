@@ -17,6 +17,15 @@ Loader = Literal["apache", "ssh", "evtx", "json", "secalert", "side"]
 StepSource = Literal["sigma_rule_tags", "tactic_folder"]
 
 
+# The documented break-in of organisation Y in `real_web` (docs/BENCH_V2_DATA_FINDINGS.md): one
+# password change and six steps on each of two rogue sites. Every other label there is automated
+# password guessing or scanning.
+_INTRUSION_STEP = re.compile(
+    r"password_change|(?:add_vhost|make_directory|change_ownership|change_permissions|make_files"
+    r"|delete_vhost)(?:_[12])?"
+)
+
+
 def _relative_posix(value: str) -> str:
     """A path that cannot leave the directory it is joined to."""
     parts = value.split("/")
@@ -167,6 +176,13 @@ class BenchV2Item(_Model):
     group: str  # the unit that is never split
     split: SplitV2
     sha256: str  # eval.bench_builder.alert_sha256(alert)
+
+    @property
+    def on_intrusion_step(self) -> bool:
+        """Whether the alert covers a step of the documented break-in in `real_web`."""
+        return self.suite == "real_web" and any(
+            _INTRUSION_STEP.fullmatch(step) for step in self.attack_steps
+        )
 
 
 class BenchV2Manifest(_Model):

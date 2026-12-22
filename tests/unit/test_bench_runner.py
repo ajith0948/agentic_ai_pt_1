@@ -1531,29 +1531,41 @@ def test_a_sample_keeps_every_attack_alert_and_seeded_others(tmp_path: Path, fak
     assert {i.alert_id for i in runner._select(manifest, "test_ood", None, 0, others=0)} == attacks
 
 
-def test_a_sample_can_keep_the_attack_alerts_of_one_group_only(tmp_path: Path, fake: Fake) -> None:
+def test_a_sample_can_keep_the_break_in_alerts_only(tmp_path: Path, fake: Fake) -> None:
     ctx, manifest = make(tmp_path, "real_web", many("test_real"))
+    steps = [["add_vhost_1", "make_files_1"], ["password_change"], ["delete_vhost_2"]]
     items = [
-        item.model_copy(update={"group": "organization-y" if n < 4 else "organization-x"})
+        item.model_copy(
+            update={
+                "group": "organization-y",
+                "label": "attack",
+                # password guessing is an attack, but no step of the break-in
+                "attack_steps": steps[n] if n < 3 else ["bruteforce_login_web"],
+            }
+        )
         for n, item in enumerate(manifest.items)
     ]
-    items[1] = items[1].model_copy(update={"label": "unlabelled", "attack_steps": []})
     changed = manifest.model_copy(update={"items": items})
-    kept = {i.alert_id for i in items if i.group == "organization-y" and i.label == "attack"}
+    kept = {item.alert_id for item in items[:3]}
     report = run_method(
-        ctx, changed, method="agents", split="test_real", others=3, keep_group="organization-y"
+        ctx, changed, method="agents", split="test_real", others=2, intrusion_only=True
     )
     assert kept <= set(ids(report))
-    assert len(ids(report)) == len(kept) + 3
+    assert len(ids(report)) == 5
     assert (
-        f"sample: every attack alert of group organization-y ({len(kept)}) and 3 of the "
-        f"{10 - len(kept)} others, seed 0" in format_report(report)
+        "sample: every attack alert on an intrusion step (3) and 2 of the 7 others, seed 0"
+        in format_report(report)
     )
 
 
 @pytest.mark.parametrize(
     "options",
-    [{"others": 2, "limit": 3}, {"others": -1}, {"keep_group": "organization-y"}],
+    [
+        {"others": 2, "limit": 3},
+        {"others": -1},
+        {"intrusion_only": True},
+        {"others": 2, "intrusion_only": True},
+    ],
 )
 def test_bad_sample_options_are_refused(
     tmp_path: Path, fake: Fake, options: dict[str, Any]
@@ -1571,10 +1583,10 @@ def test_cli_takes_the_sample_options(
     cli_suite(tmp_data_dir, tmp_path, monkeypatch, "ait_santos", many("test_ood"))
     code, output = invoke(
         "--suite", "ait_santos", "--method", "rule", "--split", "test_ood",
-        "--attacks-plus", "1", "--attacks-from", "g-b00", "--sample-seed", "3",
+        "--attacks-plus", "1", "--sample-seed", "3",
     )  # fmt: skip
     assert code == 0, output
-    assert "sample: every attack alert of group g-b00 (1) and 1 of the 9 others, seed 3" in output
+    assert "sample: every attack alert (4) and 1 of the 6 others, seed 3" in output
 
 
 # --- fit-fusion and hybrid on generated, trained suites (V5.2, V5.4) -------------------------

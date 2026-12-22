@@ -91,7 +91,7 @@ class Suite:
                     suite="real_web",
                     family="web",
                     label="attack" if intrusion else "unlabelled",
-                    attack_steps=["scan"] if intrusion else [],
+                    attack_steps=["add_vhost_1"] if intrusion else [],
                     group="organization-y" if intrusion else "organization-x",
                     split="test_real",
                     sha256=alert_sha256(alert),
