@@ -1685,11 +1685,24 @@ class BenchV2Config(BaseModel):
     archives: list[ArchiveSource]
 
 
+class EventLine(BaseModel):  # one row of <suite root>/bench/event_lines.jsonl
+    event_id: str
+    source_file: str  # relative to the extraction root
+    line_no: int  # >= 1
+
+
 class EventLabel(BaseModel):  # one row of <suite root>/bench/event_labels.jsonl
     event_id: str
     source_file: str
     line_no: int  # 1-based line in the source file
-    labels: list[str]  # attack-step names; rows exist only for attack events
+    labels: list[str]  # non-empty attack-step names; rows exist only for attack events
+
+
+class LabelRule(BaseModel):  # one rule of a real_web ground-truth file
+    id: str
+    ground_truth_label: str
+    sensitivity: str
+    filter: tuple[str, ...]  # plain substrings, all required; only outer % is understood
 
 
 class BenchV2Item(BaseModel):
@@ -1740,6 +1753,10 @@ URLs: AIT `https://zenodo.org/api/records/5789064/files/<name>.zip/content` (CC 
 **AIT layout** (confirmed by listing both archives): no top-level folder; `gather/<host>/logs/...` holds the logs; `labels/<host>/logs/...` holds one label file per labelled log at the same relative path, each line a JSON object `{"line": <1-based line>, "labels": [...], "rules": {...}}`; `dataset.yaml` holds the simulation start and end. Members to extract: `gather/*/logs/apache2/*access.log*`, `gather/*/logs/auth.log*`, `labels/intranet_server/logs/apache2/*-access.log*`, `labels/intranet_server/logs/auth.log`, `dataset.yaml`. Only `intranet_server` has labels for these two log types. The year for `auth.log` comes from `dataset.yaml` (2022).
 
 **Label join** (`eval/bench_v2/labels.py`). Loaders return the 1-based source line of every record (§17.9). For AIT, an event is an attack event when its `(source_file, line_no)` appears in the label file. For `real_web`, the dataset's YAML rules were written against log2timeline output, so they are applied through a stated approximation: lower-case both sides, strip a leading and trailing `%` from each pattern, and a rule matches when every pattern is a substring of the match text. The match text for an access-log line is `http_request: <request line> from: <client> code: <status> referer: <referer> user_agent: <agent>`; for any other line it is the raw line. A line that matches no rule is **unlabelled**, which is not the same as known benign. The join writes `bench/event_labels.jsonl`.
+
+The joins fail closed. `join_ait` finds each log as the sibling `gather/` of `labels/`, and raises on a label file whose log has no event lines, a label or event line past the end of the file, a bad or empty label row, or a duplicate event. A labelled line that produced no event is counted per file and returned through `no_event` (in `ait_rm`, 2 of the 8 labelled `auth.log` lines). An unknown rule filter form raises. `label_alert` raises on an alert with no trigger events. `event_labels.jsonl` is written atomically, and an empty one is an error on write and on read.
+
+Under this approximation the per-label line counts of organisation Y equal the findings table. The table's smaller organisation X labels count rule matches, not lines (a line matching two rules of one label counts twice there).
 
 **`real_alerts` records** (`eval/bench_v2/secalert_adapter.py`). One event and one alert per record. The record's `rule_name` is external text and nearly decides the label (its majority label is right 94.3% of the time), so it is tier T1, never a feature and never shown to a privileged model. The alert's `rule_id` is `secalert:` plus the first 12 hex characters of `sha256(rule_name)`; `rule_title` is generated from the attack-type enum, for example `External alert: sql_injection`; `family` is `external_alert`. The 23 `attack_type` values and 11 `kill_chain_all` values are mapped to enums by `config/secalert_vocab.yaml`, with `other` for anything unmapped. `sip`, `dip`, `sport`, `dport` and `xff` are stored but banned as features (the addresses were randomised by the authors; `dport` and `xff` are environment shortcuts). The five records with `proto` `sip` have `null` HTTP fields and load as empty strings.
 

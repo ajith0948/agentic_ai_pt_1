@@ -166,7 +166,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Read line by line; open `.gz` with `gzip.open`. Give the new fields tiers in `field_provenance.yaml`: `session_kind` T0, user fields T1, `sudo_command` T2. Then read 20 real lines from each extracted AIT `auth.log` and add any line form that makes up more than 1% of the file; list the forms you added in the status note.
 - **Done when** `uv run pytest tests/unit/test_real_log_loaders.py tests/unit/test_loaders.py -q` passes.
 
-### [ ] V1.3 — Label joins and the alert label rule 🛡
+### [x] V1.3 — Label joins and the alert label rule 🛡
+> Status: done 2026-12-22. `tests/unit/test_bench_labels.py`: 65 passed; full suite 2022 passed. `ait_rm`: 7,695 labelled access lines, all with events; 6 of 8 labelled `auth.log` lines have events, 2 were skipped by the loader. `real_web` counts (counts only, no line was read): Y equals the findings table; X `dir_scan` 10,849 against 10,848 and labelled access lines 11,478 against 11,474 (cause of the +4 not checked). Smaller X labels differ because the table counts rule matches and this code counts lines (`sql_injection_attempt` 176 lines, 529 matches). `bruteforce_login_success` and `ssh_login_success` label nothing. Reading `[sudo]` as "the program is sudo" would recover `read_file` 327, `list_file` 16 and `restart_service` 13 lines; not implemented, the stated approximation is unchanged.
+
 - **Model** Opus 5.5 · **Req** FR-BEN-01, FR-BEN-04 · **Depends** V1.2 · **Arch** §17.2
 - **Files** create `src/warden/eval/bench_v2/labels.py`, `tests/unit/test_bench_labels.py`
 - **Interfaces**
@@ -201,6 +203,7 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   def detect_suite(ctx: BenchContext) -> DetectionRun                             # stores alerts in the suite store
   ```
   CLI: `warden bench ingest|label|detect --suite S`.
+- **From V1.3** `join_ait` cannot see that a label file is missing, and its lines would then count as benign: require both AIT label files and check the labelled-line counts. Ingest must skip `loader: side` files.
 - **Tests first** (tiny fixture suite in `tmp_path`): ingest writes one `event_lines` row per event; two files with the same basename under different host folders give distinct `source_file` values and distinct event ids; no file outside the suite root is created or modified.
 - **Do**
   1. Set each record's `source_file` to its path relative to the extraction root, and `host` to the AIT host folder name. Take the `auth.log` year from `dataset.yaml` (2022 for both scenarios).
@@ -249,6 +252,7 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   - `rule_title` and `rule_id` contain no character of the source `rule_name`.
   - Every key of the real vocabulary file maps to a member of the enum, and both enums are fully covered.
   - Access loader, with lines taken from the findings file's list of oddities: a request line containing `\"`; a line of NUL bytes (counted as malformed, no exception); an `HTTP/2` request line; rotation names `name.2025_04_19` and `name.2025_04_19.01` are read as plain text and `name.2.gz` as gzip.
+- **From V1.3** `label_alert` returns "benign" when no event is labelled. For `real_web` the builder must write "unlabelled" instead. `apply_label_rules` keeps every line's id in memory: call it per file.
 - **Do**
   1. `real_alerts`: ingest `0x02. Processed SecAlertBench Dataset/secalertbench.json` through the adapter. Do not extract or read `0x03` or `0x04`.
   2. `real_web`, organisation X: ingest everything except `syslog`.

@@ -69,11 +69,37 @@ class BenchV2Config(_Model):
     archives: list[ArchiveSource]
 
 
+class EventLine(_Model):  # one row of <suite root>/bench/event_lines.jsonl
+    event_id: str = Field(min_length=1)
+    source_file: str  # relative to the extraction root, POSIX separators
+    line_no: int = Field(ge=1, strict=True)  # 1-based line in the source file
+
+    _source_file = field_validator("source_file")(_relative_posix)
+
+
 class EventLabel(_Model):  # one row of <suite root>/bench/event_labels.jsonl
-    event_id: str
+    event_id: str = Field(min_length=1)
     source_file: str
-    line_no: int  # 1-based line in the source file
-    labels: list[str]  # attack-step names; rows exist only for attack events
+    line_no: int = Field(ge=1, strict=True)  # 1-based line in the source file
+    # attack-step names; rows exist only for attack events
+    labels: list[str] = Field(min_length=1)
+
+
+class LabelRule(_Model):  # one rule of a real_web ground-truth file
+    id: str = Field(min_length=1)
+    ground_truth_label: str = Field(min_length=1)
+    sensitivity: str = Field(min_length=1)
+    # Plain substrings, all of which must match. Only a leading or trailing % is understood.
+    filter: tuple[str, ...] = Field(min_length=1)
+
+    @field_validator("filter")
+    @classmethod
+    def _plain_substrings(cls, patterns: tuple[str, ...]) -> tuple[str, ...]:
+        for pattern in patterns:
+            core = pattern.strip("%")
+            if not core.strip() or "%" in core:
+                raise ValueError(f"unknown filter form: {pattern!r}")
+        return patterns
 
 
 class BenchV2Item(_Model):
