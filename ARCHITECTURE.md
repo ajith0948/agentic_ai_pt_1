@@ -1601,7 +1601,7 @@ Update this table in the same change that builds a part.
 | Part | Section | Status | Built by |
 |---|---|---|---|
 | Local-only routes for every role | §17.1 | implemented | V0.1 |
-| Benchmark suites, isolated roots, pinned sources | §17.2 | partly implemented: pinned sources, isolated suite roots, `sources verify`, `init`, `extract` (V1.1). Ingest, labels, detection, manifest and splits are planned. **Every archive for all five suites is downloaded, hashed and inspected**; see `docs/BENCH_V2_DATA_FINDINGS.md` | V1.1–V1.9 |
+| Benchmark suites, isolated roots, pinned sources | §17.2 | partly implemented: pinned sources, isolated suite roots, `sources verify`, `init`, `extract` (V1.1); `ingest`, `label`, `detect` for the two AIT suites (V1.4). The other suites' builds, manifest and splits are planned. **Every archive for all five suites is downloaded, hashed and inspected**; see `docs/BENCH_V2_DATA_FINDINGS.md` | V1.1–V1.9 |
 | Real-log ingestion (streaming, formats, line numbers) | §17.9 | planned | V1.2 |
 | Typed facts | §17.3 | planned | V2.1–V2.4 |
 | Rule risk score | §17.4 | planned | V2.6 |
@@ -1698,6 +1698,15 @@ class EventLabel(BaseModel):  # one row of <suite root>/bench/event_labels.jsonl
     labels: list[str]  # non-empty attack-step names; rows exist only for attack events
 
 
+class FileParse(BaseModel):  # how much of one log file became events
+    source_file: str
+    lines: int  # non-blank lines: records + malformed + skipped
+    records: int
+    malformed: int
+    skipped: int
+    parse_rate: float | None  # records / lines; None for an empty file
+
+
 class LabelRule(BaseModel):  # one rule of a real_web ground-truth file
     id: str
     ground_truth_label: str
@@ -1753,6 +1762,8 @@ URLs: AIT `https://zenodo.org/api/records/5789064/files/<name>.zip/content` (CC 
 **AIT layout** (confirmed by listing both archives): no top-level folder; `gather/<host>/logs/...` holds the logs; `labels/<host>/logs/...` holds one label file per labelled log at the same relative path, each line a JSON object `{"line": <1-based line>, "labels": [...], "rules": {...}}`; `dataset.yaml` holds the simulation start and end. Members to extract: `gather/*/logs/apache2/*access.log*`, `gather/*/logs/auth.log*`, `labels/intranet_server/logs/apache2/*-access.log*`, `labels/intranet_server/logs/auth.log`, `dataset.yaml`. Only `intranet_server` has labels for these two log types. The year for `auth.log` comes from `dataset.yaml` (2022).
 
 **Label join** (`eval/bench_v2/labels.py`). Loaders return the 1-based source line of every record (§17.9). For AIT, an event is an attack event when its `(source_file, line_no)` appears in the label file. For `real_web`, the dataset's YAML rules were written against log2timeline output, so they are applied through a stated approximation: lower-case both sides, strip a leading and trailing `%` from each pattern, and a rule matches when every pattern is a substring of the match text. The match text for an access-log line is `http_request: <request line> from: <client> code: <status> referer: <referer> user_agent: <agent>`; for any other line it is the raw line. A line that matches no rule is **unlabelled**, which is not the same as known benign. The join writes `bench/event_labels.jsonl`.
+
+**Build, AIT suites** (`eval/bench_v2/build.py`; `warden bench ingest|label|detect --suite S`). `ingest` loads every file matching a non-`side` member rule in batches, sets `source_file` to the path relative to the extraction root *before* the event id (`<source_file>:<index>`) is derived, so equal file names under two hosts cannot collide, and sets `host` to the `gather/` folder name. The `auth.log` year comes from `dataset.yaml`; a scenario spanning two years is refused. `label` requires both label files (an access log and `auth.log`). `detect` refuses to run unless the store holds exactly as many events as `event_lines.jsonl` has rows. `ingest` and `label` remove their own old output first and write it through a `.partial` file, so an interrupted run leaves no file that looks complete (`ingest` also removes `event_labels.jsonl`). A second run replaces events and alerts by id.
 
 The joins fail closed. `join_ait` finds each log as the sibling `gather/` of `labels/`, and raises on a label file whose log has no event lines, a label or event line past the end of the file, a bad or empty label row, or a duplicate event. A labelled line that produced no event is counted per file and returned through `no_event` (in `ait_rm`, 2 of the 8 labelled `auth.log` lines). An unknown rule filter form raises. `label_alert` raises on an alert with no trigger events. `event_labels.jsonl` is written atomically, and an empty one is an error on write and on read.
 

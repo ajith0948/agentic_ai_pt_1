@@ -192,7 +192,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** The dataset's rules were written against log2timeline output, not raw lines. Implement the approximation stated in `docs/BENCH_V2_DATA_FINDINGS.md` §3 and ARCHITECTURE §17.2: for an access-log line the match text is `http_request: <request line> from: <client> code: <status> referer: <referer> user_agent: <agent>`; for any other line it is the raw line. Record the approximation in the module docstring. Then compare your per-label line counts with the table in the findings file; a difference of more than 1% on any label with over 1,000 lines must be explained in the status note. Five rules matched no line under this approximation (`bruteforce_login_success`, `ssh_login_success`, `read_file`, `list_file`, `restart_service`): check whether treating `[sudo]` as "the program is `sudo`" recovers the last three, and report what you find. Never write "benign" for an unlabelled `real_web` line; it is unlabelled.
 - **Done when** `uv run pytest tests/unit/test_bench_labels.py -q` passes.
 
-### [ ] V1.4 — Build the two AIT suites
+### [x] V1.4 — Build the two AIT suites
+> Status: done 2026-12-22. `tests/unit/test_bench_build.py`: 14 passed; full suite 2036 passed. `ait_rm`: 103,337 access lines, 109,968 events, 7,695 labelled access events and 6 labelled `auth.log` events (2 labelled lines gave no event), 6 alerts. `ait_santos`: 210,121 access lines, 216,658 events, 7,794 and 10 labelled events (2 gave none), 4 alerts. Under 95% parse rate, all `auth.log.1`: `ait_rm` `davey_mail` 94.3%, `inet-dns` 93.0%, `morris_mail` 93.3%; `ait_santos` `hayes_mail` 91.9%, `inet-dns` 92.0%, `rogersturnbull_mail` 92.0%. `FileParse.parse_rate` is None for an empty file. `detect` replaces the suite's alerts, so alerts of removed rules do not stay.
+
 - **Model** Sonnet 5.5 · **Req** FR-BEN-02, FR-RWD-05 · **Depends** V1.3 · **Arch** §17.2
 - **Files** create `src/warden/eval/bench_v2/build.py`, `tests/unit/test_bench_build.py`; modify `src/warden/cli.py`
 - **Interfaces (produces)**

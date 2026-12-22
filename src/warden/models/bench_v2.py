@@ -85,6 +85,17 @@ class EventLabel(_Model):  # one row of <suite root>/bench/event_labels.jsonl
     labels: list[str] = Field(min_length=1)
 
 
+class FileParse(_Model):  # how much of one log file became events
+    source_file: str
+    lines: int = Field(ge=0)  # non-blank lines: records + malformed + skipped
+    records: int = Field(ge=0)
+    malformed: int = Field(ge=0)
+    skipped: int = Field(ge=0)
+    parse_rate: float | None  # records / lines; None for an empty file
+
+    _source_file = field_validator("source_file")(_relative_posix)
+
+
 class LabelRule(_Model):  # one rule of a real_web ground-truth file
     id: str = Field(min_length=1)
     ground_truth_label: str = Field(min_length=1)

@@ -1,6 +1,6 @@
 # Machine baseline and candidate models (V0.4)
 
-Measured 2026-12-22, 15:23 to 16:20 IST. Other applications were open and a model download was running, so
+Measured 2026-12-22, 15:23 to 16:14 IST. Other applications were open and a model download was running, so
 treat the times as pessimistic. Repeat with everything closed before any timed benchmark run.
 
 ## Machine

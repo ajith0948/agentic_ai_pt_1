@@ -7,6 +7,7 @@ genuinely implemented -- the last stub (``eval report``) was wired up in that ta
 from __future__ import annotations
 
 import shutil
+import sqlite3
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -31,6 +32,7 @@ from warden.eval.bench_builder import (
     resolve_missing_label_ids,
     run_build_bench,
 )
+from warden.eval.bench_v2.build import BuildError, detect_suite, ingest_suite, label_suite
 from warden.eval.bench_v2.context import BenchIsolationError, assert_inside_bench, bench_context
 from warden.eval.bench_v2.sources import (
     SourceError,
@@ -1106,6 +1108,84 @@ def bench_extract(suite: str = typer.Option(..., "--suite", help="Benchmark suit
     except (SourceError, BenchIsolationError, OSError) as exc:
         typer.echo(f"bench extract: {exc}", err=True)
         raise typer.Exit(code=1) from exc
+
+
+@bench_app.command("ingest")
+def bench_ingest(suite: str = typer.Option(..., "--suite", help="Benchmark suite.")) -> None:
+    """Load a suite's extracted logs into its own store and print the parse table."""
+    name = _suite(suite)
+    config = _bench_config()
+    try:
+        with bench_context(name) as ctx:
+            table = ingest_suite(ctx, config)
+    except (BuildError, BenchIsolationError, ValueError, OSError, sqlite3.Error) as exc:
+        typer.echo(f"bench ingest: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"{'lines':>8} {'records':>8} {'malformed':>9} {'skipped':>8} {'rate':>7}  file")
+    for row in table:
+        rate = "-" if row.parse_rate is None else f"{row.parse_rate:.1%}"
+        typer.echo(
+            f"{row.lines:>8} {row.records:>8} {row.malformed:>9} {row.skipped:>8} {rate:>7}  "
+            f"{row.source_file}"
+        )
+    access = [row for row in table if "access.log" in row.source_file.rsplit("/", 1)[-1]]
+    typer.echo(f"access lines: {sum(row.lines for row in access)}")
+    typer.echo(f"access events: {sum(row.records for row in access)}")
+    typer.echo(f"events: {sum(row.records for row in table)} from {len(table)} files")
+    low = [r for r in table if r.parse_rate is not None and r.parse_rate < 0.95]
+    for row in low:
+        typer.echo(f"under 95%: {row.source_file} ({row.parse_rate:.1%})")
+
+
+@bench_app.command("label")
+def bench_label(suite: str = typer.Option(..., "--suite", help="Benchmark suite.")) -> None:
+    """Label a suite's events from the dataset's label files."""
+    name = _suite(suite)
+    config = _bench_config()
+    per_file: dict[str, int] = {}
+    no_event: dict[str, int] = {}
+    try:
+        with bench_context(name) as ctx:
+            total = label_suite(ctx, config, per_file=per_file, no_event=no_event)
+    except (BuildError, BenchIsolationError, ValueError, OSError) as exc:
+        typer.echo(f"bench label: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    auth = sum(n for f, n in per_file.items() if f.rsplit("/", 1)[-1].startswith("auth.log"))
+    typer.echo(f"labelled access events: {total - auth}")
+    typer.echo(f"labelled auth.log events: {auth}")
+    typer.echo(f"attack events: {total}")
+    typer.echo(f"labelled lines with no event: {sum(no_event.values())}")
+    for source_file, count in sorted(no_event.items()):
+        typer.echo(f"  {count} in {source_file}")
+
+
+@bench_app.command("detect")
+def bench_detect(suite: str = typer.Option(..., "--suite", help="Benchmark suite.")) -> None:
+    """Run the detection rules over a suite's store and store its alerts."""
+    name = _suite(suite)
+    try:
+        with bench_context(name) as ctx:
+            run = detect_suite(ctx)
+    except (
+        BuildError,
+        BenchIsolationError,
+        RuleError,
+        FamilyError,
+        AlertError,
+        ValueError,
+        OSError,
+        sqlite3.Error,
+    ) as exc:
+        typer.echo(f"bench detect: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    errors = [result for result in run.results if result.error]
+    for result in errors:
+        typer.echo(f"ERROR {result.rule_id} {result.title}: {result.error}", err=True)
+    typer.echo(
+        f"{len(run.results)} rules, {run.hits} hits, {len(run.alerts)} alerts, {len(errors)} errors"
+    )
+    if errors:
+        raise typer.Exit(code=1)
 
 
 def main() -> None:
