@@ -3,6 +3,8 @@
 # (V1.1). `*` stays inside one path segment; `**` spans any number of segments.
 # `loader: side` marks label, ground-truth and dataset.yaml files, read by the label and year steps.
 # They are not event logs: ingest must skip them.
+# `max_records`: the cap on one benign EVTX file (ARCHITECTURE 17.2). The same for every machine,
+# fixed before any result was seen. Never set on an attack archive.
 seed: 20261111
 archives:
   # 53 members in total
@@ -71,6 +73,7 @@ archives:
       - glob: "*/*.evtx"
         loader: evtx
         split: dev
+        max_records: 100000
   # 355 members in total
   - name: evtx-baseline-win11-client
     suite: windows
@@ -85,6 +88,7 @@ archives:
       - glob: "*/*.evtx"
         loader: evtx
         split: test
+        max_records: 100000
   # 381 members in total
   - name: evtx-baseline-win11-client-2023
     suite: windows
@@ -99,6 +103,7 @@ archives:
       - glob: "*/*.evtx"
         loader: evtx
         split: test
+        max_records: 100000
   # 355 members in total
   - name: evtx-baseline-win2022-0-20348-azure
     suite: windows
@@ -113,6 +118,7 @@ archives:
       - glob: "*/*.evtx"
         loader: evtx
         split: test
+        max_records: 100000
   # 337 members in total
   - name: evtx-baseline-win2022-ad
     suite: windows
@@ -127,6 +133,7 @@ archives:
       - glob: "*/*.evtx"
         loader: evtx
         split: calibration
+        max_records: 100000
   # 330 members in total
   - name: evtx-baseline-win2022-evtx
     suite: windows
@@ -141,6 +148,7 @@ archives:
       - glob: "*/*.evtx"
         loader: evtx
         split: test
+        max_records: 100000
   # 129 members in total
   - name: evtx-baseline-win7-x86
     suite: windows
@@ -155,6 +163,7 @@ archives:
       - glob: "*/*.evtx"
         loader: evtx
         split: dev
+        max_records: 100000
   # 23 members in total
   - name: weblog-organization-x
     suite: real_web

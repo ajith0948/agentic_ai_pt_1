@@ -294,6 +294,9 @@ def test_shipped_config_gives_every_windows_member_a_role_and_a_split() -> None:
         for rule in archive.members:
             assert (rule.split is None) != (rule.dev_share is None), archive.name
             assert (rule.attack_steps is not None) is (archive.role == "attack"), archive.name
+            # One cap for every benign machine whatever its split; attack files are read whole.
+            cap = 100_000 if archive.role == "benign" else None
+            assert rule.max_records == cap, archive.name
 
 
 def _cli_project(root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:

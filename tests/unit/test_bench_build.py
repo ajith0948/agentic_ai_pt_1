@@ -19,6 +19,7 @@ from warden.eval.bench_v2.build import BuildError, detect_suite, ingest_suite, l
 from warden.eval.bench_v2.context import BenchContext, bench_context
 from warden.eval.bench_v2.sources import load_bench_config
 from warden.ingest.event_store import EventStore
+from warden.ingest.loaders.evtx_loader import EvtxStats
 from warden.ingest.records import LoadResult, RawRecord
 from warden.models.alerts import Alert
 from warden.models.bench_v2 import BenchV2Config, EventLine, SourceFile
@@ -293,7 +294,10 @@ def _zip(raw: Path, name: str, members: dict[str, str]) -> dict[str, object]:
     }
 
 
-def _windows_config(roles: tuple[str, str, str] = ("attack", "attack", "benign")) -> BenchV2Config:
+def _windows_config(
+    roles: tuple[str, str, str] = ("attack", "attack", "benign"),
+    attack_cap: int | None = None,
+) -> BenchV2Config:
     raw = get_paths().raw
     rule = f"id: {RULE_ID}\ntags:\n  - attack.execution\n  - attack.t1059.001\n"
     sigma = _zip(
@@ -312,8 +316,10 @@ def _windows_config(roles: tuple[str, str, str] = ("attack", "attack", "benign")
             }
         ],
         [{"glob": "*/**/*.evtx", "split": "test", "attack_steps": "tactic_folder"}],
-        [{"glob": "*/*.evtx", "split": "dev"}],
+        [{"glob": "*/*.evtx", "split": "dev", "max_records": 100_000}],
     ]
+    if attack_cap is not None:
+        members[1][0]["max_records"] = attack_cap
     archives = [
         source | {"role": role, "members": [{"loader": "evtx", **m} for m in rules]}
         for source, role, rules in zip((sigma, samples, machine), roles, members, strict=True)
@@ -340,9 +346,19 @@ def _fake_evtx(path: Path) -> LoadResult:
     return LoadResult(records=records, malformed=0, skipped=0)
 
 
+def _fake_batches(
+    path: Path, *, max_records: int | None, stats: EvtxStats, **_: object
+) -> Iterator[LoadResult]:
+    """Two batches of one record each. A capped read reports that it took half the chunks."""
+    stats.chunks_total, stats.chunks_taken = (4, 2) if max_records else (1, 1)
+    stats.records_total, stats.records_taken = (4, 2) if max_records else (2, 2)
+    for record in _fake_evtx(path).records:
+        yield LoadResult(records=[record], malformed=0, skipped=0)
+
+
 @pytest.fixture
 def windows(monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(build, "load_evtx", _fake_evtx)
+    monkeypatch.setattr(build, "iter_evtx_batches", _fake_batches)
     root = get_paths().bench_v2_root / "windows" / "extracted"
     for name in (
         f"sigma/s/regression_data/r/{RULE_ID}.evtx",
@@ -385,6 +401,24 @@ def test_windows_ingest_refuses_an_archive_without_a_label(
 ) -> None:
     config = _windows_config(roles)
     with bench_context("windows") as ctx, pytest.raises(BuildError, match="role"):
+        ingest_suite(ctx, config)
+
+
+def test_windows_ingest_records_what_was_read_of_each_file(windows: Path) -> None:
+    config = _windows_config()
+    with bench_context("windows") as ctx:
+        ingest_suite(ctx, config)
+        rows = _sources(ctx)
+    capped = rows[f"machine/m/{SYSMON_FILE}"]
+    assert (capped.chunks_taken, capped.chunks_total) == (2, 4)
+    assert (capped.records_taken, capped.records_total) == (2, 4)
+    whole = rows["samples/e/root.evtx"]
+    assert (whole.chunks_taken, whole.chunks_total) == (1, 1)
+
+
+def test_windows_ingest_refuses_to_cap_an_attack_archive(windows: Path) -> None:
+    config = _windows_config(attack_cap=100_000)
+    with bench_context("windows") as ctx, pytest.raises(BuildError, match="cap"):
         ingest_suite(ctx, config)
 
 

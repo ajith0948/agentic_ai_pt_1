@@ -19,6 +19,7 @@ import re
 import zipfile
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
@@ -36,7 +37,7 @@ from warden.eval.bench_v2.labels import join_ait, write_event_labels
 from warden.eval.bench_v2.sources import list_members, long_path, match_glob, verify_archive
 from warden.ingest.event_store import EventStore
 from warden.ingest.loaders.apache_loader import iter_apache_batches
-from warden.ingest.loaders.evtx_loader import load_evtx
+from warden.ingest.loaders.evtx_loader import MAX_WORKERS, EvtxStats, iter_evtx_batches
 from warden.ingest.loaders.ssh_loader import iter_ssh_batches
 from warden.ingest.normalize import normalise_records
 from warden.ingest.provenance import load_provenance
@@ -199,14 +200,14 @@ def _channel_file(channel: str) -> str:
 
 def _windows_files(
     ctx: BenchContext, config: BenchV2Config, root: Path, channels: frozenset[str]
-) -> list[tuple[Path, SourceFile]]:
+) -> list[tuple[Path, SourceFile, MemberRule]]:
     """Every log to parse, with its label. Every configured member must still be on disk.
 
     A benign machine's logs are one file per channel, so only the channels the rules read are
     opened. Attack files mix channels and are all opened.
     """
     wanted = {_channel_file(channel).lower() for channel in channels}
-    files: list[tuple[Path, SourceFile]] = []
+    files: list[tuple[Path, SourceFile, MemberRule]] = []
     archives = [a for a in config.archives if a.suite == _WINDOWS]
     if not archives:
         raise BuildError("no archive configured for windows")
@@ -220,6 +221,8 @@ def _windows_files(
         for rule in archive.members:
             if rule.loader != "evtx":
                 raise BuildError(f"no windows loader for {rule.loader!r}")
+            if rule.max_records is not None and label != "benign":
+                raise BuildError(f"{archive.name}: an attack file is never read under a cap")
             matched = sorted(name for name in members if match_glob(name, rule.glob))
             if not matched:
                 raise BuildError(f"{archive.name}: no member matches {rule.glob!r}")
@@ -243,11 +246,11 @@ def _windows_files(
                     split=_split(rule, config.seed, source_file),
                     events=0,
                 )
-                files.append((path, row))
+                files.append((path, row, rule))
     return files
 
 
-def _ingest_windows(ctx: BenchContext, config: BenchV2Config) -> list[FileParse]:
+def _ingest_windows(ctx: BenchContext, config: BenchV2Config, workers: int) -> list[FileParse]:
     lines_file = _output(ctx, "event_lines.jsonl")
     sources_file = _output(ctx, "source_files.jsonl")
     for name in ("event_lines.jsonl", "source_files.jsonl", "alert_labels.jsonl"):
@@ -265,39 +268,55 @@ def _ingest_windows(ctx: BenchContext, config: BenchV2Config) -> list[FileParse]
     partial = lines_file.with_name(lines_file.name + ".partial")
     table: list[FileParse] = []
     rows: list[SourceFile] = []
-    with partial.open("w", encoding="utf-8", newline="\n") as out:
-        for path, row in files:
-            digest = sha256_of(path)
-            loaded = load_evtx(path)
-            kept = [
-                replace(r, source_file=row.source_file)
-                for r in loaded.records
-                if r.channel in channels
-            ]
-            skipped = len(loaded.records) - len(kept)
-            events = normalise_records(
-                kept, config=provenance, source_sha256={row.source_file: digest}
-            )
-            store.insert_events(events)
-            out.writelines(
-                EventLine(
-                    event_id=r.event_id, source_file=row.source_file, line_no=r.index + 1
-                ).model_dump_json()
-                + "\n"
-                for r in kept
-            )
-            lines = len(kept) + loaded.malformed + skipped
-            table.append(
-                FileParse(
-                    source_file=row.source_file,
-                    lines=lines,
-                    records=len(kept),
-                    malformed=loaded.malformed,
-                    skipped=skipped,
-                    parse_rate=len(kept) / lines if lines else None,
+    pool = ProcessPoolExecutor(max_workers=workers) if workers > 1 else None
+    try:
+        with partial.open("w", encoding="utf-8", newline="\n") as out:
+            for path, row, rule in files:
+                hashes = {row.source_file: sha256_of(path)}
+                records = malformed = skipped = 0
+                stats = EvtxStats()
+                for batch in iter_evtx_batches(
+                    path, max_records=rule.max_records, workers=workers, pool=pool, stats=stats
+                ):
+                    kept = [
+                        replace(r, source_file=row.source_file)
+                        for r in batch.records
+                        if r.channel in channels
+                    ]
+                    events = normalise_records(kept, config=provenance, source_sha256=hashes)
+                    store.insert_events(events)
+                    out.writelines(
+                        EventLine(
+                            event_id=r.event_id, source_file=row.source_file, line_no=r.index + 1
+                        ).model_dump_json()
+                        + "\n"
+                        for r in kept
+                    )
+                    records += len(kept)
+                    malformed += batch.malformed
+                    skipped += len(batch.records) - len(kept)
+                lines = records + malformed + skipped
+                table.append(
+                    FileParse(
+                        source_file=row.source_file,
+                        lines=lines,
+                        records=records,
+                        malformed=malformed,
+                        skipped=skipped,
+                        parse_rate=records / lines if lines else None,
+                    )
                 )
-            )
-            rows.append(row.model_copy(update={"events": len(kept)}))
+                read = {
+                    "events": records,
+                    "chunks_total": stats.chunks_total,
+                    "chunks_taken": stats.chunks_taken,
+                    "records_total": stats.records_total,
+                    "records_taken": stats.records_taken,
+                }
+                rows.append(row.model_copy(update=read))
+    finally:
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)
     _write_rows(sources_file, (row.model_dump_json() for row in rows))
     os.replace(partial, lines_file)
     return table
@@ -365,10 +384,16 @@ def _write_alert_labels(ctx: BenchContext, alerts: list[Alert]) -> None:
     _write_rows(_output(ctx, "alert_counts.json"), [json.dumps(counts, indent=1)])
 
 
-def ingest_suite(ctx: BenchContext, config: BenchV2Config) -> list[FileParse]:
-    """Load every event log into the suite store and write ``bench/event_lines.jsonl``."""
+def ingest_suite(
+    ctx: BenchContext, config: BenchV2Config, *, workers: int | None = None
+) -> list[FileParse]:
+    """Load every event log into the suite store and write ``bench/event_lines.jsonl``.
+
+    ``workers`` parses EVTX chunks in that many processes (windows suite only); the default is one
+    per CPU, at most ``MAX_WORKERS``. The result does not depend on it.
+    """
     if ctx.suite == _WINDOWS:
-        return _ingest_windows(ctx, config)
+        return _ingest_windows(ctx, config, workers or min(MAX_WORKERS, os.cpu_count() or 1))
     lines_file = _output(ctx, "event_lines.jsonl")
     lines_file.unlink(missing_ok=True)
     _output(ctx, "event_labels.jsonl").unlink(missing_ok=True)

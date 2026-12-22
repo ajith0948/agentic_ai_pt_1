@@ -37,6 +37,8 @@ class MemberRule(_Model):
     # Instead of `split`: this share of files (by hash) is `dev`, the rest `calibration`.
     dev_share: float | None = Field(default=None, gt=0, lt=1)
     attack_steps: StepSource | None = None  # attack members of the windows suite only
+    # Read about this many records of one file (benign windows members only), in ten blocks.
+    max_records: int | None = Field(default=None, ge=500, strict=True)
 
     _glob = field_validator("glob")(_relative_posix)
 
@@ -108,6 +110,11 @@ class SourceFile(_Model):  # one row of <suite root>/bench/source_files.jsonl (w
     attack_steps: list[str]  # empty for benign, and for an attack file without a known step
     split: SplitV2
     events: int = Field(ge=0)
+    # What was read of the file: 64 KiB chunks, and records before the channel filter.
+    chunks_total: int = Field(default=0, ge=0)
+    chunks_taken: int = Field(default=0, ge=0)
+    records_total: int = Field(default=0, ge=0)
+    records_taken: int = Field(default=0, ge=0)
 
     _source_file = field_validator("source_file")(_relative_posix)
 

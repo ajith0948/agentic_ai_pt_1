@@ -61,23 +61,52 @@ Fixed before the first detect run with the new rules, and not changed afterwards
 backend cannot run: Java payload, JNDI, source code enumeration, SQL injection, SSTI, Windows
 webshells and XSS. So this set has no content-based SQL injection or XSS detection.
 
-## `windows` (V1.6, partial: attack archives only, 2026-12-22)
+## `windows` (V1.6, 2026-12-22)
 
-The seven baselines are **not ingested**, so there are no benign alerts and the benign target is not
-checked.
+Ingest: 517 files, 971,985 events, 1 malformed record (803 s). Detect: 190 rules, 4,737 hits,
+356 alerts, 0 errors (293 s). Store 5.1 GB; extracted files 8.3 GB; lowest free RAM seen 2.7 GB.
 
-### Source x label x split (attack archives)
-
-Ingest: 475 files, 5,059 events kept, 32,538 on channels no rule reads, 0 malformed (192 s).
-Detect: 190 rules, 422 hits, 212 alerts, 0 errors.
+### Source x label x split
 
 | Source | Label | `dev` | `calibration` | `test` | no split | Total |
 |---|---|---|---|---|---|---|
-| `evtx-attack-samples` | attack | 0 | 0 | 167 | 0 | **167** (target: at least 150) |
+| `evtx-baseline-win7-x86` | benign | 18 | 0 | 0 | 0 | 18 |
+| `evtx-baseline-win10-client` | benign | 27 | 0 | 0 | 0 | 27 |
+| `evtx-baseline-win2022-ad` | benign | 0 | 22 | 0 | 0 | 22 |
+| `evtx-baseline-win11-client` | benign | 0 | 0 | 19 | 0 | 19 |
+| `evtx-baseline-win11-client-2023` | benign | 0 | 0 | 22 | 0 | 22 |
+| `evtx-baseline-win2022-0-20348-azure` | benign | 0 | 0 | 18 | 0 | 18 |
+| `evtx-baseline-win2022-evtx` | benign | 0 | 0 | 18 | 0 | 18 |
+| **All benign** | benign | 45 | 22 | **77** (target: at least 150, **not reached**) | 0 | 144 |
+| `evtx-attack-samples` | attack | 0 | 0 | **167** (target: at least 150) | 0 | 167 |
 | `sigma-regression-data` | attack | 16 | 4 | 0 | 25 | 45 |
+
+Benign alerts come from 14 rules in `dev`, 6 in `calibration` and 13 in `test`; the rule x label x
+split table is in `data/bench_v2/windows/bench/alert_counts.json`. No alert is ambiguous.
 
 "No split": the alert's trigger or context events come from files of different splits (one
 recording machine, same 10-minute window). `bench/alert_labels.jsonl` holds `split: null` for them.
+
+The benign test target is missed by 73 alerts. The cap, the block choice and the rules were not
+changed after seeing counts.
+
+### Record cap and share read
+
+Cap: `max_records: 100000` per benign file (2,000 chunks at an assumed 50 records per chunk; ten
+blocks of 200 consecutive chunks, ARCHITECTURE §17.2). Attack files are read whole. Only the
+channel files the rules read are counted here.
+
+| Machine | Split | Files capped | Chunks read / total | Records read / total | Share of records |
+|---|---|---|---|---|---|
+| `win7-x86` | dev | 0 of 5 | 1,696 / 1,696 | 109,869 / 109,869 | 100% |
+| `win10-client` | dev | 1 of 6 | 2,191 / 12,085 | 133,351 / 740,618 | 18.0% |
+| `win2022-ad` | calibration | 1 of 6 | 2,054 / 8,095 | 105,948 / 413,137 | 25.6% |
+| `win11-client` | test | 1 of 6 | 2,159 / 26,424 | 137,383 / 1,719,404 | 8.0% |
+| `win11-client-2023` | test | 2 of 7 | 4,192 / 39,403 | 247,148 / 1,720,909 | 14.4% |
+| `win2022-0-20348-azure` | test | 1 of 6 | 2,356 / 34,146 | 106,671 / 1,399,563 | 7.6% |
+| `win2022-evtx` | test | 1 of 6 | 2,344 / 3,470 | 126,556 / 182,292 | 69.4% |
+
+The capped files are each machine's Sysmon log, and also `Security` on `win11-client-2023`.
 
 ### Channels
 
@@ -96,9 +125,7 @@ Channels named by the compiled Windows rules, and so ingested: `Microsoft-Window
 | `win2022-ad` (calibration) | 337 | 560 | 552 |
 | `win2022-evtx` (test) | 330 | 247 | 223 |
 
-### Ingest estimate (timed on `win7-x86`)
+### Parsing speed (timed on `win7-x86`)
 
-109,869 events: parse 876 s, normalise 38 s, insert 13 s, store 523 MB. Parsing runs at about
-125 events per second. For 8.4 GB of EVTX: about **16 hours** in one process and about **34 GB** of
-store. `load_evtx` returns a whole file as one list (about 740 MB of memory for the 129 MB Sysmon
-log), so the 1.7 to 2.4 GB Sysmon logs need roughly 10 to 14 GB each on a 16 GB machine.
+One process: 734 s for the Sysmon log (109,188 records). Ten processes (`iter_evtx_batches`):
+45 s for the same file, with identical records.
