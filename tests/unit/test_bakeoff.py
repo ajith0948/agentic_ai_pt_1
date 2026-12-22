@@ -28,7 +28,7 @@ from warden.llm.providers import OLLAMA_BASE_URL
 from warden.llm.router import ProviderError
 from warden.models.alerts import Alert
 from warden.models.bakeoff import BakeoffRow
-from warden.models.bench_v2 import BenchV2Item
+from warden.models.bench_v2 import BakeoffWarmup, BenchV2Item
 from warden.models.config_models import CandidateRoute, ModelRoute
 from warden.models.events import FieldValue, NormalizedEvent, Tier
 from warden.models.evidence import KBChunk
@@ -171,8 +171,9 @@ def _clock(durations: Sequence[float]) -> Any:
 def test_rates_times_errors_and_vram_are_computed_per_candidate(ctx: BenchContext) -> None:
     model = _Scripted(
         {
-            "good:test": [_verdict()] * 4,
+            "good:test": [_verdict()] * 5,  # the first one is the warm-up
             "poor:test": [
+                "not json",  # warm-up: neither rated nor timed
                 _verdict(),
                 "thinking... not json",
                 _verdict("attack:T9999:0"),  # hallucinated chunk id
@@ -180,14 +181,20 @@ def test_rates_times_errors_and_vram_are_computed_per_candidate(ctx: BenchContex
             ],
         }
     )
+    warmups: list[BakeoffWarmup] = []
     rows = run_bakeoff(
         ctx,
         [_item(f"a{n}") for n in range(1, 5)],
         [_candidate("good"), _candidate("poor")],
         invoke=model,
         vram_probe={"good:test": 5000, "poor:test": None}.get,
-        clock=_clock([1, 2, 3, 10, 4, 4, 4, 4]),
+        clock=_clock([90, 1, 2, 3, 10, 80, 4, 4, 4, 4]),
+        on_warmup=warmups.append,
     )
+    assert warmups == [
+        BakeoffWarmup(name="good", seconds=90, answered=True),
+        BakeoffWarmup(name="poor", seconds=80, answered=True),
+    ]
     assert rows == [
         BakeoffRow(
             name="good",
@@ -201,15 +208,33 @@ def test_rates_times_errors_and_vram_are_computed_per_candidate(ctx: BenchContex
             name="poor", schema_valid_rate=0.25, median_s=4, p95_s=4, vram_mb=None, errors=1
         ),
     ]
-    assert len(model.routes) == 8  # one call per alert: no retries, no cache
+    assert len(model.routes) == 10  # the warm-up and one call per alert: no retries, no cache
     # the v1 adjudicator prompt, with a handle and the tagged technique's chunk
     assert "You are the Adjudicator" in model.prompts[0]
     assert "attack:T1595.002:0" in model.prompts[0]
     assert "$F1" in model.prompts[0]
 
 
+def test_a_failed_warm_up_is_reported_and_not_counted(
+    ctx: BenchContext, capsys: pytest.CaptureFixture[str]
+) -> None:
+    model = _Scripted({"m:test": [ProviderError(None, "cold"), _verdict()]})
+    (row,) = run_bakeoff(
+        ctx,
+        [_item("a1")],
+        [_candidate("m")],
+        invoke=model,
+        vram_probe=lambda _: None,
+        clock=_clock([60, 2]),
+    )
+    assert (row.schema_valid_rate, row.errors, row.median_s, row.p95_s) == (1.0, 0, 2, 2)
+    out = capsys.readouterr().out
+    assert "warm-up m: 60.0 s" in out
+    assert "no reply" in out
+
+
 def test_only_dev_items_are_probed_and_limit_applies(ctx: BenchContext) -> None:
-    model = _Scripted({"m:test": [_verdict()] * 2})
+    model = _Scripted({"m:test": [_verdict()] * 3})
     items = [_item("never", "test"), _item("a1"), _item("never", "test_ood"), _item("a2")]
     rows = run_bakeoff(
         ctx,
@@ -219,7 +244,7 @@ def test_only_dev_items_are_probed_and_limit_applies(ctx: BenchContext) -> None:
         invoke=model,
         vram_probe=lambda _: None,
     )
-    assert len(model.routes) == 2
+    assert len(model.routes) == 3
     assert rows[0].schema_valid_rate == 1.0
 
 
@@ -258,7 +283,7 @@ def test_hostile_replies_count_as_invalid_without_raising(ctx: BenchContext, rep
         ctx,
         [_item("a1")],
         [_candidate("m")],
-        invoke=_Scripted({"m:test": [reply]}),
+        invoke=_Scripted({"m:test": [reply, reply]}),
         vram_probe=lambda _: None,
     )
     assert (row.schema_valid_rate, row.errors) == (0.0, 0)

@@ -14,6 +14,7 @@ from pathlib import Path
 import pytest
 
 from warden.ingest.event_store import EventStore, sigma_name
+from warden.models.alerts import Alert
 from warden.models.events import FieldValue, NormalizedEvent, Tier
 from warden.siem.local import LocalSiem
 
@@ -260,3 +261,69 @@ def test_host_window_query_is_under_200_ms_on_100k_events(store: EventStore) -> 
     elapsed = time.perf_counter() - started
     assert hits
     assert elapsed < 0.2, f"host+window query took {elapsed:.3f}s"
+
+
+def _alert(alert_id: str, *, minutes: int) -> Alert:
+    when = datetime(2026, 10, 3, 12, 0, tzinfo=UTC) + timedelta(minutes=minutes)
+    return Alert(
+        alert_id=alert_id,
+        rule_id="r",
+        rule_title="title",
+        rule_level="medium",
+        rule_tags=[],
+        family="web",
+        host="h1",
+        first_seen=when,
+        last_seen=when,
+        trigger_event_ids=[f"a.log:{minutes}"],
+        context_event_ids=[],
+    )
+
+
+def _corrupt(store: EventStore, alert_id: str) -> None:
+    with store.connect() as db:
+        db.execute("UPDATE alerts SET payload = '{' WHERE alert_id = ?", (alert_id,))
+
+
+def test_iter_alerts_yields_in_load_order_and_skips_rows_without_a_payload(
+    store: EventStore,
+) -> None:
+    store.store_alerts([_alert("c", minutes=1), _alert("b", minutes=2), _alert("a", minutes=2)])
+    store.record_alert(alert_id="bare", rule_id="r", host="h1", created=datetime.now(UTC))
+
+    assert [alert.alert_id for alert in store.iter_alerts()] == ["c", "a", "b"]
+    assert list(store.iter_alerts()) == store.load_alerts()
+    assert store.alert_ids() == ["c", "a", "b"]
+
+
+def test_iter_alerts_keeps_only_the_asked_ids_in_the_same_order(store: EventStore) -> None:
+    store.store_alerts([_alert(name, minutes=n) for n, name in enumerate("abcd")])
+
+    assert [a.alert_id for a in store.iter_alerts({"d", "b", "unknown"})] == ["b", "d"]
+    assert list(store.iter_alerts(set())) == []
+
+
+def test_iter_alerts_reads_one_alert_at_a_time(store: EventStore) -> None:
+    store.store_alerts([_alert("a", minutes=0), _alert("b", minutes=1)])
+    _corrupt(store, "b")
+
+    alerts = store.iter_alerts()
+
+    assert next(alerts).alert_id == "a"  # the second payload has not been parsed yet
+    with pytest.raises(ValueError, match="Invalid JSON"):
+        next(alerts)
+
+
+def test_iter_alerts_locks_nothing_between_two_alerts_and_refuses_a_vanished_one(
+    store: EventStore,
+) -> None:
+    store.store_alerts([_alert(name, minutes=n) for n, name in enumerate("abc")])
+    alerts = store.iter_alerts()
+    next(alerts)
+
+    with store.connect() as db:
+        db.execute("PRAGMA busy_timeout = 0")
+        db.execute("DELETE FROM alerts WHERE alert_id = 'b'")
+
+    with pytest.raises(ValueError, match="removed"):
+        next(alerts)

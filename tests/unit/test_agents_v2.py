@@ -20,6 +20,7 @@ from pydantic import BaseModel
 from tenacity import wait_none
 
 from warden.agents import proposer as proposer_module
+from warden.agents.judge import _action_targets
 from warden.governance.audit_ledger import AuditLedger
 from warden.graph.build import build_graph
 from warden.graph.routing import route_challenge, route_judge, route_retrieved, route_verification
@@ -437,6 +438,13 @@ def test_the_judge_actions_act_on_the_cases_own_handles(tmp_path: Path) -> None:
     assert [(a.action, a.target_handle) for a in actions] == [("isolate_host", "$H1")]
 
 
+def test_a_host_no_event_holds_is_no_action_target(tmp_path: Path) -> None:
+    # The approval page names a target from the case's handles, and this host is not one of them.
+    state = Run(tmp_path, MALICIOUS).state
+    assert _action_targets(state)["isolate_host"] == "$H1"
+    assert "isolate_host" not in _action_targets({**state, "events": [], "handles": {}})
+
+
 def test_an_unknown_option_is_retried_with_the_codes_and_then_needs_a_human(
     tmp_path: Path,
 ) -> None:
@@ -743,6 +751,58 @@ def test_the_v2_state_survives_the_runners_checkpointer(tmp_path: Path) -> None:
 
     for key in ("run_config", "claim_menu", "proposal", "challenge", "judgement", "facts"):
         assert stored[key] == run.state[key], key
+
+
+def _other_rule_on_the_same_host() -> Alert:
+    return Alert(
+        alert_id="alert-v2-2",
+        rule_id="another-rule",
+        rule_title="Another rule",
+        rule_level="low",
+        rule_tags=["attack.discovery"],
+        family=FAMILY,
+        host=HOST,
+        first_seen=BASE,
+        last_seen=BASE,
+        trigger_event_ids=[],
+        context_event_ids=[],
+    )
+
+
+def _rules_on_entity(run: Run) -> str | int:
+    return next(f.value for f in run.state["facts"] if f.name == "distinct_rules_on_entity")
+
+
+@pytest.mark.parametrize("given", [[], [_other_rule_on_the_same_host()]], ids=["none", "one"])
+def test_supplied_neighbours_replace_the_stores_alerts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, given: list[Alert]
+) -> None:
+    def never(_store: EventStore) -> list[Alert]:
+        raise AssertionError("the whole store was read")
+
+    monkeypatch.setattr(EventStore, "load_alerts", never)
+    run = Run(tmp_path, BENIGN, configurable={"neighbours": given})
+    alone = Run(tmp_path / "alone", BENIGN, configurable={"neighbours": []})
+
+    assert run.state["errors"] == []
+    assert (_rules_on_entity(run) == _rules_on_entity(alone)) is (not given)
+
+
+def test_without_supplied_neighbours_the_live_path_reads_the_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read: list[int] = []
+    original = EventStore.load_alerts
+
+    def spy(store: EventStore) -> list[Alert]:
+        read.append(1)
+        return original(store)
+
+    monkeypatch.setattr(EventStore, "load_alerts", spy)
+    run = Run(tmp_path, BENIGN)
+
+    assert run.state["errors"] == []
+    assert read
 
 
 # ------------------------------------------------------------------------------- routing and config

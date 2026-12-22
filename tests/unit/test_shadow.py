@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import csv
 import gzip
+import json
 import os
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from test_bench_train import _real_alerts, _train, _train_portable, _windows
 from typer.testing import CliRunner
 
 from warden.cli import app
-from warden.detection.risk_score import RiskConfigError
+from warden.detection.risk_score import RiskConfigError, load_weights
+from warden.eval import shadow
 from warden.eval.shadow import (
     SHEET_COLUMNS,
     ShadowError,
@@ -22,7 +25,10 @@ from warden.eval.shadow import (
     score_shadow,
     stratified_sample,
 )
+from warden.ingest.event_store import EventStore
+from warden.ml import alert_model as am
 from warden.models.alerts import Alert
+from warden.models.facts import AlertFacts
 from warden.paths import get_paths
 
 SECRET = "zz-raw-marker"
@@ -310,3 +316,142 @@ def test_cli_run_and_score(tmp_data_dir: Path, tmp_path: Path, logs: Path) -> No
         app, ["shadow", "score", "--run", "../x", "--a", str(sheet), "--b", str(sheet)]
     )
     assert result.exit_code == 1
+
+
+# --- the ml and facts columns ----------------------------------------------------------------
+
+AGENT = "zz-agent-marker"
+
+
+def _access_log(path: Path) -> None:
+    lines = []
+    for i, uri in enumerate(("/admin/x", "/shop?id=1+union+select+1,2", "/a/../../etc/passwd")):
+        for agent in ("sqlmap/1.7", AGENT):
+            lines.append(
+                f"203.0.113.5 - - [03/Oct/2026:12:0{i}:01 +0000] "
+                f'"GET {uri} HTTP/1.1" 500 1 "-" "{agent}"'
+            )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
+@pytest.fixture
+def web_logs(tmp_path: Path) -> Path:
+    root = tmp_path / "weblogs"
+    _access_log(root / "access.log")
+    _auth_log(root / "auth.log", buckets=1)
+    return root
+
+
+def _portable(data: Path) -> Path:
+    root, _ = _real_alerts(data.resolve())
+    _train_portable()
+    return root
+
+
+def _snapshot(root: Path) -> dict[str, tuple[int, int]]:
+    return {
+        p.relative_to(root).as_posix(): (p.stat().st_size, p.stat().st_mtime_ns)
+        for p in _files(root)
+    }
+
+
+def test_the_sheet_has_ml_and_facts_columns(tmp_data_dir: Path, logs: Path) -> None:
+    assert SHEET_COLUMNS.index("ml") == SHEET_COLUMNS.index("risk") + 1
+    assert "facts" in SHEET_COLUMNS
+    report = run_shadow(logs)  # nothing is trained: no probability, and no guess either
+    rows = _rows(report.sheet_path)
+    assert {row["ml"] for row in rows} == {"n/a"}
+    assert all("auth.session=ssh" in row["facts"] for row in rows)
+    assert report.ml == {}
+    assert any("ML" in note for note in report.notes)
+
+
+def test_web_alerts_get_a_probability_from_the_portable_model(
+    tmp_data_dir: Path, web_logs: Path
+) -> None:
+    root = _portable(tmp_data_dir)
+    before = _snapshot(root)
+    report = run_shadow(web_logs)
+    rows = _rows(report.sheet_path)
+    web = [row for row in rows if "web." in row["facts"]]
+    other = [row for row in rows if "web." not in row["facts"]]
+    assert web
+    assert other
+    threshold = am.load_chosen_model(root, variant="portable")[1].decision_threshold
+    for row in web:
+        found = report.ml[row["alert_id"]]
+        assert found.attack is (found.probability >= threshold)
+        assert row["ml"] == f"{found.probability:.2f} {'attack' if found.attack else 'benign'}"
+    # the portable model has nothing to read on a login alert, so it says nothing
+    assert {row["ml"] for row in other} == {"n/a"}
+    assert set(report.ml) == {row["alert_id"] for row in web}
+    text = report.sheet_path.read_text(encoding="utf-8-sig")
+    for marker in (AGENT, "passwd", SECRET):
+        assert marker not in text
+    assert _snapshot(root) == before
+    assert get_paths().data == tmp_data_dir.resolve()
+
+
+def test_an_evtx_alert_gets_the_windows_model(tmp_data_dir: Path) -> None:
+    root, items = _windows(tmp_data_dir.resolve())
+    for kind in ("logreg", "hgb"):
+        code, output = _train("--suite", "windows", "--kind", kind)
+        assert code == 0, output
+    store = EventStore(root / "warden.sqlite")
+    alerts = [a for i in items[:4] if (a := store.get_alert(i.alert_id)) is not None]
+    weights = load_weights(get_paths().config / "risk_score.yaml")
+    found = shadow._assess(alerts, alerts, store, weights, shadow._model_roots())
+    assert set(found.ml) == {a.alert_id for a in alerts}
+    model, _ = am.load_chosen_model(root)
+    assert {m.model_version for m in found.ml.values()} == {model.model_version}
+    assert all(found.facts[a.alert_id].startswith("process.") for a in alerts)
+
+
+def test_a_damaged_model_leaves_the_column_empty(tmp_data_dir: Path, web_logs: Path) -> None:
+    root = _portable(tmp_data_dir)
+    for path in (root / "ml").glob("alert_model_*portable.joblib"):
+        path.write_bytes(b"broken")
+    report = run_shadow(web_logs)
+    assert {row["ml"] for row in _rows(report.sheet_path)} == {"n/a"}
+    assert report.ml == {}
+    assert any("could not be used" in note for note in report.notes)
+
+
+def test_facts_that_cannot_be_built_do_not_stop_the_run(
+    tmp_data_dir: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: object, **kwargs: object) -> AlertFacts:
+        raise ValueError(SECRET)
+
+    monkeypatch.setattr("warden.ml.training_data.build_alert_facts", broken)
+    report = run_shadow(logs)
+    rows = _rows(report.sheet_path)
+    assert {(row["ml"], row["facts"]) for row in rows} == {("n/a", "n/a")}
+    assert SECRET not in "\n".join(report.notes)
+
+
+def test_score_gives_ml_accuracy_on_the_rows_it_judged(
+    tmp_data_dir: Path, tmp_path: Path, web_logs: Path
+) -> None:
+    _portable(tmp_data_dir)
+    report = run_shadow(web_logs)
+    labels = ["attack"] * len(report.sampled_ids)
+    sheet = _filled(report.sheet_path, tmp_path / "a.csv", labels)
+    score = score_shadow(report.run_id, sheet, sheet)
+    by_method = {row.method: row for row in score.accuracy}
+    assert set(by_method) == {"rules", "ml"}
+    assert by_method["ml"].n == len(report.ml) < by_method["rules"].n
+    assert by_method["ml"].correct == sum(m.attack for m in report.ml.values())
+
+
+def test_a_report_without_ml_can_still_be_scored(
+    tmp_data_dir: Path, tmp_path: Path, logs: Path
+) -> None:
+    report = run_shadow(logs, sample=3)
+    path = report.run_dir / "shadow_report.json"
+    old = json.loads(path.read_text(encoding="utf-8"))
+    del old["ml"]
+    path.write_text(json.dumps(old), encoding="utf-8")
+    sheet = _filled(report.sheet_path, tmp_path / "a.csv", ["attack"] * 3)
+    assert [r.method for r in score_shadow(report.run_id, sheet, sheet).accuracy] == ["rules"]

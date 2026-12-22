@@ -203,14 +203,16 @@ def extra_gather(state: TriageState, config: RunnableConfig) -> dict[str, Any]:
 
 def _action_targets(state: TriageState) -> dict[str, str]:
     """Action name -> the case's handle it would act on. The other catalogued actions act on an
-    indicator value, not on a handle, so they get no target and are not recommended."""
+    indicator value, not on a handle, so they get no target and are not recommended. Nor is a host
+    that no event of the case holds: the approval page could not name it."""
     scope = _scope(state)
+    known = state.get("handles", {})
     found = {
         "isolate_host": scope.handle_for("H", state["alert"].host),
         "disable_account": _trigger_handle(state, scope, USER_FIELD, "U"),
         "kill_process": _trigger_handle(state, scope, PROCESS_FIELD, "P"),
     }
-    return {name: handle for name, handle in found.items() if handle is not None}
+    return {name: handle for name, handle in found.items() if handle in known}
 
 
 @node("to_verdict")

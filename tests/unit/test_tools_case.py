@@ -58,6 +58,28 @@ def test_values_outside_the_case_have_no_handle(case_data_dir: Path) -> None:
     assert scope.handle_for("H", "OTHER-HOST") is None
 
 
+def test_an_alert_host_that_no_event_holds_gets_the_next_free_handle(case_data_dir: Path) -> None:
+    store = _store(case_data_dir)
+    known = load_case_scope(store, CASE_ID)
+    alert = known.alert.model_copy(update={"host": "web-01"})
+    events = store.normalized_events([*alert.trigger_event_ids, *alert.context_event_ids])
+    scope = scope_from_events(CASE_ID, alert, events)
+    hosts = [handle for handle in known.values if handle.startswith("$H")]
+    assert _handle(scope, "H", "web-01") == f"$H{len(hosts) + 1}"
+    assert resolve(scope, f"$H{len(hosts) + 1}", "H") == "web-01"
+    # Every handle the events give keeps its meaning, or an evidence reference would change.
+    assert {h: scope.values[h] for h in known.values} == known.values
+
+
+def test_an_alert_without_a_host_gets_no_host_handle(case_data_dir: Path) -> None:
+    store = _store(case_data_dir)
+    known = load_case_scope(store, CASE_ID)
+    alert = known.alert.model_copy(update={"host": ""})
+    scope = scope_from_events(CASE_ID, alert, [])
+    assert scope.values == {}
+    assert scope.handle_for("H", "") is None
+
+
 def test_an_unknown_case_is_refused(case_data_dir: Path) -> None:
     with pytest.raises(ToolRefusedError, match="no case"):
         load_case_scope(_store(case_data_dir), "case-404")

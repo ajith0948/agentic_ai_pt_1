@@ -36,7 +36,7 @@ from sklearn.frozen import FrozenEstimator
 from sklearn.linear_model import LogisticRegression
 from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import OneHotEncoder
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
 # scikit-learn's own handle on the BLAS thread pools: threadpoolctl is not a dependency of ours.
 from sklearn.utils.parallel import _get_threadpool_controller
@@ -53,10 +53,12 @@ from warden.models.ml import (
     MLAlertScore,
     ModelCard,
     ModelCardEntry,
+    ModelChoice,
     ModelKind,
     ModelVariant,
     TrainingSplit,
     TrainingSuite,
+    TransferCheck,
 )
 
 __all__ = [
@@ -66,14 +68,17 @@ __all__ = [
     "TrainedAlertModel",
     "Variant",
     "calibrate",
+    "choose_model",
     "cross_validate_grouped",
     "cross_validate_stratified",
     "evaluate_dev",
     "load_alert_model",
+    "load_chosen_model",
     "load_novelty",
     "reference_rows",
     "save_alert_model",
     "save_novelty",
+    "save_transfer",
     "score_alerts",
     "shortcut_probe",
     "strongest_features",
@@ -609,18 +614,28 @@ def threshold_metrics(
 # --- shortcut probe ----------------------------------------------------------------------------
 
 
-def shortcut_probe(env_frame: pd.DataFrame, labels: Sequence[str], groups: Sequence[str]) -> float:
-    """Grouped out-of-fold balanced accuracy of a `logreg` on the banned columns alone.
+def shortcut_probe(
+    env_frame: pd.DataFrame,
+    labels: Sequence[str],
+    groups: Sequence[str],
+    *,
+    numeric: bool = False,
+) -> float:
+    """Grouped out-of-fold balanced accuracy of a `logreg` on the given columns alone.
 
     Every column is read as categories: a port or an hour is a name here, not a quantity. Above
-    0.60 the environment leaks the label (ARCHITECTURE §17.5).
+    0.60 the environment leaks the label (ARCHITECTURE §17.5). ``numeric`` reads them as numbers
+    instead, for a score, whose values hardly ever repeat.
     """
     y = _check_labels(labels, len(env_frame))
     if len(groups) != len(env_frame):
         raise AlertModelError("groups differ in length from the frame")
     if env_frame.shape[1] == 0:
         raise AlertModelError("the probe frame has no columns")
-    values = env_frame.astype(object).fillna("").astype(str).to_numpy()
+    if numeric:
+        values = env_frame.to_numpy(dtype=float)
+    else:
+        values = env_frame.astype(object).fillna("").astype(str).to_numpy()
     _, splits = _folds(y, np.array(groups, dtype=str), 5)
     predicted = np.full(len(y), -1)
     for train, test in splits:
@@ -628,7 +643,9 @@ def shortcut_probe(env_frame: pd.DataFrame, labels: Sequence[str], groups: Seque
             continue
         pipeline = Pipeline(
             [
-                ("onehot", OneHotEncoder(handle_unknown="ignore")),
+                ("scale", StandardScaler())
+                if numeric
+                else ("onehot", OneHotEncoder(handle_unknown="ignore")),
                 ("logreg", LogisticRegression(class_weight="balanced", max_iter=2000)),
             ]
         )
@@ -741,6 +758,63 @@ def _replace(path: Path, content: bytes) -> None:
     os.replace(temporary, path)
 
 
+def _write_card(path: Path, card: ModelCard) -> None:
+    _replace(path, card.model_dump_json(indent=2).encode("utf-8"))
+
+
+def _choice_key(variant: Variant | None) -> Literal["default", "full", "portable"]:
+    if variant is None:
+        return "default"
+    if variant not in get_args(ModelVariant):
+        raise AlertModelError("unknown model variant")
+    return variant
+
+
+def choose_model(suite_root: Path, *, variant: Variant | None = None) -> ModelChoice | None:
+    """Choose the kind of one variant by grouped cross-validation F1 and record it in the card.
+
+    None, and no recorded choice, unless every kind is there and was cross-validated on the very
+    same data: a number from another feature set says nothing about this one.
+    """
+    name = _choice_key(variant)
+    path = suite_root.resolve() / "ml" / _CARD_NAME
+    card = _read_card(path)
+    scores: dict[ModelKind, float | None] = {}
+    data: set[str] = set()
+    for kind in get_args(ModelKind):
+        entry = card.models.get(_key(kind, variant))
+        reports = [] if entry is None else [r for r in entry.cv_report if r.scheme == "grouped"]
+        if reports:
+            scores[kind] = reports[0].f1
+            data.add(reports[0].data_sha256)
+    chosen = {key: value for key, value in card.chosen.items() if key != name}
+    choice = None
+    usable = [(f1, kind) for kind, f1 in scores.items() if f1 is not None]
+    if len(scores) == len(get_args(ModelKind)) and len(data) == 1 and usable:
+        # `max` keeps the first of a tie, and the kinds are listed simplest first.
+        _, best = max(usable, key=lambda item: item[0])
+        listed = ", ".join(
+            f"{kind} {'n/a' if f1 is None else format(f1, '.4f')}" for kind, f1 in scores.items()
+        )
+        reason = (
+            f"highest F1 of grouped cross-validation on dev at p = 0.5 ({listed}); "
+            "a tie goes to logreg"
+        )
+        choice = ModelChoice(kind=best, reason=reason, cv_f1=scores)
+        chosen[name] = choice
+    _write_card(path, card.model_copy(update={"chosen": chosen}))
+    return choice
+
+
+def save_transfer(suite_root: Path, check: TransferCheck) -> Path:
+    """Record a transfer check in the model card."""
+    path = suite_root.resolve() / "ml" / _CARD_NAME
+    card = _read_card(path)
+    transfer = {**card.transfer, check.suite: check}
+    _write_card(path, card.model_copy(update={"transfer": transfer}))
+    return path
+
+
 def save_alert_model(
     model: CalibratedAlertModel,
     suite_root: Path,
@@ -757,7 +831,11 @@ def save_alert_model(
     directory = suite_root.resolve() / "ml"
     card_path = directory / _CARD_NAME
     # A damaged card raises here, before anything is written over.
-    entries = dict(_read_card(card_path).models) if card_path.exists() else {}
+    card = _read_card(card_path) if card_path.exists() else ModelCard(models={})
+    entries = dict(card.models)
+    # A choice made before this model was saved, and what was measured with it, is stale.
+    chosen = {name: c for name, c in card.chosen.items() if name != _choice_key(variant)}
+    transfer = {} if variant == "portable" else dict(card.transfer)
     buffer = io.BytesIO()
     joblib.dump(model, buffer)
     content = buffer.getvalue()
@@ -780,7 +858,7 @@ def save_alert_model(
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"alert_model_{key}.joblib"
     _replace(path, content)
-    _replace(card_path, ModelCard(models=entries).model_dump_json(indent=2).encode("utf-8"))
+    _write_card(card_path, ModelCard(models=entries, chosen=chosen, transfer=transfer))
     return path
 
 
@@ -808,6 +886,17 @@ def load_alert_model(
     if not isinstance(model, CalibratedAlertModel) or model.model_version != entry.model_version:
         raise AlertModelError("the model file does not hold the model of the card")
     return model, entry
+
+
+def load_chosen_model(
+    suite_root: Path, *, variant: Variant | None = None
+) -> tuple[CalibratedAlertModel, ModelCardEntry]:
+    """The model of the kind chosen for this variant (None on `windows`)."""
+    card = _read_card(suite_root.resolve() / "ml" / _CARD_NAME)
+    choice = card.chosen.get(_choice_key(variant))
+    if choice is None:
+        raise AlertModelError("the model card has no chosen model: train every kind first")
+    return load_alert_model(suite_root, choice.kind, variant=variant)
 
 
 def _novelty_path(suite_root: Path, variant: Variant | None) -> Path:

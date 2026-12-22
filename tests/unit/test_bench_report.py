@@ -6,7 +6,8 @@ import csv
 import json
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+import tracemalloc
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -516,6 +517,57 @@ def test_log_suites_report_counts_only(project: Project, suite: Suite, split: st
     assert "benign load" in body
     for word in ("accuracy", "f1", "precision"):
         assert word not in body
+
+
+def test_report_never_loads_every_stored_alert(
+    project: Project, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(self: EventStore) -> list[Alert]:
+        raise AssertionError("the report loaded every alert")
+
+    add_real_alerts(project)
+    add_log_suite(project, "real_web", "test_real")
+    project.results("real_web", "hybrid", "test_real", {"w1": "attack", "w2": None, "w3": "benign"})
+    monkeypatch.setattr(EventStore, "load_alerts", refuse)
+
+    measured, _ = project.build()
+
+    split = measured.suites["real_web"].test
+    assert split is not None
+    assert split.step_coverage
+    assert split.methods["hybrid"].days
+
+
+def test_report_memory_does_not_grow_with_the_stored_alerts(project: Project) -> None:
+    log = "orgy/log/home/a-virtual-host/logs/a-virtual-host.access_log"
+    # No id is in two alerts: the JSON parser shares repeated strings, which would hide a leak.
+    triggers = [tuple(f"{log}:{n * 2000 + i}" for i in range(2000)) for n in range(40)]
+    project.suite(
+        "real_web",
+        [
+            Row(f"big-{n:02d}", "unlabelled", "test_real", triggers=t)
+            for n, t in enumerate(triggers)
+        ],
+    )
+    project.event_labels("real_web", [(t[0], log, "scan") for t in triggers])
+    del triggers
+    store = EventStore(project.bench("real_web").parent / "warden.sqlite")
+
+    def peak(work: Callable[[], object]) -> int:
+        tracemalloc.start()
+        try:
+            work()
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    held = peak(store.load_alerts)
+    used = peak(project.build)
+
+    found = json.loads((project.out / "summary.json").read_text(encoding="utf-8"))
+    (step,) = found["suites"]["real_web"]["test"]["step_coverage"]
+    assert (step["labelled_lines"], step["alerts"]) == (40, 40)
+    assert used < held / 3, (used, held)
 
 
 def test_real_web_has_alerts_per_day(project: Project) -> None:

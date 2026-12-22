@@ -1537,6 +1537,11 @@ def test_ml_detection_page_shows_the_real_trained_model_and_scores_a_real_alert(
     assert metrics["Alerts with an ML-flagged event"] == "1"
     assert metrics["Alerts scored"] == "1"
     assert any("Detected" in e.label for e in at.expander)
+    # The score is named "ML risk score" and is never presented as a probability (V3.5).
+    assert "ML risk score" in at.dataframe[0].value.columns
+    assert any("ML risk score" in s.value for s in at.subheader)
+    assert any("not a probability of attack" in c.value for c in at.caption)
+    assert any("not a probability of attack" in i.value for i in at.info)
 
 
 # --- Combined Results page (WARDEN -- Complete the Three Core Detection Methods, Phase 4) ------

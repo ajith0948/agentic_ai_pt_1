@@ -1,9 +1,10 @@
 """Shadow run over the user's own logs, and the two-reviewer score (ARCHITECTURE §17.9).
 
 The logs are private and untrusted. The run loads them into its own data directory
-``data/shadow/<run_id>/``, runs the detection rules and writes a review sheet. It calls no model,
-takes no response action and opens no network connection. No raw log text goes into the sheet's
-summary, and no cell can be run as a spreadsheet formula.
+``data/shadow/<run_id>/``, runs the detection rules and writes a review sheet. It calls no
+language model, takes no response action and opens no network connection. The typed facts and, if
+a local alert model is trained, its probability are added to the sheet. No raw log text goes into
+the sheet's summary or facts, and no cell can be run as a spreadsheet formula.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import secrets
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from warden.detection.families import load_families
 from warden.detection.risk_score import load_weights, neighbours_of, score_alert
 from warden.detection.sigma_runner import load_rules
 from warden.eval.labeling import LabelingError, cohens_kappa
+from warden.facts.build import flatten
 from warden.ingest.event_store import EventStore
 from warden.ingest.loaders.apache_loader import iter_apache_batches
 from warden.ingest.loaders.evtx_loader import load_evtx
@@ -35,10 +37,20 @@ from warden.ingest.loaders.ssh_loader import iter_ssh_batches
 from warden.ingest.normalize import normalise_records
 from warden.ingest.provenance import load_provenance
 from warden.ingest.records import LoadResult
+from warden.ml import alert_model as am
+from warden.ml import training_data as td
+from warden.ml.train import TrainedModel
 from warden.models.alerts import Alert
 from warden.models.config_models import ProvenanceConfig
+from warden.models.ml import ModelVariant, TrainingSuite
 from warden.models.risk import RiskWeights
-from warden.models.shadow import MethodAccuracy, ShadowFile, ShadowReport, ShadowScore
+from warden.models.shadow import (
+    MethodAccuracy,
+    ShadowFile,
+    ShadowML,
+    ShadowReport,
+    ShadowScore,
+)
 from warden.paths import get_paths, reset_caches
 
 SHEET_NAME = "review_sheet.csv"
@@ -48,9 +60,11 @@ SHEET_COLUMNS = (
     "rule_title",
     "level",
     "risk",  # rule risk score, 0 to 1 (ARCHITECTURE §17.4)
+    "ml",  # "0.83 attack": the alert model's probability and side of its threshold, or "n/a"
     "host",
     "first_seen",
     "summary",
+    "facts",  # typed facts (§17.3): closed vocabulary, no log text
     "reviewer_label",
     "note",
 )
@@ -221,8 +235,115 @@ def _risks(
     }
 
 
+# --- facts and the alert model --------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Assessment:
+    facts: dict[str, str]  # alert id to its facts as one cell
+    ml: dict[str, ShadowML]
+    notes: list[str]
+
+
+@dataclass(frozen=True)
+class _Scorer:
+    model: am.CalibratedAlertModel
+    threshold: float
+    novelty: TrainedModel
+    suite: TrainingSuite
+    variant: ModelVariant | None
+
+
+def _model_roots() -> dict[TrainingSuite, Path]:
+    """Where the trained models are. Ask before the run switches its data directory."""
+    root = get_paths().bench_v2_root.resolve()
+    return {"windows": root / "windows", "real_alerts": root / "real_alerts"}
+
+
+def _scorer(suite: TrainingSuite, root: Path) -> _Scorer:
+    """The chosen model of ``suite``, only read: `portable` for the web one."""
+    variant: ModelVariant | None = None if suite == "windows" else "portable"
+    td.read_only_ml_dir(root)
+    model, entry = am.load_chosen_model(root, variant=variant)
+    novel = am.load_novelty(root, variant=variant)
+    return _Scorer(model, entry.decision_threshold, novel, suite, variant)
+
+
+def _assess(
+    picked: Sequence[Alert],
+    alerts: Sequence[Alert],
+    store: EventStore,
+    weights: RiskWeights,
+    roots: dict[TrainingSuite, Path],
+) -> _Assessment:
+    """Facts and probability of each sampled alert, built as in training.
+
+    EVTX alerts get the `windows` model, other alerts with a web request the `portable` web model.
+    An alert neither model can read, or any failure, leaves "n/a": never a guess.
+    """
+    facts: dict[str, str] = {}
+    scores: dict[str, ShadowML] = {}
+    scorers: dict[TrainingSuite, _Scorer | None] = {}
+    failures: Counter[str] = Counter()
+    for alert in picked:
+        try:
+            inputs = td.inputs_from_store(store, weights, [alert], pool=alerts)
+            found = inputs.facts[alert.alert_id]
+            items = (f"{i.group}.{i.name}={i.value}" for i in flatten(found))
+            facts[alert.alert_id] = "; ".join(dict.fromkeys(items))
+        except Exception as exc:  # untrusted events can break a reader in many ways
+            failures[f"facts could not be built ({type(exc).__name__})"] += 1
+            continue
+        sources = {event.source for event in inputs.events[alert.alert_id]}
+        suite: TrainingSuite
+        if sources == {"evtx"}:
+            suite = "windows"
+        elif found.web is not None and "evtx" not in sources:
+            suite = "real_alerts"
+        else:
+            continue
+        if suite not in scorers:
+            try:
+                scorers[suite] = _scorer(suite, roots[suite])
+            except Exception as exc:  # no model, or one that cannot be trusted
+                scorers[suite] = None
+                failures[f"the {suite} models could not be used ({type(exc).__name__})"] += 1
+        scorer = scorers[suite]
+        if scorer is None:
+            continue
+        try:
+            frame = td.scoring_frame(
+                inputs, scorer.novelty, model_suite=scorer.suite, variant=scorer.variant
+            )
+            [score] = am.score_alerts(scorer.model, frame, [found])
+        except Exception as exc:
+            failures[f"an alert could not be scored ({type(exc).__name__})"] += 1
+            continue
+        scores[alert.alert_id] = ShadowML(
+            probability=score.probability,
+            attack=score.probability >= scorer.threshold,
+            model_version=score.model_version,
+        )
+    notes = [
+        "ML column: a local model's score, not a verdict. EVTX alerts get the windows model, web "
+        'requests the portable model of real_alerts; "n/a" means not scored.',
+        *(f"ML and facts: {what}; those cells are n/a" for what in sorted(failures)),
+    ]
+    return _Assessment(facts, scores, notes)
+
+
+def _ml_cell(score: ShadowML | None) -> str:
+    if score is None:
+        return "n/a"
+    return f"{score.probability:.2f} {'attack' if score.attack else 'benign'}"
+
+
 def _write_sheet(
-    path: Path, alerts: Sequence[Alert], risks: dict[str, float], store: EventStore
+    path: Path,
+    alerts: Sequence[Alert],
+    risks: dict[str, float],
+    store: EventStore,
+    found: _Assessment,
 ) -> None:
     # The byte order mark makes Excel read the file as UTF-8.
     with path.open("w", encoding="utf-8-sig", newline="") as handle:
@@ -234,9 +355,11 @@ def _write_sheet(
                 alert.rule_title,
                 alert.rule_level,
                 f"{risks[alert.alert_id]:.2f}",
+                _ml_cell(found.ml.get(alert.alert_id)),
                 alert.host,
                 alert.first_seen.isoformat(),
                 _summary(alert, store),
+                found.facts.get(alert.alert_id, "n/a"),
                 "",
                 "",
             )
@@ -277,7 +400,7 @@ def _data_dir(run_dir: Path) -> Iterator[None]:
 def _notes(files: Sequence[ShadowFile], events: int, rule_errors: Sequence[str]) -> list[str]:
     notes = [
         "The logs and this run directory are private data. Keep them on this machine.",
-        "No model was called and no response action was taken.",
+        "No language model was called and no response action was taken.",
     ]
     for file in files:
         if file.status != "loaded":
@@ -304,6 +427,7 @@ def run_shadow(logs_dir: Path, *, sample: int = 60, seed: int = 0) -> ShadowRepo
     run_id = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{secrets.token_hex(3)}"
     run_dir = root / run_id
     run_dir.mkdir(parents=True, exist_ok=False)
+    model_roots = _model_roots()
 
     with _data_dir(run_dir):
         paths = get_paths()
@@ -337,7 +461,8 @@ def run_shadow(logs_dir: Path, *, sample: int = 60, seed: int = 0) -> ShadowRepo
         store.store_alerts(detection.alerts)
         picked = stratified_sample(detection.alerts, sample=sample, seed=seed)
         sheet = run_dir / SHEET_NAME
-        _write_sheet(sheet, picked, _risks(picked, detection.alerts, weights), store)
+        found = _assess(picked, detection.alerts, store, weights, model_roots)
+        _write_sheet(sheet, picked, _risks(picked, detection.alerts, weights), store, found)
 
         events = store.count()
         rule_errors = [
@@ -356,7 +481,8 @@ def run_shadow(logs_dir: Path, *, sample: int = 60, seed: int = 0) -> ShadowRepo
             sampled_by_level=dict(Counter(a.rule_level for a in picked)),
             sampled_ids=[a.alert_id for a in picked],
             rule_errors=rule_errors,
-            notes=[*_notes(files, events, rule_errors), *notes],
+            notes=[*_notes(files, events, rule_errors), *notes, *found.notes],
+            ml=found.ml,
         )
         # Written last: a run without this file did not finish and cannot be scored.
         (run_dir / REPORT_NAME).write_text(report.model_dump_json(indent=2), encoding="utf-8")
@@ -435,6 +561,19 @@ def score_shadow(run_id: str, sheet_a: Path, sheet_b: Path) -> ShadowScore:
         correct=correct,
         accuracy=correct / len(agreed) if agreed else None,
     )
+    accuracy = [rules]
+    if report.ml:
+        # Only the agreed rows that the model could score.
+        judged = [(report.ml[i].attack, a[i]) for i in compared if a[i] == b[i] and i in report.ml]
+        right = sum(attack == (label == "attack") for attack, label in judged)
+        accuracy.append(
+            MethodAccuracy(
+                method="ml",
+                n=len(judged),
+                correct=right,
+                accuracy=right / len(judged) if judged else None,
+            )
+        )
     return ShadowScore(
         run_id=run_id,
         n_rows=len(report.sampled_ids),
@@ -443,5 +582,5 @@ def score_shadow(run_id: str, sheet_a: Path, sheet_b: Path) -> ShadowScore:
         n_agreed=len(agreed),
         kappa=kappa,
         kappa_reason=reason,
-        accuracy=[rules],
+        accuracy=accuracy,
     )

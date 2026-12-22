@@ -68,6 +68,12 @@ def test_a_handle_argument_contributes_its_own_tier() -> None:
     assert tier is Tier.T0
 
 
+def test_a_handle_the_case_fields_do_not_hold_is_never_trusted() -> None:
+    # The alert's own host can have a handle that no event field carries (``scope_from_events``).
+    step = _step("assets.lookup_host", {"case_id": CASE_ID, "host": "$H7"})
+    assert step_provenance(step, HANDLE_TIERS, IOCS_BY_VALUE) == ([], Tier.T2)
+
+
 def test_an_ioc_argument_contributes_its_source_handles_tier() -> None:
     step = _step("intel.virustotal_ip", {"value": "203.0.113.50"})
     handles, tier = step_provenance(step, HANDLE_TIERS, IOCS_BY_VALUE)

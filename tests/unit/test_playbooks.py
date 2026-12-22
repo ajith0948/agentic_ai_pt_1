@@ -499,16 +499,30 @@ def test_auth_brute_force_alert_host_resolves_against_a_real_ssh_sourced_case(
     ]
 
 
-def test_auth_brute_force_alert_host_raises_cleanly_without_a_host_field(
+def test_the_alert_host_resolves_when_no_event_field_holds_it(
     auth_brute_force: LoadedPlaybook,
 ) -> None:
-    # The original bug shape, reproduced directly: a case whose events carry no "host" field (as
-    # every SSH-sourced case did before the loader fix) must still fail closed with a clean
-    # PlaybookError -- never a crash, a skipped evidence step, or a bypassed safety gate.
+    # An access log has no host field, so the host is known from the alert record alone.
     trigger = _ssh_event("ssh:0", with_host_field=False)
     alert = _ssh_alert(trigger.event_id)
+    plan = _resolve(
+        auth_brute_force, scope_from_events(SSH_CASE_ID, alert, [trigger]), [trigger], []
+    )
+    assert _args_for(plan, "siem.search_events") == [
+        {"case_id": SSH_CASE_ID, "host": "$H1", "window_minutes": 15}
+    ]
+    assert SSH_HOST not in plan.model_dump_json()
+
+
+def test_auth_brute_force_alert_host_raises_cleanly_when_the_alert_names_no_host(
+    auth_brute_force: LoadedPlaybook,
+) -> None:
+    # A case with no host at all must still fail closed with a clean PlaybookError -- never a
+    # crash, a skipped evidence step, or a bypassed safety gate.
+    trigger = _ssh_event("ssh:0", with_host_field=False)
+    alert = _ssh_alert(trigger.event_id).model_copy(update={"host": ""})
     scope = scope_from_events(SSH_CASE_ID, alert, [trigger])
-    assert scope.handle_for("H", SSH_HOST) is None
+    assert scope.handle_for("H", "") is None
     with pytest.raises(PlaybookError, match=r"\$alert\.host does not resolve"):
         _resolve(auth_brute_force, scope, [trigger], [])
 

@@ -5,12 +5,14 @@ they are; only what a person reads changes."""
 
 from __future__ import annotations
 
+import ast
+from pathlib import Path
 from typing import get_args
 
 import pytest
 
 from warden.models.outcomes import MethodOutcome
-from warden.ui import theme
+from warden.ui import combined_view, components, ml_view, theme
 from warden.ui.combined_view import FinalVerdict
 
 _WORKFLOW_STATUSES = (
@@ -77,3 +79,47 @@ def test_an_unknown_id_is_humanised_not_hidden() -> None:
     assert theme.outcome_label("brand_new_state") == "Brand new state"
     assert theme.final_verdict_label("brand_new_state") == "Brand new state"
     assert theme.workflow_label("brand_new_state") == "Brand new state"
+
+
+# The only visible strings that may still say "anomaly": the method's own name and the training
+# parameter's meaning. Neither one names the score.
+_NOT_THE_SCORE = ("ML Anomaly Detection", "assumed anomalous fraction")
+
+
+def _visible_strings(path: str) -> list[str]:
+    """Every string literal of a module except docstrings."""
+    tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    docstrings = {
+        id(node.value)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+    }
+    return [
+        node.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and id(node) not in docstrings
+    ]
+
+
+@pytest.mark.parametrize("module", [components, combined_view, ml_view])
+def test_visible_text_calls_the_score_the_ml_risk_score(module: object) -> None:
+    offenders = []
+    for text in _visible_strings(str(module.__file__)):  # type: ignore[attr-defined]
+        for allowed in _NOT_THE_SCORE:
+            text = text.replace(allowed, "")
+        if "anomal" in text.lower():
+            offenders.append(text)
+    assert offenders == []
+
+
+def test_a_disagreement_is_explained_with_the_ml_risk_score() -> None:
+    verdict, explanation = combined_view._final_verdict(
+        multi_agent_outcome="detected",
+        ml_outcome="not_detected",
+        needs_human=False,
+        raw_verdict="malicious",
+    )
+    assert verdict == "inconclusive"
+    assert "ML risk score disagrees" in explanation

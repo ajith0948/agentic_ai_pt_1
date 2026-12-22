@@ -16,6 +16,7 @@ from collections import Counter, defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC
+from itertools import batched
 from pathlib import Path
 from typing import get_args
 
@@ -30,7 +31,6 @@ from warden.eval.metrics_v2 import binary_report, cluster_bootstrap_ci
 from warden.eval.stats import mcnemar_test
 from warden.facts.build import other_share
 from warden.ingest.event_store import EventStore
-from warden.models.alerts import Alert
 from warden.models.bench_v2 import (
     BenchV2Item,
     BenchV2Manifest,
@@ -130,6 +130,7 @@ _REVIEW_LABELS = ("attack", "benign", "unsure", "")
 _PARSE_FLOOR = 0.95
 _OTHER_CEILING = 0.40
 _NAME_WIDTH = 100
+_LOOKUP = 500  # bound parameters per query
 
 _Results = dict[str, dict[str, MethodResult]]  # method key -> alert id -> result
 
@@ -139,11 +140,19 @@ class ReportError(RuntimeError):
 
 
 @dataclass(frozen=True)
+class _AlertSummary:
+    """All the report keeps of a stored alert: a whole one can name tens of thousands of events."""
+
+    rule_title: str
+    day: str  # UTC date of ``first_seen``
+
+
+@dataclass(frozen=True)
 class _SuiteData:
     suite: Suite
     paths: WardenPaths  # data == the suite root
     manifest: BenchV2Manifest
-    alerts: dict[str, Alert] | None  # None: no store
+    alerts: dict[str, _AlertSummary] | None  # None: no store
 
 
 def _clean(text: str) -> str:
@@ -176,16 +185,21 @@ def _load_suite(paths: WardenPaths, suite: Suite) -> _SuiteData | None:
     ids = {item.alert_id for item in manifest.items}
     if manifest.suite != suite or len(ids) != len(manifest.items):
         raise ReportError(f"{suite}: the manifest is of another suite or lists an alert twice")
-    alerts: dict[str, Alert] | None = None
+    alerts: dict[str, _AlertSummary] | None = None
     if inside.warden_db.is_file():
+        differ = f"{suite}: the stored alerts and the manifest differ"
+        hashes = {item.alert_id: item.sha256 for item in manifest.items}
+        alerts = {}
         try:
-            alerts = {a.alert_id: a for a in EventStore(inside.warden_db).load_alerts()}
+            for alert in EventStore(inside.warden_db).iter_alerts(hashes):
+                if alert_sha256(alert) != hashes[alert.alert_id]:
+                    raise ReportError(differ)
+                day = alert.first_seen.astimezone(UTC).date().isoformat()
+                alerts[alert.alert_id] = _AlertSummary(rule_title=alert.rule_title, day=day)
         except (sqlite3.Error, ValueError, OSError) as exc:
             raise ReportError(f"{suite}: cannot read the store: {type(exc).__name__}") from None
-        for item in manifest.items:
-            alert = alerts.get(item.alert_id)
-            if alert is None or alert_sha256(alert) != item.sha256:
-                raise ReportError(f"{suite}: the stored alerts and the manifest differ")
+        if len(alerts) != len(hashes):
+            raise ReportError(differ)
     return _SuiteData(suite=suite, paths=inside, manifest=manifest, alerts=alerts)
 
 
@@ -418,19 +432,19 @@ def _step_coverage(
     data: _SuiteData, split_ids: set[str], results: _Results
 ) -> list[StepCoverage] | None:
     """Per labelled step: labelled lines, the alerts with a trigger event in it, and each run
-    method's decisions on them. The label file is read in one pass and not held.
+    method's decisions on them.
+
+    Labelled events and trigger ids can both run to millions, so neither is held: the labels go
+    to a temporary database on disk and the alerts are read one at a time.
     """
     path = data.paths.bench_dir / "event_labels.jsonl"
     if data.alerts is None or not path.is_file():
         return None
-    triggers: defaultdict[str, list[str]] = defaultdict(list)  # event id -> alert ids
-    for alert_id, alert in data.alerts.items():
-        if alert_id in split_ids:
-            for event_id in alert.trigger_event_ids:
-                triggers[event_id].append(alert_id)
     lines: Counter[tuple[str, str]] = Counter()  # (organisation, step)
     holding: defaultdict[tuple[str, str], set[str]] = defaultdict(set)
+    db = sqlite3.connect("")  # temporary, deleted on close
     try:
+        db.execute("CREATE TABLE labelled (event_id TEXT, organisation TEXT, step TEXT)")
         with path.open(encoding="utf-8") as handle:
             for line in handle:
                 row = EventLabel.model_validate_json(line)
@@ -438,9 +452,20 @@ def _step_coverage(
                 organisation = folder if data.suite == "real_web" else ""
                 for step in set(row.labels):
                     lines[organisation, step] += 1
-                    holding[organisation, step].update(triggers.get(row.event_id, ()))
-    except (OSError, ValueError) as exc:
-        raise ReportError(f"cannot read {path}: {type(exc).__name__}") from None
+                    db.execute(
+                        "INSERT INTO labelled VALUES (?, ?, ?)", (row.event_id, organisation, step)
+                    )
+        db.execute("CREATE INDEX labelled_event ON labelled (event_id)")
+        for alert in EventStore(data.paths.warden_db).iter_alerts(split_ids):
+            for chunk in batched(alert.trigger_event_ids, _LOOKUP):
+                marks = ", ".join("?" for _ in chunk)
+                query = f"SELECT organisation, step FROM labelled WHERE event_id IN ({marks})"  # noqa: S608
+                for organisation, step in db.execute(query, chunk):
+                    holding[organisation, step].add(alert.alert_id)
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        raise ReportError(f"{data.suite}: cannot match {path}: {type(exc).__name__}") from None
+    finally:
+        db.close()
     rows = []
     for (organisation, step), count in sorted(lines.items()):
         ids = sorted(holding[organisation, step])
@@ -462,7 +487,7 @@ def _days(data: _SuiteData, results: dict[str, MethodResult]) -> list[DayDecisio
         return []
     by_day: defaultdict[str, list[str]] = defaultdict(list)
     for alert_id in results:
-        by_day[data.alerts[alert_id].first_seen.astimezone(UTC).date().isoformat()].append(alert_id)
+        by_day[data.alerts[alert_id].day].append(alert_id)
     rows = []
     for day, ids in sorted(by_day.items()):
         found = _decisions(ids, results)

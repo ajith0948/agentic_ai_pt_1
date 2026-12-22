@@ -446,6 +446,87 @@ def test_the_model_card_names_training_suites_only(tmp_path: Path) -> None:
     assert not (tmp_path / "ml" / "alert_model_logreg.joblib").exists()
 
 
+# --- the chosen kind ----------------------------------------------------------------------------
+
+
+def _saved_card(root: Path) -> ModelCard:
+    return ModelCard.model_validate_json((root / "ml" / "model_card.json").read_bytes())
+
+
+def _set_f1(root: Path, values: dict[str, float | None]) -> None:
+    card = _saved_card(root)
+    models = {}
+    for key, entry in card.models.items():
+        report = entry.cv_report[0].model_copy(update={"f1": values[key]})
+        models[key] = entry.model_copy(update={"cv_report": [report]})
+    changed = card.model_copy(update={"models": models})
+    (root / "ml" / "model_card.json").write_text(changed.model_dump_json(), encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+    ("values", "kind"),
+    [
+        ({"logreg": 0.7, "hgb": 0.9}, "hgb"),
+        ({"logreg": 0.9, "hgb": 0.7}, "logreg"),
+        ({"logreg": 0.8, "hgb": 0.8}, "logreg"),  # a tie goes to the simpler model
+        ({"logreg": None, "hgb": 0.1}, "hgb"),
+    ],
+)
+def test_the_kind_with_the_higher_grouped_f1_is_chosen(
+    tmp_path: Path, values: dict[str, float | None], kind: str
+) -> None:
+    for name in KINDS:
+        _save(tmp_path, name)
+    _set_f1(tmp_path, values)
+    choice = am.choose_model(tmp_path)
+    assert choice is not None
+    assert choice.kind == kind
+    assert "grouped" in choice.reason
+    assert _saved_card(tmp_path).chosen == {"default": choice}
+    model, entry = am.load_chosen_model(tmp_path)
+    assert entry.kind == kind
+    assert model.base.kind == kind
+
+
+def test_no_choice_without_two_comparable_models(tmp_path: Path) -> None:
+    _save(tmp_path, "logreg", "portable")
+    assert am.choose_model(tmp_path, variant="portable") is None
+    with pytest.raises(ValueError, match="chosen"):
+        am.load_chosen_model(tmp_path, variant="portable")
+    _save(tmp_path, "hgb", "portable")
+    assert am.choose_model(tmp_path, variant="portable") is not None
+    with pytest.raises(ValueError, match="chosen"):
+        am.load_chosen_model(tmp_path, variant="full")
+
+    # Saving a model drops the choice made before it, for its variant only.
+    for name in KINDS:
+        _save(tmp_path, name, "full")
+    assert am.choose_model(tmp_path, variant="full") is not None
+    _save(tmp_path, "hgb", "portable")
+    assert set(_saved_card(tmp_path).chosen) == {"full"}
+
+    # Two kinds cross-validated on different data are not compared.
+    assert am.choose_model(tmp_path, variant="portable") is not None
+    card = _saved_card(tmp_path)
+    entry = card.models["hgb_portable"]
+    report = entry.cv_report[0].model_copy(update={"data_sha256": "f" * 64})
+    models = {**card.models, "hgb_portable": entry.model_copy(update={"cv_report": [report]})}
+    changed = card.model_copy(update={"models": models})
+    (tmp_path / "ml" / "model_card.json").write_text(changed.model_dump_json(), encoding="utf-8")
+    assert am.choose_model(tmp_path, variant="portable") is None
+    assert set(_saved_card(tmp_path).chosen) == {"full"}
+
+
+def test_a_numeric_probe_reads_a_score_as_a_number() -> None:
+    _, labels, _ = _data()
+    groups = [str(i) for i in range(len(labels))]
+    # One value per row, attacks above benign: no category ever repeats.
+    values = [(10 if y == "attack" else 0) + i / 1000 for i, y in enumerate(labels)]
+    frame = pd.DataFrame({"novelty_max": values})
+    assert am.shortcut_probe(frame, labels, groups) <= 0.6
+    assert am.shortcut_probe(frame, labels, groups, numeric=True) == pytest.approx(1.0)
+
+
 # --- the text SVD: same answer in little memory -------------------------------------------------
 
 

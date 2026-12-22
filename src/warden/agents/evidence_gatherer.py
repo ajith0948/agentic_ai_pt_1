@@ -26,6 +26,7 @@ after ``plan``; ``graph/runner.py`` assembles the live ``broker`` this node need
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 
@@ -41,6 +42,7 @@ from warden.models.state import InvestigationPlan, NodeError, PlannedStep, StepO
 from warden.tools.broker import ToolBroker
 from warden.tools.playbooks import run_plan
 
+_ENTITY = re.compile(r"\$[HUPI]\d+")
 # siem.* and assets.* tools: the evidence kind follows the tool, not its arguments.
 _TOOL_KIND: dict[str, str] = {
     "siem.search_events": "event_field",
@@ -85,6 +87,8 @@ def step_provenance(
         if value in handle_tiers:
             handles.add(value)
             tiers.append(handle_tiers[value])
+        elif _ENTITY.fullmatch(value):
+            tiers.append(Tier.T2)  # no field of the case holds it: fail closed, never trusted
         elif value in iocs_by_value:
             source = iocs_by_value[value].source_handle
             handles.add(source)

@@ -133,8 +133,42 @@ class ModelCardEntry(_Record):
     decision_threshold: _Unit
 
 
+class ModelChoice(_Record):
+    """The kind to use for one variant, and why (grouped cross-validation on `dev`)."""
+
+    kind: ModelKind
+    reason: str
+    cv_f1: dict[ModelKind, _Unit | None]
+
+
+class TransferAlert(_Record):
+    """One attack alert of the transfer check: numbers and rule metadata only."""
+
+    probability: _Unit
+    flagged: bool  # probability at or above the decision threshold
+    family: str
+    trigger_events: int = Field(ge=1)
+    web_facts: bool  # False: the alert holds no web request, so the model sees no fact of it
+
+
+class TransferCheck(_Record):
+    """The chosen `portable` model on a log suite it was not trained on (counts only)."""
+
+    suite: Literal["ait_rm"]
+    kind: ModelKind
+    model_version: str
+    decision_threshold: _Unit
+    attack: list[TransferAlert]
+    n_benign: int = Field(ge=0)
+    benign_flagged: int = Field(ge=0)
+    n_benign_web: int = Field(ge=0)  # benign alerts with web facts
+    benign_web_flagged: int = Field(ge=0)
+
+
 class ModelCard(_Record):
     """``<suite root>/ml/model_card.json``; keys of ``models`` are "<kind>[_<variant>]"."""
 
     version: Literal[1] = 1
     models: dict[str, ModelCardEntry]
+    chosen: dict[Literal["default", "full", "portable"], ModelChoice] = Field(default_factory=dict)
+    transfer: dict[Literal["ait_rm"], TransferCheck] = Field(default_factory=dict)

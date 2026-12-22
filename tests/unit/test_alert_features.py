@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import random
+import re
 import time
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -15,6 +17,7 @@ from warden.ml.alert_features import (
     BANNED_COLUMNS,
     TEXT_FIELDS,
     TEXT_FIELDS_FULL,
+    _identifier_pattern,
     build_alert_frame,
 )
 from warden.models.alerts import Alert
@@ -376,6 +379,31 @@ def test_hostile_text_is_handled_quickly(unit: str) -> None:
     started = time.perf_counter()
     build_alert_frame([alert], {"a1": [event]}, {"a1": facts}, {"a1": _risk()}, {"a1": (0.0, 0.0)})
     assert time.perf_counter() - started < 2.0
+
+
+def test_leaving_out_absent_identifiers_changes_no_text() -> None:
+    names = [
+        "Kiss-Host-01",
+        "bob",
+        "SYSOP",
+        "\u00c9ric",
+        "ab.cd-efgh",
+        "unused-machine",
+        "straSSe1",
+    ]
+    letters = ["k", "K", "\u212a", "i", "\u0130", "\u0131", "s", "\u017f", "\u00e9", "\u00df"]
+    pieces = [*names, *(n.upper() for n in names), *(n.lower() for n in names), *letters, " ", "-"]
+    pieces += ["\u212aIss-hoSt-01", "\u017fy\u017fop", "K\u0131\u017fs-Host-01"]
+    every = "|".join(  # the alternation over all the names, as the text would need it
+        re.escape(n) if len(n) >= 8 else rf"(?<![A-Za-z0-9]){re.escape(n)}(?![A-Za-z0-9])"
+        for n in sorted(names, key=lambda n: (-len(n), n))
+    )
+    rng = random.Random(0)  # noqa: S311
+    for _ in range(2000):
+        text = "".join(rng.choices(pieces, k=6))
+        pattern = _identifier_pattern(set(names), text)
+        found = text if pattern is None else pattern.sub("<id>", text)
+        assert found == re.sub(every, "<id>", text, flags=re.IGNORECASE)
 
 
 def test_hostile_identifiers_are_handled_quickly() -> None:

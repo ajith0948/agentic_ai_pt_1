@@ -3,6 +3,13 @@
 Results are resumed by alert id. On a ``test*`` split a written result is never computed again,
 and the test lock is taken before the method starts. Printed text holds counts, metrics and
 cleaned attack-step names only, never anything from an alert or an event.
+
+``ml`` and ``novelty`` score with the models of ``training_data.model_source``. On the `dev` split
+of a training suite every score comes from a model that did not learn from the alert's own group.
+``novelty`` records its dev thresholds beside its results: the log suites use the one of
+``real_alerts``.
+
+``agents`` is in ``agent_runs``. Its `informed` mode shows the agents the scores that ``ml`` gives.
 """
 
 from __future__ import annotations
@@ -15,17 +22,21 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import get_args
+from typing import Literal, get_args
 
 import pandas as pd
+from pydantic import BaseModel, ConfigDict, Field
 
 from warden.detection.risk_score import load_weights, score_alert
 from warden.eval.bench_builder import alert_sha256
+from warden.eval.bench_v2.agent_runs import AgentRunError, AgentsMethod
 from warden.eval.bench_v2.context import BenchContext
 from warden.eval.bench_v2.freeze import load_manifest
 from warden.eval.bench_v2.test_lock import check_and_log_test_run
 from warden.eval.metrics_v2 import binary_report, cluster_bootstrap_ci
 from warden.ingest.event_store import EventStore
+from warden.ml import alert_model as am
+from warden.ml import training_data as td
 from warden.models.alerts import Alert
 from warden.models.bench_v2 import (
     BenchV2Item,
@@ -36,6 +47,7 @@ from warden.models.bench_v2 import (
     SplitV2,
     Suite,
 )
+from warden.models.ml import MLAlertScore, ModelVariant, TrainingSuite
 
 RESULTS_NAME = "results.parquet"
 _CHECKPOINT = 25  # results between two writes of the file
@@ -54,6 +66,10 @@ _METRICS = (
     "missed_attack_rate",
 )
 _NAME_WIDTH = 64
+_TRAINING_SUITES: tuple[str, ...] = get_args(TrainingSuite)  # they train their own models
+THRESHOLD_NAME = "threshold.json"  # beside the `dev` results of `novelty`
+_NO_TRIGGER = "no trigger event to score"
+_NO_FOLD = "no out-of-fold score: its cross-validation fold could not train"
 
 MethodFn = Callable[[BenchContext, Sequence[BenchV2Item], str | None], Iterator[MethodResult]]
 
@@ -115,8 +131,240 @@ def _rule(
         )
 
 
-# Later tasks register novelty, ml, agents and hybrid.
-METHODS: dict[Method, MethodFn] = {"rule": _rule}
+# --- ml and novelty -------------------------------------------------------------------------
+
+
+class _Threshold(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    threshold: float = Field(allow_inf_nan=False)
+    novelty_sha256: str  # of the saved novelty model it goes with
+
+
+class _Thresholds(BaseModel):
+    """``threshold.json``: keyed by model variant, "default" for `windows`."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    thresholds: dict[Literal["default", "full", "portable"], _Threshold]
+
+
+def _answers(
+    ctx: BenchContext,
+    items: Sequence[BenchV2Item],
+    method: Method,
+    scores: dict[str, float | None],
+    threshold: float,
+    missing: str,
+    seconds: float,
+) -> Iterator[MethodResult]:
+    """One result per item. An alert without a score is abstained, never called benign."""
+    for item in items:
+        if item.alert_id not in scores and missing != _NO_TRIGGER:
+            raise RunError("the manifest on disk lacks an alert of this run")
+        score = scores.get(item.alert_id)
+        prediction: BinaryLabel | None = None
+        if score is not None:
+            prediction = "attack" if score >= threshold else "benign"
+        yield MethodResult(
+            alert_id=item.alert_id,
+            suite=ctx.suite,
+            split=item.split,
+            method=method,
+            mode=None,
+            prediction=prediction,
+            score=score,
+            latency_s=seconds / len(items),
+            calls=0,
+            tokens=0,
+            errors=[] if score is not None else [missing],
+        )
+
+
+def _scorable(
+    ctx: BenchContext, manifest: BenchV2Manifest, items: Sequence[BenchV2Item]
+) -> td.AlertInputs:
+    """The inputs of the whole split (neighbours come from it), checked against ``items``."""
+    stored = {item.alert_id: item for item in manifest.items if item.split == items[0].split}
+    if any(stored.get(item.alert_id) != item for item in items):
+        raise RunError("the manifest on disk and the one of this run differ")
+    return td.split_inputs(ctx, list(stored.values())).scorable()
+
+
+@dataclass(frozen=True)
+class _Scored:
+    source: td.ModelSource
+    manifest: BenchV2Manifest
+    model_version: str
+    threshold: float
+    probabilities: dict[str, float | None]
+    final: dict[str, MLAlertScore]  # the final model's full scores; empty when out of fold
+    missing: str  # why an alert has no score
+
+
+def _alert_model_scores(ctx: BenchContext, items: Sequence[BenchV2Item]) -> _Scored:
+    """P(attack) of the chosen alert model. On the `dev` split of a training suite every score is
+    out of fold: the final model learned from those alerts, so its own would mean nothing."""
+    final: dict[str, MLAlertScore] = {}
+    try:
+        source = td.model_source(ctx)
+        model, entry = am.load_chosen_model(source.root, variant=source.variant)
+        manifest = load_manifest(ctx.paths.bench_manifest_file)
+        scores: dict[str, float | None]
+        if ctx.suite == source.suite and items[0].split == "dev":
+            scores = td.dev_probabilities(ctx, manifest, source, model, entry)
+            missing = _NO_FOLD
+        else:
+            inputs = _scorable(ctx, manifest, items)
+            novel = am.load_novelty(source.root, variant=source.variant)
+            frame = td.scoring_frame(
+                inputs, novel, model_suite=source.suite, variant=source.variant
+            )
+            facts = [inputs.facts[alert.alert_id] for alert in inputs.alerts]
+            final = {s.alert_id: s for s in am.score_alerts(model, frame, facts)}
+            scores = {alert_id: score.probability for alert_id, score in final.items()}
+            missing = _NO_TRIGGER
+    except (td.TrainingDataError, am.AlertModelError) as exc:
+        raise RunError(str(exc)) from exc
+    return _Scored(
+        source=source,
+        manifest=manifest,
+        model_version=model.model_version,
+        threshold=entry.decision_threshold,
+        probabilities=scores,
+        final=final,
+        missing=missing,
+    )
+
+
+def _ml(
+    ctx: BenchContext, items: Sequence[BenchV2Item], mode: str | None
+) -> Iterator[MethodResult]:
+    """P(attack) of the chosen alert model, at the model's own dev threshold."""
+    started = time.perf_counter()
+    scored = _alert_model_scores(ctx, items)
+    seconds = time.perf_counter() - started
+    yield from _answers(
+        ctx, items, "ml", scored.probabilities, scored.threshold, scored.missing, seconds
+    )
+
+
+def _informed_scores(ctx: BenchContext, items: Sequence[BenchV2Item]) -> dict[str, MLAlertScore]:
+    """What `informed` agents are shown, by alert id: the scores of ``ml``. Out of fold the
+    novelty is out of fold too, and no contributing facts are named (the only model that could
+    name them is the one that learned from the alert)."""
+    scored = _alert_model_scores(ctx, items)
+    if scored.missing != _NO_FOLD:
+        return scored.final
+    variant = scored.source.variant
+    try:
+        novelty = td.dev_novelty(ctx, scored.manifest, [variant])[variant].scores
+    except (td.TrainingDataError, am.AlertModelError) as exc:
+        raise RunError(str(exc)) from exc
+    return {
+        alert_id: MLAlertScore(
+            alert_id=alert_id,
+            probability=probability,
+            model_version=scored.model_version,
+            novelty_max=value,
+            top_facts=[],
+        )
+        for alert_id, probability in scored.probabilities.items()
+        if probability is not None and (value := novelty.get(alert_id)) is not None
+    }
+
+
+def _threshold_path(ctx: BenchContext, suite: str) -> Path:
+    return ctx.paths.runs_dir / "bench_v2" / suite / "novelty" / "dev" / THRESHOLD_NAME
+
+
+def _dev_novelty(
+    ctx: BenchContext, manifest: BenchV2Manifest, source: td.ModelSource
+) -> td.DevNovelty:
+    """The out-of-fold novelty of a training suite's dev alerts; its thresholds are recorded."""
+    # The log suites need the `portable` threshold, and only this suite may read its dev alerts.
+    wanted: tuple[ModelVariant | None, ...] = (
+        (None,) if source.variant is None else ("full", "portable")
+    )
+    hashes = {variant: td.novelty_sha256(source.root, variant) for variant in wanted}
+    if hashes[source.variant] is None:
+        raise RunError(f"no usable novelty model: run `bench train` for {source.suite} first")
+    trained = [variant for variant in wanted if hashes[variant] is not None]
+    found = td.dev_novelty(ctx, manifest, trained)
+    record = _Thresholds.model_validate(
+        {
+            "thresholds": {
+                variant or "default": {
+                    "threshold": found[variant].threshold,
+                    "novelty_sha256": hashes[variant],
+                }
+                for variant in trained
+            }
+        }
+    )
+    path = _threshold_path(ctx, ctx.suite)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(record.model_dump_json(indent=2), encoding="utf-8", newline="\n")
+    return found[source.variant]
+
+
+def _recorded_threshold(ctx: BenchContext, source: td.ModelSource) -> float:
+    """The `portable` threshold that the ``real_alerts`` dev run recorded."""
+    path = _threshold_path(ctx, source.suite)
+    again = f"`warden bench run --suite {source.suite} --method novelty --split dev`"
+    try:
+        found = _Thresholds.model_validate_json(path.read_bytes()).thresholds["portable"]
+    except (OSError, ValueError, KeyError) as exc:
+        raise RunError(
+            f"no dev threshold for the portable novelty model: run {again} first "
+            "(with --force-rerun if its results exist)"
+        ) from exc
+    if found.novelty_sha256 != td.novelty_sha256(source.root, "portable"):
+        raise RunError(
+            f"the recorded threshold is of another novelty model: run {again} --force-rerun"
+        )
+    return found.threshold
+
+
+def _novelty(
+    ctx: BenchContext, items: Sequence[BenchV2Item], mode: str | None
+) -> Iterator[MethodResult]:
+    """``novelty_max`` of the alert's trigger events, at a threshold set on dev."""
+    started = time.perf_counter()
+    try:
+        source = td.model_source(ctx)
+        manifest = load_manifest(ctx.paths.bench_manifest_file)
+        dev: td.DevNovelty | None = None
+        if ctx.suite == source.suite:
+            dev = _dev_novelty(ctx, manifest, source)
+            threshold = dev.threshold
+        else:
+            threshold = _recorded_threshold(ctx, source)
+        scores: dict[str, float | None]
+        if dev is not None and items[0].split == "dev":
+            scores, missing = dev.scores, _NO_FOLD
+        else:
+            inputs = _scorable(ctx, manifest, items)
+            novel = am.load_novelty(source.root, variant=source.variant)
+            values = td.score_novelty(novel, inputs, source.variant)[:, 0]
+            scores = {
+                alert.alert_id: float(value)
+                for alert, value in zip(inputs.alerts, values, strict=True)
+            }
+            missing = _NO_TRIGGER
+    except (td.TrainingDataError, am.AlertModelError) as exc:
+        raise RunError(str(exc)) from exc
+    seconds = time.perf_counter() - started
+    yield from _answers(ctx, items, "novelty", scores, threshold, missing, seconds)
+
+
+# A later task registers hybrid.
+METHODS: dict[Method, MethodFn] = {
+    "rule": _rule,
+    "novelty": _novelty,
+    "ml": _ml,
+    "agents": AgentsMethod(_informed_scores),
+}
 
 
 def results_path(ctx: BenchContext, *, method: Method, mode: str | None, split: SplitV2) -> Path:
@@ -190,6 +438,39 @@ def _check_arguments(
         raise RunError("the rule method does not apply to real_alerts: no rule of ours raised them")
 
 
+def _duration(seconds: float) -> str:
+    minutes = math.ceil(seconds / 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours} h {minutes} min" if hours else f"{minutes} min"
+
+
+def _estimate(
+    ctx: BenchContext,
+    method: Method,
+    mode: str | None,
+    results: dict[str, MethodResult],
+    pending: int,
+) -> str:
+    """The expected wall-clock time of ``pending`` alerts, from the alerts that called a model:
+    those of this run's file, else those of the suite's `dev` runs. No measurement, no number."""
+    rows = [result.latency_s for result in results.values() if result.calls]
+    for other in () if rows else _MODES:
+        path = results_path(ctx, method=method, mode=other, split="dev")
+        try:
+            found = _read_results(path, (ctx.suite, "dev", method, other))
+        except RunError:
+            continue  # an estimate only: that run reports its own file
+        rows.extend(result.latency_s for result in found.values() if result.calls)
+    head = f"{pending} alerts to run"
+    if not rows:
+        return f"{head}: no measured time per alert yet, so no estimate"
+    each = sum(rows) / len(rows)
+    return (
+        f"{head}: about {_duration(each * pending)} "
+        f"({each:.1f} s per alert, measured on {len(rows)})"
+    )
+
+
 def run_method(
     ctx: BenchContext,
     manifest: BenchV2Manifest,
@@ -212,14 +493,24 @@ def run_method(
     recompute = force_rerun and not split.startswith("test")
     results = {} if recompute else _read_results(path, (ctx.suite, split, method, mode))
     pending = [item for item in items if item.alert_id not in results]
+    run = METHODS[method]
+    prepare = getattr(run, "prepare", None)
+    if prepare is not None and pending:
+        try:
+            prepare(ctx, mode)  # before the lock: a run that cannot start uses nothing up
+        except AgentRunError as exc:
+            raise RunError(str(exc)) from exc
+    if pending and getattr(run, "slow", False):
+        print(_estimate(ctx, method, mode, results, len(pending)), flush=True)
     # Before the method starts, so that a crashed test run still counts.
     check_and_log_test_run(ctx, method=method, mode=mode, split=split, force=force_rerun)
 
     wanted = {item.alert_id for item in pending}
+    checkpoint = getattr(run, "checkpoint", _CHECKPOINT)
     done = 0
     if pending:
         try:
-            for result in METHODS[method](ctx, pending, mode):
+            for result in run(ctx, pending, mode):
                 expected = (ctx.suite, split, method, mode)
                 if (
                     result.alert_id not in wanted
@@ -229,8 +520,10 @@ def run_method(
                 wanted.remove(result.alert_id)
                 results[result.alert_id] = result
                 done += 1
-                if done % _CHECKPOINT == 0:
+                if done % checkpoint == 0:
                     _write_results(path, results)
+        except AgentRunError as exc:
+            raise RunError(str(exc)) from exc
         finally:
             if done:
                 _write_results(path, results)
@@ -265,10 +558,10 @@ def _cell(value: float | None, interval: tuple[float, float] | None) -> str:
     return f"{text:<24}"
 
 
-def _metric_lines(report: RunReport) -> list[str]:
+def _metric_lines(report: RunReport, answers: Sequence[BinaryLabel | None]) -> list[str]:
     scored = [
-        (item.label, result.prediction, item.group)
-        for item, result in zip(report.items, report.results, strict=True)
+        (item.label, answer, item.group)
+        for item, answer in zip(report.items, answers, strict=True)
         if item.label != "unlabelled"
     ]
     if not scored:
@@ -306,7 +599,7 @@ def _metric_lines(report: RunReport) -> list[str]:
     return lines
 
 
-def _count_lines(report: RunReport) -> list[str]:
+def _count_lines(report: RunReport, answers: Sequence[BinaryLabel | None]) -> list[str]:
     """Counts for the suites whose labels do not support percentages."""
     columns: tuple[BinaryLabel | None, ...] = ("attack", "benign", None)
 
@@ -316,10 +609,10 @@ def _count_lines(report: RunReport) -> list[str]:
 
     by_label: defaultdict[str, Counter[BinaryLabel | None]] = defaultdict(Counter)
     by_step: defaultdict[str, Counter[BinaryLabel | None]] = defaultdict(Counter)
-    for item, result in zip(report.items, report.results, strict=True):
-        by_label[item.label][result.prediction] += 1
+    for item, answer in zip(report.items, answers, strict=True):
+        by_label[item.label][answer] += 1
         for step in item.attack_steps:
-            by_step[_clean(step)][result.prediction] += 1
+            by_step[_clean(step)][answer] += 1
     head = f"{'alerts':>8}{'->attack':>10}{'->benign':>10}{'abstained':>10}"
     lines = [
         "counts only for this suite (ARCHITECTURE 17.8)",
@@ -332,15 +625,68 @@ def _count_lines(report: RunReport) -> list[str]:
     return lines
 
 
+def _note_lines(report: RunReport) -> list[str]:
+    """How the answers came about, so that no table reads as more than it is."""
+    own = report.suite in _TRAINING_SUITES
+    out_of_fold = own and report.split == "dev"
+    if report.method == "agents":
+        lines = []
+        if report.mode == "informed":
+            kind = "out-of-fold " if out_of_fold else ""
+            lines.append(f"informed: the agents saw the {kind}ML score and the rule risk score")
+        if report.suite == "real_alerts":
+            lines.append(
+                "no asset record or history exists here, so there is no trusted benign anchor: "
+                "the closing rule turns every benign judgement into insufficient_evidence"
+            )
+        return lines
+    if report.method == "ml":
+        if not own:
+            return [
+                "model: the chosen portable model of real_alerts, trained on single-request "
+                "alerts: a transfer test"
+            ]
+        if out_of_fold:
+            return [
+                "scores are out-of-fold: the stored grouped cross-validation, calibrated; no "
+                "alert is scored by a model that trained on it",
+                "the decision threshold was chosen on these same scores, so dev is optimistic",
+            ]
+        if report.split == "calibration":
+            return ["the probability map was fitted on this split: not an independent check"]
+    if report.method == "novelty":
+        if out_of_fold:
+            return [
+                "scores are out-of-fold: novelty_max from a model of the other folds' benign "
+                "alerts",
+                "threshold: the highest F1 on these same scores, so dev is optimistic",
+            ]
+        if not own:
+            return [
+                "model: the portable novelty of real_alerts, threshold from its dev: a transfer "
+                "test"
+            ]
+        return ["threshold: fixed on the out-of-fold dev scores"]
+    return []
+
+
 def format_report(report: RunReport) -> str:
     mode = "" if report.mode is None else f"  mode {report.mode}"
     lines = [
         f"suite {report.suite}  split {report.split}  method {report.method}{mode}",
         f"alerts {len(report.items)} (computed {report.computed}, "
         f"already in the results file {report.skipped})",
+        *_note_lines(report),
     ]
     errors = sum(1 for result in report.results if result.errors)
     if errors:
         lines.append(f"alerts with errors: {errors}")
     body = _metric_lines if report.suite in _PERCENT_SUITES else _count_lines
-    return "\n".join([*lines, *body(report)])
+    outcome = [result.prediction for result in report.results]
+    if report.method != "agents":
+        return "\n".join([*lines, *body(report, outcome)])
+    lines += ["", "final outcome: after the closing rule and gate", *body(report, outcome), ""]
+    lines.append(
+        "agents' own opinion: before the closing rule and gate, never used to close an alert"
+    )
+    return "\n".join([*lines, *body(report, [result.opinion for result in report.results])])

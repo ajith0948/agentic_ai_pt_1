@@ -216,8 +216,8 @@ def _final_verdict(
     )
     if ml_disagrees:
         return "inconclusive", (
-            f"The multi-agent investigation called this {primary}, but ML scoring's independent "
-            "anomaly signal disagrees -- reported as inconclusive rather than forcing one answer."
+            f"The multi-agent investigation called this {primary}, but the independent "
+            "ML risk score disagrees -- reported as inconclusive rather than forcing one answer."
         )
     detail = (
         "corroborated by ML scoring" if ml_outcome in _DEFINITE_OUTCOMES else "ML did not score it"
@@ -334,7 +334,7 @@ def compute_combined_results(paths: WardenPaths) -> CombinedResultsSummary:
             ml_outcome: MethodOutcome = ml_result.outcome
             ml_detail = (
                 f"{ml_result.flagged_event_count}/{len(ml_result.event_scores)} trigger "
-                "event(s) flagged anomalous"
+                "event(s) flagged on ML risk score"
                 if ml_result.outcome in _DEFINITE_OUTCOMES
                 else (ml_result.error or ml_result.outcome)
             )

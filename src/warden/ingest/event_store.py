@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Container, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -379,6 +379,31 @@ class EventStore:
                 "SELECT payload FROM alerts WHERE payload IS NOT NULL ORDER BY created, alert_id"
             ).fetchall()
         return [Alert.model_validate_json(row[0]) for row in rows]
+
+    def alert_ids(self) -> list[str]:
+        """The ids of the alerts ``load_alerts`` returns, in its order."""
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT alert_id FROM alerts WHERE payload IS NOT NULL ORDER BY created, alert_id"
+            ).fetchall()
+        return [row[0] for row in rows]
+
+    def iter_alerts(self, only: Container[str] | None = None) -> Iterator[Alert]:
+        """``load_alerts`` one alert at a time, for a store too big to hold; ``only`` limits it.
+
+        The ids are read first, so SQLite never sorts the payloads and nothing is locked between
+        two alerts. An alert removed during the iteration raises ``ValueError``.
+        """
+        wanted = [name for name in self.alert_ids() if only is None or name in only]
+        with self.connect() as db:
+            for alert_id in wanted:
+                rows = db.execute(
+                    "SELECT payload FROM alerts WHERE alert_id = ? AND payload IS NOT NULL",
+                    (alert_id,),
+                ).fetchall()
+                if not rows:
+                    raise ValueError("an alert was removed while the store was read")
+                yield Alert.model_validate_json(rows[0][0])
 
     def alert_verdicts(
         self,

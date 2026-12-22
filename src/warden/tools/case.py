@@ -70,6 +70,10 @@ def scope_from_events(case_id: str, alert: Alert, events: Iterable[NormalizedEve
     ``assign_handles`` is deterministic, so this gives the same handles whether ``events`` already
     carry them (as the graph's state does) or not: re-handling is redundant work, never a mismatch.
 
+    An alert host that no event field holds (an access log names no host) gets the next free ``$H``
+    handle, so that tools can be asked about it. It is in no event, so nothing can cite it, evidence
+    about it is never trusted (``step_provenance``), and no action may target it.
+
     ``untrusted_values`` leaves out a raw value only when the alert's own T0 metadata already
     contains it (``_stated_by_alert``); every other T1/T2 value stays withheld from tool arguments.
     """
@@ -81,6 +85,10 @@ def scope_from_events(case_id: str, alert: Alert, events: Iterable[NormalizedEve
             if kind in KIND_NAMES:  # field handles ($F) are not entities, so tools never take them
                 values[value.handle] = value.value
                 handles[(kind, value.value)] = value.handle
+    if alert.host and ("H", alert.host) not in handles:
+        handle = f"$H{sum(kind == 'H' for kind, _ in handles) + 1}"
+        values[handle] = alert.host
+        handles[("H", alert.host)] = handle
     return CaseScope(
         case_id=case_id,
         alert=alert,

@@ -894,7 +894,7 @@ def _overview_kpi_row(
     )
     cols[3].metric("ML detection", ml_summary.flagged_alert_count if ml_trained else "Not trained")
     cols[3].caption(
-        f"Alerts flagged anomalous, of {_ml_scored_count(ml_summary)} scored."
+        f"Alerts with an event flagged on ML risk score, of {_ml_scored_count(ml_summary)} scored."
         if ml_trained
         else "Train the model on the ML Detection Lab page."
     )
@@ -981,7 +981,8 @@ def _overview_method_cards(
         if ml_trained and ml_summary.latest_run is not None:
             st.caption(
                 f"{ml_summary.flagged_alert_count} of {_ml_scored_count(ml_summary)} scored "
-                f"alert(s) flagged anomalous, {ml_summary.error_count} scoring error(s). Trained "
+                f"alert(s) flagged on ML risk score, {ml_summary.error_count} scoring "
+                f"error(s). Trained "
                 f"on {ml_summary.latest_run.n_training_events} events."
             )
         else:
@@ -1138,7 +1139,8 @@ def _render_overview_dashboard(paths: WardenPaths) -> None:
     st.caption(
         "WARDEN watches real security events for an alert. When a rule fires, two further, "
         "independent checks run on that same alert -- a multi-agent AI investigation and an "
-        "unsupervised ML anomaly score -- so no single method's mistake becomes the final word. "
+        "unsupervised ML risk score (not a probability of attack) -- so no single method's "
+        "mistake becomes the final word. "
         "Every number below is read from each method's own already-persisted results; nothing "
         "here is simulated."
     )
@@ -2749,10 +2751,10 @@ def render_ml_detection_lab() -> None:
     )
     st.markdown(f"**Features:** {', '.join(run.feature_names)}")
 
-    st.subheader("Training-set anomaly score distribution")
+    st.subheader("Training-set ML risk score distribution")
     st.caption(
-        "Percentiles of the IsolationForest's own score on the data it was trained on -- higher "
-        "is more anomalous. Not a probability."
+        "Percentiles of the ML risk score (the IsolationForest's own score) on the data it was "
+        "trained on -- higher means more unusual. It is not a probability of attack."
     )
     theme.render_chart(
         theme.bar_spec(
@@ -2761,7 +2763,7 @@ def render_ml_detection_lab() -> None:
             value="score",
             title="",
             category_title="Percentile",
-            value_title="Anomaly score",
+            value_title="ML risk score",
         )
     )
 
@@ -2808,7 +2810,7 @@ def render_ml_detection_lab() -> None:
                             [
                                 {
                                     "Event": score.event_id,
-                                    "Anomaly score": f"{score.anomaly_score:.4f}",
+                                    "ML risk score": f"{score.anomaly_score:.4f}",
                                     "Flagged": score.is_anomaly,
                                     "Top features": "; ".join(
                                         f"{name}: {desc}" for name, desc in score.top_features
@@ -2833,7 +2835,8 @@ def render_ml_detection_lab() -> None:
         "The model is unsupervised: `contamination` is an assumed anomalous fraction, not a "
         "measured one. Features are structural/contextual, not semantic. It is trained on "
         "whatever is currently in the local event store (a small, few-host corpus) and may not "
-        "generalise. An anomaly is a statistical outlier, not a confirmed attack."
+        "generalise. A high ML risk score marks a statistical outlier, not a confirmed attack, "
+        "and is not a probability of attack."
     )
 
 
@@ -3146,7 +3149,7 @@ def _render_combined_results_body(paths: WardenPaths) -> None:
     st.caption(
         f"Final verdicts across the {summary.evaluated_incidents} evaluated case(s): "
         f"{_verdict_mix_text(summary)}. Cases, rule matches, multi-agent detections and ML "
-        "anomalies are counted separately on purpose -- one case can appear in more than one "
+        "flagged alerts are counted separately on purpose -- one case can appear in more than one "
         "count without being double-counted."
     )
 
@@ -3195,7 +3198,8 @@ def _render_combined_results_body(paths: WardenPaths) -> None:
 
     st.subheader("Limitations")
     st.info(
-        "An ML anomaly is not a confirmed attack, and a failed or not-evaluated engine is not a "
+        "A high ML risk score is not a confirmed attack, and a failed or not-evaluated "
+        "engine is not a "
         "negative finding -- both are shown as their own distinct status, never folded into "
         "'benign'. The ML model is an unsupervised IsolationForest with an assumed, not "
         "measured, contamination rate, trained on a small local dataset; see the ML Detection "

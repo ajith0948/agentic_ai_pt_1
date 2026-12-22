@@ -22,6 +22,16 @@ class ShadowFile(BaseModel):
     skipped_lines: int = Field(default=0, ge=0)
 
 
+class ShadowML(BaseModel):
+    """The alert model's score of one sampled alert. A score, not a verdict."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    probability: float = Field(ge=0, le=1)  # calibrated P(attack)
+    attack: bool  # at or above the model's decision threshold
+    model_version: str
+
+
 class ShadowReport(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -38,6 +48,7 @@ class ShadowReport(BaseModel):
     sampled_ids: list[str]  # the alert ids in the review sheet, in sheet order
     rule_errors: list[str]  # rules that could not run, so their silence means nothing
     notes: list[str]
+    ml: dict[str, ShadowML] = Field(default_factory=dict)  # alert id; absent: not scored
 
 
 class MethodAccuracy(BaseModel):

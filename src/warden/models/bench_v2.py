@@ -196,3 +196,14 @@ class MethodResult(_Model):
     calls: int = Field(ge=0)
     tokens: int = Field(ge=0)
     errors: list[str]
+    # `agents` only: their own view before the closing rule and the gate, kept so that it can be
+    # measured. It is never used to close or act on an alert; `prediction` is the outcome.
+    opinion: BinaryLabel | None = None
+
+
+class BakeoffWarmup(_Model):
+    """The one unmeasured call that loads a candidate model (TASKS V4.8)."""
+
+    name: str
+    seconds: float = Field(ge=0, allow_inf_nan=False)
+    answered: bool

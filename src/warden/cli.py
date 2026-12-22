@@ -148,7 +148,7 @@ from warden.llm.budget import Budget
 from warden.llm.providers import ModelsConfigError, load_models_config
 from warden.ml.alert_model import AlertModelError
 from warden.ml.train import DEFAULT_CONTAMINATION, TrainError, run_training
-from warden.ml.training_data import TrainingDataError, train_suite
+from warden.ml.training_data import TrainingDataError, train_suite, transfer_check
 from warden.models.alerts import Alert
 from warden.models.bench_v2 import BenchV2Config, BenchV2Manifest, Method, SplitV2, Suite
 from warden.models.config_models import ROLE_NOT_CONFIGURED
@@ -1384,6 +1384,28 @@ def bench_train(
     except (ValueError, OSError, sqlite3.Error) as exc:
         # The message can quote a stored value: untrusted text, maybe of a held-out alert.
         typer.echo(f"bench train: {type(exc).__name__}", err=True)
+        raise typer.Exit(code=1) from exc
+    for line in lines:
+        typer.echo(line)
+
+
+@bench_app.command("transfer")
+def bench_transfer() -> None:
+    """Score ait_rm with the chosen portable model and record counts in its model card."""
+    try:
+        lines = transfer_check()
+    except (
+        TrainingDataError,
+        AlertModelError,
+        FreezeError,
+        RiskConfigError,
+        BenchIsolationError,
+    ) as exc:
+        typer.echo(f"bench transfer: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        # The message can quote a stored value: untrusted text.
+        typer.echo(f"bench transfer: {type(exc).__name__}", err=True)
         raise typer.Exit(code=1) from exc
     for line in lines:
         typer.echo(line)

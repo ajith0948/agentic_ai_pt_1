@@ -289,7 +289,7 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** `uv run pytest tests/unit/test_shadow.py -q` passes.
 
 ### [ ] V1.9 — Splits, freeze, counts, hand check
-> Status: in progress 2026-12-22. `ait_rm`, `ait_santos`, `windows` and `real_alerts` are frozen; `real_alerts` matches all twelve expected split counts. Hand check, done by an AI agent and not by a person: 50 of 50 labels confirmed (5 attack and 15 benign from `ait_rm`, 15 and 15 from `real_alerts` dev). The AIT suites have 5 attack alerts each, not about ten. `windows` calibration has 15 attack alerts, below the 49 that automatic closing needs. Open: freezing `real_web` after the full Y ingest.
+> Status: in progress 2026-12-22. `ait_rm`, `ait_santos`, `windows` and `real_alerts` are frozen; `real_alerts` matches all twelve expected split counts. Hand check, done by an AI agent and not by a person: 50 of 50 labels confirmed (5 attack and 15 benign from `ait_rm`, 15 and 15 from `real_alerts` dev). The AIT suites have 5 attack alerts each, not about ten. `windows` calibration has 15 attack alerts, below the 49 that automatic closing needs. `freeze` now reads alerts one at a time (173 MB peak on 5.67 GiB of alert JSON), rebuilds the four manifests byte for byte, and refuses a partial `real_web`. Open: the full Y ingest, a USER RUN, then freezing `real_web`.
 
 - **Model** Opus 5.5 · **Req** FR-BEN-05 to FR-BEN-07, FR-RWD-06 · **Depends** V1.5, V1.6, V1.7 · **Arch** §17.2
 - **Files** create `src/warden/eval/bench_v2/splits.py`, `freeze.py`, `tests/unit/test_bench_splits.py`; modify `src/warden/cli.py`, `docs/bench_v2_counts.md`
@@ -395,7 +395,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Implement the formula in ARCHITECTURE §17.4 with the default weights. Tune `decision_threshold` on `dev` for the best balanced accuracy and write it to the config.
 - **Done when** the tests pass and `uv run warden bench run --suite ait_rm --method rule --split dev` and the same for `windows` print their metrics tables.
 
-### [ ] G2a — Gate
+### [x] G2a — Gate
+> Status: passed 2026-12-22. Facts security tests are green. Rule-only dev baseline: `windows` balanced accuracy 0.500, F1 0.571 (all 75 alerts flagged); `ait_rm` 5 of 5 attack alerts and 57 of 239 benign flagged. `other` share: `ait_rm` 19.8%, `windows` 15.6%, `real_alerts` 5.9% (limit 40%). `real_alerts` alerts with no payload class: attack 51.1%, benign 82.9%.
+
 - **Model** Opus 5.5 · **Depends** V2.1–V2.6
 - **Done when** IMPLEMENTATION_PLAN §1.2 G2a holds. Record the rule-only `dev` metrics here; they are the baseline every other method must beat.
 
@@ -430,7 +432,7 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** the tests pass and `train` has run for both kinds on `windows` and for both kinds and both variants on `real_alerts`.
 
 ### [ ] V3.4 — Leakage review, shortcut probe, calibration
-> Status: in progress 2026-12-22. Findings so far: (1) on `windows` the strongest features are context counts and neighbour-based risk, which follow the size of the source file; they go, and the model is retrained. (2) `portable` leans on `http.*` facts that access logs never produce; it must use `web.*` facts only, and is retrained. (3) `windows` dev has only two benign groups, so its cross-validation is weak evidence. (4) Shortcut probe on `real_alerts` 0.814 and on `windows` 0.744 for the banned columns, none of which is a feature.
+> Status: in progress 2026-12-22. First fix done: `windows` lost `context.*` and `risk_score`, `portable` lost `http.*`; all six models were retrained and a kind is chosen (`logreg` everywhere). Dev grouped CV F1: `real_alerts` full 0.806, portable 0.777 (gap 0.029), attack-type majority 0.598, always-attack 0.366; `windows` 0.873 with weak evidence (two benign groups). Rule metadata on `windows` is kept (drop 0.095, limit 0.10). Probe on the banned columns, none of them a feature: `windows` 0.744, `real_alerts` 0.814. Transfer to `ait_rm`: 3 of 4 web attack alerts and 1 of 183 benign web alerts flagged; the 57 alerts without a web request all score the same. Second fix, decided on leakage grounds before its effect was known: (a) client version numbers in the text features go (one `python-requests` version is almost only attack, another only benign); (b) novelty leaves the `windows` model, because it follows source file size; (c) `portable` gives no score to an alert without a web request.
 
 - **Model** Opus 5.5 · **Req** FR-ML2-04, FR-ML2-05 · **Depends** V3.3
 - **Files** modify `src/warden/ml/alert_model.py` (only if a fix is needed), `<suite root>/ml/model_card.json` (generated)
@@ -443,7 +445,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   5. Choose `logreg` or `hgb` per suite by CV F1, calibrate on `calibration`, set the decision threshold on `dev`, and write everything into the model card.
 - **Done when** each model card has the probe result, the calibration table, the Brier score and the chosen kind.
 
-### [ ] V3.5 — ML in the runner and the UI wording
+### [x] V3.5 — ML in the runner and the UI wording
+> Status: done 2026-12-22. Dev, out of fold, thresholds chosen on the same scores: `real_alerts` ml F1 0.806 [0.691, 0.878], `windows` ml 0.877 [0.739, 0.961]; novelty 0.477 and 0.722. To be run again with `--force-rerun` after the second leakage fix of V3.4.
+
 - **Model** Sonnet 5.5 · **Req** FR-ML2-07 · **Depends** V3.4
 - **Files** modify `src/warden/eval/bench_v2/runner.py` (register `ml`, `novelty`), `src/warden/eval/shadow.py` (ML column), `src/warden/ui/ml_view.py` and UI labels ("anomaly" → "ML risk score"), `tests/unit/test_bench_runner.py`, `tests/unit/test_ui_labels.py`
 - **Done when** the tests pass and `uv run warden bench run --suite real_alerts --method ml --split dev` and the same for `windows` print their metrics tables.
@@ -543,7 +547,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Wire `to_verdict` between `judge` and `citation_verifier` on the v2 path.
 - **Done when** `uv run pytest tests/security/test_closing_rule.py tests/unit/test_to_verdict.py tests/unit/test_citation_verifier.py -q` passes.
 
-### [ ] V4.8 — Agents in the runner
+### [x] V4.8 — Agents in the runner
+> Status: done 2026-12-22, with a scripted model; no real model has run. Found on the way: every `real_alerts` alert and 199 of 244 `ait_rm` alerts could not be planned, because no event field holds the alert's host. Fixed in `tools/case.py`: such a host gets a handle for reading only (ARCHITECTURE §10). `windows` had no KB index copy; `bench init --suite windows` made it.
+
 - **Model** Sonnet 5.5 · **Req** FR-AG2-09, FR-EV2-06 · **Depends** V4.7, V3.5
 - **Files** modify `src/warden/eval/bench_v2/runner.py` (register `agents`), `tests/unit/test_bench_runner.py`
 - **Do** The `agents` method runs the v2 graph per alert in `blind` or `informed` mode with the cassette in `record` mode, maps the outcome to a prediction (ARCHITECTURE §17.8), and stores latency, calls and tokens. Before starting it prints the estimated wall-clock time from the measured seconds per alert. A stopped run resumes.

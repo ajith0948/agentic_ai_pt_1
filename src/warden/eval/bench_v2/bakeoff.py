@@ -3,9 +3,11 @@ fast (TASKS V4.1, FR-AG2-01)?
 
 The probe runs the unchanged ``adjudicator`` node, so prompt, per-case schema and output guard are
 exactly v1's. Only the router is replaced: one call per alert, with no retry, cassette or budget,
-so the time and the rate belong to the model alone. What the two earlier LLM stages would supply is
-built by code and is the same for every candidate: the knowledge chunks and the assessment's
-techniques come from the alert's own rule tags. Only ``dev`` items are ever probed.
+so the time and the rate belong to the model alone. Before them each model gets one warm-up call
+that is left out of every number, so that loading it is not counted; its time is reported apart.
+What the two earlier LLM stages would supply is built by code and is the same for every candidate:
+the knowledge chunks and the assessment's techniques come from the alert's own rule tags. Only
+``dev`` items are ever probed.
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ from warden.llm.providers import OLLAMA_BASE_URL
 from warden.llm.router import Invoker, NeedsHuman, Validator, default_invoker
 from warden.models.alerts import Alert
 from warden.models.bakeoff import BakeoffRow
-from warden.models.bench_v2 import BenchV2Item
+from warden.models.bench_v2 import BakeoffWarmup, BenchV2Item
 from warden.models.config_models import CandidateRoute
 from warden.models.evidence import KBChunk, KBRef
 from warden.models.state import TriageState
@@ -174,6 +176,20 @@ def _case_states(ctx: BenchContext, items: Sequence[BenchV2Item], limit: int) ->
     return states
 
 
+def _print_warmup(warmup: BakeoffWarmup) -> None:
+    note = "" if warmup.answered else ", no reply"
+    print(f"warm-up {warmup.name}: {warmup.seconds:.1f} s (not counted{note})", flush=True)
+
+
+def _probe(candidate: CandidateRoute, state: TriageState, router: _ProbeRouter) -> None:
+    """The adjudicator node on one case, which must reach the model."""
+    before = len(router.calls)
+    config: RunnableConfig = {"configurable": {"router": router, "ledger": _NoLedger()}}
+    update = adjudicator(state, config)
+    if len(router.calls) != before + 1:  # the node failed before it reached the model
+        raise BakeoffError(f"{state['case_id']}: {update['errors'][0].message}")
+
+
 def run_bakeoff(
     ctx: BenchContext,
     items: Sequence[BenchV2Item],
@@ -183,18 +199,22 @@ def run_bakeoff(
     invoke: Invoker | None = None,
     vram_probe: Callable[[str], int | None] = vram_mb_probe,
     clock: Callable[[], float] = time.perf_counter,
+    on_warmup: Callable[[BakeoffWarmup], None] = _print_warmup,
 ) -> list[BakeoffRow]:
     """One row per candidate over the first ``limit`` dev items, in the given order."""
     states = _case_states(ctx, items, limit)
     call = invoke if invoke is not None else default_invoker({})
     rows = []
     for candidate in candidates:
+        warm = _ProbeRouter(candidate, call, clock)
+        _probe(candidate, states[0], warm)
+        [first] = warm.calls
+        on_warmup(
+            BakeoffWarmup(name=candidate.name, seconds=first.seconds, answered=not first.error)
+        )
         router = _ProbeRouter(candidate, call, clock)
-        config: RunnableConfig = {"configurable": {"router": router, "ledger": _NoLedger()}}
-        for done, state in enumerate(states, start=1):
-            update = adjudicator(state, config)
-            if len(router.calls) != done:  # the node failed before it reached the model
-                raise BakeoffError(f"{state['case_id']}: {update['errors'][0].message}")
+        for state in states:
+            _probe(candidate, state, router)
         seconds = sorted(c.seconds for c in router.calls)
         rows.append(
             BakeoffRow(

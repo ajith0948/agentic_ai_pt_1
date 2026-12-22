@@ -1,10 +1,14 @@
 """Load a training suite's `dev` and `calibration` alerts and train the alert model
-(ARCHITECTURE §17.5, TASKS V3.3 and the code measurements of V3.4).
+(ARCHITECTURE §17.5, TASKS V3.3 and V3.4).
 
-No held-out alert is ever read: alerts are fetched one by one by the ids of the two training
-splits, never with ``load_alerts``. Features and text come from the trigger events only; an alert
-can group tens of thousands of context events, and those are never loaded. Neighbour alerts come
+No held-out alert is ever read: alerts are fetched one by one by the ids of the splits used,
+never with ``load_alerts``. Features and text come from the trigger events only; an alert can
+group tens of thousands of context events, and those are never loaded. Neighbour alerts come
 from the alert's own split.
+
+Whatever scores an alert builds its row with ``build_inputs`` and ``scoring_frame``, the same
+code training uses. ``model_source`` says where a run's models are; ``dev_probabilities`` and
+``dev_novelty`` give `dev` scores from models that did not learn from the alert's own group.
 
 Everything read here is untrusted log text. No printed line, error message or report holds any of
 it: they carry counts, metrics, column names and file paths only.
@@ -15,17 +19,24 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter, defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal, cast, get_args
 
 import numpy as np
 import pandas as pd
+from sklearn.model_selection import StratifiedKFold
 
 from warden.agents.sentinel_node import GROUP_PATHS
 from warden.detection.risk_score import load_weights, score_alert
 from warden.eval.bench_builder import alert_sha256
-from warden.eval.bench_v2.context import BenchContext, assert_inside_bench
+from warden.eval.bench_v2.context import (
+    BenchContext,
+    BenchIsolationError,
+    assert_inside_bench,
+    bench_context,
+)
 from warden.eval.bench_v2.freeze import load_manifest
 from warden.facts.build import build_alert_facts
 from warden.ingest.event_store import EventStore
@@ -37,29 +48,66 @@ from warden.ml.features import events_to_frame
 from warden.ml.novelty import train_novelty
 from warden.ml.train import MIN_TRAINING_EVENTS, TrainedModel
 from warden.models.alerts import Alert
-from warden.models.bench_v2 import BenchV2Manifest, SourceFile
+from warden.models.bench_v2 import BenchV2Item, BenchV2Manifest, SourceFile
 from warden.models.events import NormalizedEvent
 from warden.models.facts import AlertFacts
-from warden.models.ml import CVReport, ModelKind, ModelVariant, TrainingSplit, TrainingSuite
-from warden.models.risk import RuleRisk
+from warden.models.ml import (
+    CVReport,
+    ModelCardEntry,
+    ModelKind,
+    ModelVariant,
+    TrainingSplit,
+    TrainingSuite,
+    TransferAlert,
+    TransferCheck,
+)
+from warden.models.risk import RiskWeights, RuleRisk
 from warden.security.injection_sentinel import inspect_events
 
-__all__ = ["TrainingDataError", "load_split", "novelty_matrix", "train_suite"]
+__all__ = [
+    "AlertInputs",
+    "DevNovelty",
+    "ModelSource",
+    "SplitData",
+    "TrainingDataError",
+    "build_inputs",
+    "dev_novelty",
+    "dev_probabilities",
+    "for_novelty",
+    "inputs_from_store",
+    "load_split",
+    "model_frame",
+    "model_source",
+    "novelty_matrix",
+    "novelty_sha256",
+    "read_only_ml_dir",
+    "rule_metadata_leaks",
+    "score_novelty",
+    "scoring_frame",
+    "split_inputs",
+    "train_suite",
+    "transfer_check",
+]
 
 _SPLITS: tuple[TrainingSplit, ...] = ("dev", "calibration")
 
 # What an access log holds (ARCHITECTURE §17.5): the only fields the `portable` novelty reads,
-# and the only fact columns its model gets.
+# and the only fact columns its model gets (an access log has no `http.*` facts).
 _ACCESS_LOG_FIELDS = frozenset(
     {"cs-method", "cs-uri-stem", "cs-uri-query", "cs-referer", "cs-user-agent", "sc-status"}
 )
-_PORTABLE_FACTS = ("web.", "http.agent=", "http.method=", "http.status=")
+_PORTABLE_FACTS = "web."
 _PORTABLE_OTHERS = ("novelty_max", "novelty_mean", "text")
 # Their length alone could follow the label, so the `full` novelty does not see them either.
 _NOT_FOR_NOVELTY = frozenset(
     {"external_rule_name", "xff", "src_ip", "dst_ip", "src_port", "dst_port", "c-ip", "cs-host"}
 )
 _RULE_METADATA = ["rule_level", "family"]
+# Counts of neighbouring events and alerts, and the score made of them, follow the size of the
+# source file: small attack samples against busy benign machines. No `windows` model sees them.
+_WINDOWS_LEAKS = ("context.", "risk_score")
+_MAX_F1_DROP = 0.10  # more without rule metadata, and rule identity is leaking the source
+_HIGH_PROBE = 0.80  # a column this good on its own is reported
 _USER_FIELDS = ("EventData.User", "EventData.TargetUserName", "EventData.SubjectUserName", "user")
 _ADDRESS_FIELDS = ("EventData.SourceIp", "EventData.IpAddress", "src_ip", "c-ip")
 
@@ -69,19 +117,30 @@ class TrainingDataError(RuntimeError):
 
 
 @dataclass(frozen=True)
-class SplitData:
-    """One training split, in alert id order. ``events`` holds the trigger events only."""
+class AlertInputs:
+    """What a model row is built from. ``events`` holds the trigger events only."""
 
-    split: TrainingSplit
     alerts: list[Alert]
-    labels: list[str]
-    groups: list[str]
     events: dict[str, list[NormalizedEvent]]
     facts: dict[str, AlertFacts]
     risk: dict[str, RuleRisk]
 
     def triggers(self, rows: Sequence[int]) -> list[list[NormalizedEvent]]:
         return [self.events[self.alerts[i].alert_id] for i in rows]
+
+    def scorable(self) -> AlertInputs:
+        """The alerts that have a trigger event: without one there is nothing to score."""
+        kept = [alert for alert in self.alerts if self.events[alert.alert_id]]
+        return AlertInputs(alerts=kept, events=self.events, facts=self.facts, risk=self.risk)
+
+
+@dataclass(frozen=True)
+class SplitData(AlertInputs):
+    """One training split, in alert id order."""
+
+    split: TrainingSplit
+    labels: list[str]
+    groups: list[str]
 
 
 # --- loading -----------------------------------------------------------------------------------
@@ -96,9 +155,27 @@ def load_split(ctx: BenchContext, manifest: BenchV2Manifest, split: str) -> Spli
         raise TrainingDataError(f"the manifest has no alert in the {split} split")
     if any(item.label == "unlabelled" for item in items):
         raise TrainingDataError(f"an unlabelled alert in the {split} split")
+    inputs = build_inputs(ctx, _stored_alerts(ctx, items))
+    return SplitData(
+        alerts=inputs.alerts,
+        events=inputs.events,
+        facts=inputs.facts,
+        risk=inputs.risk,
+        split=split,
+        labels=[item.label for item in items],
+        groups=[item.group for item in items],
+    )
+
+
+def _store(ctx: BenchContext) -> EventStore:
     if not ctx.paths.warden_db.is_file():
         raise TrainingDataError("no event store: build the suite first")
-    store = EventStore(ctx.paths.warden_db)
+    return EventStore(ctx.paths.warden_db)
+
+
+def _stored_alerts(ctx: BenchContext, items: Sequence[BenchV2Item]) -> list[Alert]:
+    """The alerts of exactly these manifest items, each checked against its hash."""
+    store = _store(ctx)
     alerts: list[Alert] = []
     for item in items:
         alert = store.get_alert(item.alert_id)
@@ -107,10 +184,29 @@ def load_split(ctx: BenchContext, manifest: BenchV2Manifest, split: str) -> Spli
                 "the stored alerts and the manifest differ: freeze the suite again"
             )
         alerts.append(alert)
+    return alerts
 
+
+def build_inputs(ctx: BenchContext, alerts: Sequence[Alert]) -> AlertInputs:
+    """Trigger events, facts and rule risk of ``alerts``, as training builds them.
+
+    Neighbour alerts are taken from ``alerts`` itself, so pass the alerts of one split.
+    """
     weights = load_weights(ctx.paths.config / "risk_score.yaml")
+    return inputs_from_store(_store(ctx), weights, alerts)
+
+
+def inputs_from_store(
+    store: EventStore,
+    weights: RiskWeights,
+    alerts: Sequence[Alert],
+    *,
+    pool: Sequence[Alert] | None = None,
+) -> AlertInputs:
+    """``build_inputs`` on any store. ``pool`` holds the possible neighbour alerts, if they are
+    more than ``alerts``."""
     pools: defaultdict[str, list[Alert]] = defaultdict(list)
-    for alert in alerts:
+    for alert in alerts if pool is None else pool:
         pools[alert.host].append(alert)
     events: dict[str, list[NormalizedEvent]] = {}
     facts: dict[str, AlertFacts] = {}
@@ -121,15 +217,14 @@ def load_split(ctx: BenchContext, manifest: BenchV2Manifest, split: str) -> Spli
         events[alert.alert_id] = found
         facts[alert.alert_id] = build_alert_facts(alert, found, pools[alert.host], taint)
         risk[alert.alert_id] = score_alert(alert, pools[alert.host], weights)
-    return SplitData(
-        split=split,
-        alerts=alerts,
-        labels=[item.label for item in items],
-        groups=[item.group for item in items],
-        events=events,
-        facts=facts,
-        risk=risk,
-    )
+    return AlertInputs(alerts=list(alerts), events=events, facts=facts, risk=risk)
+
+
+def split_inputs(ctx: BenchContext, items: Sequence[BenchV2Item]) -> AlertInputs:
+    """``build_inputs`` of the stored alerts of these items, in alert id order. Pass the items of
+    one split."""
+    ordered = sorted(items, key=lambda item: item.alert_id)
+    return build_inputs(ctx, _stored_alerts(ctx, ordered))
 
 
 def _attack_event_ids(ctx: BenchContext, data: SplitData) -> set[str]:
@@ -158,7 +253,7 @@ def _attack_event_ids(ctx: BenchContext, data: SplitData) -> set[str]:
 # --- novelty -----------------------------------------------------------------------------------
 
 
-def _for_novelty(
+def for_novelty(
     events: Sequence[NormalizedEvent], variant: ModelVariant | None
 ) -> list[NormalizedEvent]:
     """The events as the novelty model may see them."""
@@ -209,7 +304,7 @@ class _Novelty:
         self.seed = seed
         self.attacks = _attack_event_ids(ctx, dev)
         self.rows = [
-            _for_novelty(events, variant) for events in dev.triggers(range(len(dev.alerts)))
+            for_novelty(events, variant) for events in dev.triggers(range(len(dev.alerts)))
         ]
         self.folds_without = 0  # folds with too few benign events to learn from
         self._done: dict[bytes, np.ndarray] = {}
@@ -239,24 +334,203 @@ class _Novelty:
         return self._done[key]
 
 
+def score_novelty(
+    model: TrainedModel, inputs: AlertInputs, variant: ModelVariant | None
+) -> np.ndarray:
+    """(alerts, 2): novelty_max and novelty_mean of each alert's trigger events."""
+    rows = inputs.triggers(range(len(inputs.alerts)))
+    return novelty_matrix(model, [for_novelty(events, variant) for events in rows])
+
+
 # --- the frame ---------------------------------------------------------------------------------
 
 
-def _frame(data: SplitData, variant: ModelVariant | None, values: np.ndarray) -> pd.DataFrame:
+def _check_model(model_suite: TrainingSuite, variant: ModelVariant | None) -> None:
+    allowed = (None,) if model_suite == "windows" else get_args(ModelVariant)
+    if variant not in allowed:
+        raise TrainingDataError(f"the {model_suite} models have no such variant")
+
+
+def model_frame(
+    inputs: AlertInputs,
+    values: np.ndarray,
+    *,
+    model_suite: TrainingSuite,
+    variant: ModelVariant | None,
+) -> pd.DataFrame:
+    """The columns a model of ``model_suite`` and ``variant`` may see, one row per alert.
+
+    ``values`` are the two novelty columns. Text and facts come from ``inputs``.
+    """
+    _check_model(model_suite, variant)
     frame = build_alert_frame(
-        data.alerts,
-        data.events,
-        data.facts,
-        data.risk,
-        {alert.alert_id: (0.0, 0.0) for alert in data.alerts},
+        inputs.alerts,
+        inputs.events,
+        inputs.facts,
+        inputs.risk,
+        {alert.alert_id: (0.0, 0.0) for alert in inputs.alerts},
         text_fields=TEXT_FIELDS_FULL if variant == "full" else TEXT_FIELDS,
     )
     frame["novelty_max"] = values[:, 0]
     frame["novelty_mean"] = values[:, 1]
+    if model_suite == "windows":
+        return frame[[c for c in frame.columns if not c.startswith(_WINDOWS_LEAKS)]]
     if variant != "portable":
         return frame
     kept = [c for c in frame.columns if c.startswith(_PORTABLE_FACTS) or c in _PORTABLE_OTHERS]
     return frame[kept]
+
+
+def scoring_frame(
+    inputs: AlertInputs,
+    novelty_model: TrainedModel,
+    *,
+    model_suite: TrainingSuite,
+    variant: ModelVariant | None,
+) -> pd.DataFrame:
+    """The frame to give ``alert_model.score_alerts``: the saved novelty model and the model's
+    own suite and variant, whatever suite the alerts are from."""
+    _check_model(model_suite, variant)
+    values = score_novelty(novelty_model, inputs, variant)
+    return model_frame(inputs, values, model_suite=model_suite, variant=variant)
+
+
+# --- scoring a run -----------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ModelSource:
+    """The suite root a run reads its models from, and which of them."""
+
+    root: Path
+    suite: TrainingSuite
+    variant: ModelVariant | None
+
+
+@dataclass(frozen=True)
+class DevNovelty:
+    """Out-of-fold ``novelty_max`` of every `dev` alert, and the threshold taken from them."""
+
+    scores: dict[str, float | None]  # None: the alert's fold had too few benign events
+    threshold: float
+
+
+def read_only_ml_dir(suite_root: Path) -> Path:
+    """``<suite root>/ml``, to read from. Nothing in it may lead elsewhere."""
+    directory = suite_root / "ml"
+    if not directory.is_dir():
+        raise TrainingDataError(f"no trained model: run `bench train` for {suite_root.name} first")
+    if directory.resolve() != directory or any(
+        path.resolve().parent != directory for path in directory.iterdir()
+    ):
+        raise BenchIsolationError(f"a model directory leads elsewhere: {directory}")
+    return directory
+
+
+def model_source(ctx: BenchContext) -> ModelSource:
+    """Where the models of ``ctx.suite`` are (ARCHITECTURE §17.5, training pools).
+
+    A training suite reads its own root. A log suite reads the `portable` model of the
+    ``real_alerts`` root beside its own: the one place outside its root that it may read, and it
+    only reads the files in ``ml``.
+    """
+    root = ctx.paths.data
+    if root.name != ctx.suite or root.parent.name != ctx.paths.bench_v2_root.name:
+        raise BenchIsolationError(f"not the root of suite {ctx.suite}: {root}")
+    if ctx.suite == "windows":
+        source = ModelSource(root, "windows", None)
+    elif ctx.suite == "real_alerts":
+        source = ModelSource(root, "real_alerts", "full")
+    else:
+        source = ModelSource(root.parent / "real_alerts", "real_alerts", "portable")
+    read_only_ml_dir(source.root)
+    return source
+
+
+def novelty_sha256(suite_root: Path, variant: ModelVariant | None) -> str | None:
+    """The hash of the saved novelty model, or None if there is none that loads."""
+    try:
+        am.load_novelty(suite_root, variant=variant)  # checks the file against this hash
+        path = am._novelty_path(suite_root, variant).with_suffix(".sha256")
+        return path.read_text(encoding="ascii").split()[0]
+    except am.AlertModelError:
+        return None
+
+
+def _truth(labels: Sequence[str]) -> np.ndarray:
+    return np.array([label == "attack" for label in labels], dtype=int)
+
+
+def dev_probabilities(
+    ctx: BenchContext,
+    manifest: BenchV2Manifest,
+    source: ModelSource,
+    model: am.CalibratedAlertModel,
+    entry: ModelCardEntry,
+) -> dict[str, float | None]:
+    """P(attack) of every `dev` alert of a training suite from its cross-validation fold.
+
+    The fold scores are the grouped ones stored at training, passed through the model's
+    calibrator. The rows are built again and must hash to what was cross-validated, or a score
+    could belong to another alert. None: the alert's fold could not train.
+    """
+    dev = load_split(ctx, manifest, "dev")
+    novel = am.load_novelty(source.root, variant=source.variant)
+    frame = scoring_frame(dev, novel, model_suite=source.suite, variant=source.variant)
+    report = next((r for r in entry.cv_report if r.scheme == "grouped"), None)
+    if (
+        report is None
+        or len(report.oof_decisions) != len(dev.alerts)
+        or report.data_sha256 != model.base.data_sha256
+        or not set(model.base.columns) <= set(frame.columns)
+        or am._digest(frame, model.base.columns, _truth(dev.labels)) != report.data_sha256
+    ):
+        raise TrainingDataError(
+            "the dev rows differ from the ones that were cross-validated: train again"
+        )
+    decisions = np.array([np.nan if v is None else v for v in report.oof_decisions], dtype=float)
+    scored = np.isfinite(decisions)
+    probabilities = np.full(len(decisions), np.nan)
+    probabilities[scored] = am._calibrated(model, decisions[scored])
+    return {
+        alert.alert_id: float(value) if np.isfinite(value) else None
+        for alert, value in zip(dev.alerts, probabilities, strict=True)
+    }
+
+
+def dev_novelty(
+    ctx: BenchContext,
+    manifest: BenchV2Manifest,
+    variants: Sequence[ModelVariant | None],
+) -> dict[ModelVariant | None, DevNovelty]:
+    """Out-of-fold novelty of a training suite's `dev` alerts, for each variant.
+
+    The folds are those of the grouped cross-validation, and each fold's novelty learns from the
+    benign alerts of the other folds only. The threshold is the score with the highest F1 on these
+    out-of-fold scores (a tie takes the lower), the rule the alert model uses.
+    """
+    dev = load_split(ctx, manifest, "dev")
+    y = _truth(dev.labels)
+    _, splits = am._folds(y, np.array(dev.groups, dtype=str), 5)
+    found: dict[ModelVariant | None, DevNovelty] = {}
+    for variant in variants:
+        learner = _Novelty(ctx, dev, variant)
+        scores = np.full(len(y), np.nan)
+        for train, test in splits:
+            model = learner.train([int(i) for i in train]) if len(test) else None
+            if model is not None:
+                scores[test] = novelty_matrix(model, [learner.rows[i] for i in test])[:, 0]
+        scored = np.isfinite(scores)
+        if len(np.unique(y[scored])) < 2:
+            raise TrainingDataError("the out-of-fold novelty covers a single class: no threshold")
+        found[variant] = DevNovelty(
+            scores={
+                alert.alert_id: float(value) if np.isfinite(value) else None
+                for alert, value in zip(dev.alerts, scores, strict=True)
+            },
+            threshold=am._best_threshold(scores[scored], y[scored]),
+        )
+    return found
 
 
 # --- shortcut probe ----------------------------------------------------------------------------
@@ -310,7 +584,50 @@ def _probe(env: pd.DataFrame, labels: list[str], groups: list[str]) -> dict[str,
     return found
 
 
+def _column_probes(frame: pd.DataFrame, labels: list[str], learner: _Novelty) -> dict[str, Any]:
+    """Each column the `windows` model sees, alone and ungrouped. The novelty columns are also
+    read as numbers: as the final model learns them, and from models that never saw the row."""
+    rows = [str(i) for i in range(len(labels))]
+    columns = [str(c) for c in frame.columns if c != "text"]
+    constant = [c for c in columns if frame[c].nunique() < 2]
+    alone = {c: am.shortcut_probe(frame[[c]], labels, rows) for c in columns if c not in constant}
+
+    unseen = np.zeros((len(labels), 2))
+    splitter = StratifiedKFold(n_splits=5, shuffle=True, random_state=0)
+    for train, test in splitter.split(unseen, labels):
+        unseen[test] = learner.fold(train)[test]
+    names = ("novelty_max", "novelty_mean")
+    numeric = {
+        kind: {name: am.shortcut_probe(table[[name]], labels, rows, numeric=True) for name in names}
+        for kind, table in (
+            ("as_trained", frame),
+            ("out_of_fold", pd.DataFrame(unseen, columns=list(names))),
+        )
+    }
+    high = {
+        name for found in (alone, *numeric.values()) for name, v in found.items() if v > _HIGH_PROBE
+    }
+    return {
+        "ungrouped": alone,
+        "constant": constant,
+        "numeric": numeric,
+        "above_0_80": sorted(high),
+    }
+
+
 # --- training ----------------------------------------------------------------------------------
+
+
+def rule_metadata_leaks(
+    rows: Mapping[str, Mapping[str, Mapping[str, float | None]]],
+) -> bool:
+    """TASKS V3.4 step 2: True if any kind's grouped F1 drops by more than 0.10 without
+    ``rule_level`` and ``family``, or cannot be compared (then they are dropped too)."""
+    for row in rows.values():
+        kept, without = row["with"]["f1"], row["without"]["f1"]
+        if kept is None or without is None or kept - without > _MAX_F1_DROP:
+            return True
+    return False
 
 
 def _number(value: float | None) -> str:
@@ -356,7 +673,7 @@ def train_suite(ctx: BenchContext, *, kind: str, variant: str | None = None) -> 
     if kind not in get_args(ModelKind):
         raise TrainingDataError(f"unknown model kind: choose {' or '.join(get_args(ModelKind))}")
     model_kind = cast(ModelKind, kind)
-    chosen = _variant(suite, variant)
+    version = _variant(suite, variant)
     assert_inside_bench(ctx.paths.ml_dir, ctx)
     started = time.perf_counter()
 
@@ -367,21 +684,38 @@ def train_suite(ctx: BenchContext, *, kind: str, variant: str | None = None) -> 
     held = load_split(ctx, manifest, "calibration")
     loaded = time.perf_counter()
 
-    learner = _Novelty(ctx, dev, chosen)
+    learner = _Novelty(ctx, dev, version)
     every_row = list(range(len(dev.alerts)))
     novel = learner.train(every_row)
     if novel is None:
         raise TrainingDataError(f"fewer than {MIN_TRAINING_EVENTS} benign events for the novelty")
-    frame = _frame(dev, chosen, novelty_matrix(novel, learner.rows))
-    held_rows = [_for_novelty(e, chosen) for e in held.triggers(range(len(held.alerts)))]
-    held_frame = _frame(held, chosen, novelty_matrix(novel, held_rows))
+    values = novelty_matrix(novel, learner.rows)
+    frame = model_frame(dev, values, model_suite=suite, variant=version)
+    held_frame = scoring_frame(held, novel, model_suite=suite, variant=version)
 
-    def grouped_cv(data: pd.DataFrame) -> CVReport:
+    def grouped_cv(data: pd.DataFrame, of_kind: ModelKind) -> CVReport:
         return am.cross_validate_grouped(
-            data, dev.labels, dev.groups, kind=model_kind, novelty_for_fold=learner.fold
+            data, dev.labels, dev.groups, kind=of_kind, novelty_for_fold=learner.fold
         )
 
-    grouped = grouped_cv(frame)
+    measured: dict[str, Any] = {}
+    if suite == "windows":
+        # Step 2 of V3.4 is decided over both kinds, so that they keep the same columns.
+        without = frame.drop(columns=_RULE_METADATA)
+        rows: dict[str, Any] = {
+            each: {
+                "with": _summary(grouped_cv(frame, each)),
+                "without": _summary(grouped_cv(without, each)),
+            }
+            for each in get_args(ModelKind)
+        }
+        dropped = rule_metadata_leaks(rows)
+        measured["rule_metadata"] = {**rows, "dropped": dropped}
+        if dropped:
+            frame = without
+            held_frame = held_frame.drop(columns=_RULE_METADATA)
+
+    grouped = grouped_cv(frame, model_kind)
     reports = [grouped]
     if suite == "real_alerts":
         reports.append(
@@ -401,21 +735,16 @@ def train_suite(ctx: BenchContext, *, kind: str, variant: str | None = None) -> 
     # The grouped probe cannot see a column nested inside the groups (a host, a source file).
     probe_ungrouped = _probe(env, dev.labels, [str(i) for i in every_row])
     named, text = am.strongest_features(model)
-    measured: dict[str, Any] = {
-        "probe": probe,
-        "probe_ungrouped": probe_ungrouped,
-        "at_threshold": at_threshold,
-        "strongest": {"named": named, "text": text},
-        "columns_banned_in_frame": 0,  # the builder asserts it and the model refuses otherwise
-    }
+    measured.update(
+        probe=probe,
+        probe_ungrouped=probe_ungrouped,
+        at_threshold=at_threshold,
+        strongest={"named": named, "text": text},
+        columns_banned_in_frame=0,  # the builder asserts it and the model refuses otherwise
+        folds_without_novelty=learner.folds_without,
+    )
     if suite == "windows":
-        without = frame.drop(columns=_RULE_METADATA)
-        measured["rule_metadata"] = {
-            "with": _summary(grouped),
-            "without": _summary(grouped_cv(without)),
-            # risk_score is made from the rule level too.
-            "without_risk_score_too": _summary(grouped_cv(without.drop(columns="risk_score"))),
-        }
+        measured["probe_columns"] = _column_probes(frame, dev.labels, learner)
     else:
         attack_types = [
             facts.http.attack_type.value if facts.http else "none"
@@ -425,7 +754,6 @@ def train_suite(ctx: BenchContext, *, kind: str, variant: str | None = None) -> 
             "grouped": am.reference_rows(dev.labels, attack_types, dev.groups),
             "stratified": am.reference_rows(dev.labels, attack_types, None),
         }
-    measured["folds_without_novelty"] = learner.folds_without
 
     split_sizes: dict[TrainingSplit, dict[Literal["attack", "benign"], int]] = {}
     for data in (dev, held):
@@ -434,24 +762,25 @@ def train_suite(ctx: BenchContext, *, kind: str, variant: str | None = None) -> 
     path = am.save_alert_model(
         calibrated,
         ctx.paths.data,
-        variant=chosen,
+        variant=version,
         training_suites=[suite],
         split_sizes=split_sizes,
         cv_reports=reports,
         dev=evaluation,
         probe_result=probe["all"],
     )
-    am.save_novelty(novel, ctx.paths.data, variant=chosen)
+    am.save_novelty(novel, ctx.paths.data, variant=version)
+    choice = am.choose_model(ctx.paths.data, variant=version)
     measured["seconds"] = {
         "load": round(loaded - started, 1),
         "total": round(time.perf_counter() - started, 1),
     }
-    key = model_kind if chosen is None else f"{model_kind}_{chosen}"
+    key = model_kind if version is None else f"{model_kind}_{version}"
     target = ctx.paths.ml_dir / f"measurements_{key}.json"
     target.write_text(json.dumps(measured, indent=2), encoding="utf-8", newline="\n")
 
     lines = [
-        f"suite {suite}  kind {model_kind}  variant {chosen or '-'}",
+        f"suite {suite}  kind {model_kind}  variant {version or '-'}",
         *(
             f"{split}: attack {n['attack']}  benign {n['benign']}"
             for split, n in split_sizes.items()
@@ -470,9 +799,21 @@ def train_suite(ctx: BenchContext, *, kind: str, variant: str | None = None) -> 
             lines.append(_row(f"always_attack ({scheme})", rows["always_attack"]))
             lines.append(_row(f"attack_type_majority ({scheme})", rows["key_majority"]))
     if "rule_metadata" in measured:
-        rows = measured["rule_metadata"]
-        lines.append(_row("without rule metadata", rows["without"]))
-        lines.append(_row("without rule metadata and risk", rows["without_risk_score_too"]))
+        found = measured["rule_metadata"]
+        for each in get_args(ModelKind):
+            lines.append(_row(f"{each} with rule metadata", found[each]["with"]))
+            lines.append(_row(f"{each} without rule metadata", found[each]["without"]))
+        lines.append(f"rule metadata dropped: {'yes' if found['dropped'] else 'no'}")
+    if "probe_columns" in measured:
+        probes = measured["probe_columns"]
+        lines.append(
+            "columns above 0.80 alone (ungrouped): " + (", ".join(probes["above_0_80"]) or "none")
+        )
+        for how, scores in probes["numeric"].items():
+            lines.append(
+                f"novelty as a number, {how}: "
+                + "  ".join(f"{name} {_number(v)}" for name, v in scores.items())
+            )
     lines += [
         f"decision threshold {evaluation.decision_threshold:.4f}  "
         f"brier {evaluation.brier_score:.4f}  calibration {calibrated.method}",
@@ -483,7 +824,87 @@ def train_suite(ctx: BenchContext, *, kind: str, variant: str | None = None) -> 
         f"folds without a novelty model: {learner.folds_without}",
         f"30 strongest features: {text} text, {len(named)} named",
         *(f"  {weight:+.4f}  {name}" for name, weight in named),
+        "chosen kind: none yet (train every kind on the same data)"
+        if choice is None
+        else f"chosen kind: {choice.kind}, {choice.reason}",
         f"wrote {path}",
         f"wrote {target}",
     ]
     return lines
+
+
+# --- the transfer check ------------------------------------------------------------------------
+
+
+def transfer_check() -> list[str]:
+    """Score every ``ait_rm`` alert (all `dev`) with the chosen `portable` model and record
+    counts in the ``real_alerts`` model card (TASKS V3.4, step 5). ``ait_rm`` is only read."""
+    with bench_context("real_alerts") as ctx:
+        root = ctx.paths.data
+        assert_inside_bench(ctx.paths.ml_dir, ctx)
+        model, entry = am.load_chosen_model(root, variant="portable")
+        novel = am.load_novelty(root, variant="portable")
+
+    with bench_context("ait_rm") as ctx:
+        manifest = load_manifest(ctx.paths.bench_manifest_file)
+        if manifest.suite != "ait_rm":
+            raise TrainingDataError("the manifest is of another suite")
+        items = sorted(manifest.items, key=lambda item: item.alert_id)
+        if any(item.split != "dev" for item in items):
+            raise TrainingDataError("the transfer check reads the dev split only")
+        if any(item.label not in ("attack", "benign") for item in items):
+            raise TrainingDataError("an unlabelled alert in the dev split")
+        inputs = build_inputs(ctx, _stored_alerts(ctx, items))
+
+    frame = scoring_frame(inputs, novel, model_suite="real_alerts", variant="portable")
+    facts = [inputs.facts[alert.alert_id] for alert in inputs.alerts]
+    scores = am.score_alerts(model, frame, facts)
+
+    attack: list[TransferAlert] = []
+    benign: Counter[tuple[bool, bool]] = Counter()  # (has web facts, flagged)
+    for item, alert, fact, score in zip(items, inputs.alerts, facts, scores, strict=True):
+        flagged = score.probability >= entry.decision_threshold
+        if item.label == "benign":
+            benign[fact.web is not None, flagged] += 1
+            continue
+        attack.append(
+            TransferAlert(
+                probability=score.probability,
+                flagged=flagged,
+                family=alert.family,
+                trigger_events=len(inputs.events[alert.alert_id]),
+                web_facts=fact.web is not None,
+            )
+        )
+    attack.sort(key=lambda found: -found.probability)
+    check = TransferCheck(
+        suite="ait_rm",
+        kind=entry.kind,
+        model_version=model.model_version,
+        decision_threshold=entry.decision_threshold,
+        attack=attack,
+        n_benign=sum(benign.values()),
+        benign_flagged=benign[True, True] + benign[False, True],
+        n_benign_web=benign[True, True] + benign[True, False],
+        benign_web_flagged=benign[True, True],
+    )
+    path = am.save_transfer(root, check)
+    share = check.benign_flagged / check.n_benign if check.n_benign else float("nan")
+    return [
+        f"transfer check on ait_rm (dev): {check.kind} portable, "
+        f"threshold {check.decision_threshold:.4f}",
+        f"attack alerts: {len(attack)}, "
+        f"at or above the threshold: {sum(a.flagged for a in attack)}",
+        *(
+            f"  probability {a.probability:.4f}  {'flagged' if a.flagged else 'not flagged'}"
+            f"  family {a.family}  trigger events {a.trigger_events}"
+            f"  web facts {'yes' if a.web_facts else 'no'}"
+            for a in attack
+        ),
+        f"benign at or above the threshold: {check.benign_flagged} of {check.n_benign} "
+        f"({share:.1%})",
+        f"  with web facts: {check.benign_web_flagged} of {check.n_benign_web}",
+        f"  without web facts: {check.benign_flagged - check.benign_web_flagged} "
+        f"of {check.n_benign - check.n_benign_web}",
+        f"wrote {path}",
+    ]

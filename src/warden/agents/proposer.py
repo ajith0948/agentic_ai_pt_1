@@ -203,9 +203,13 @@ def build_menu(state: TriageState, config: RunnableConfig) -> dict[str, Any]:
             raise V2RoleNotConfigured(f"models.yaml has no route for the v2 role {role!r}")
     alert = state["alert"]
     family_checklist(alert.family)  # a missing checklist stops the case before any agent runs
-    store = configured(config, "store")
+    # A caller that knows better which alerts may be neighbours passes them: the benchmark runner
+    # gives those of the alert's own split. Without them the whole store is read, as it is live.
+    neighbours = config["configurable"].get("neighbours")
+    if neighbours is None:
+        neighbours = configured(config, "store").load_alerts()
     facts = flatten(
-        build_alert_facts(alert, state.get("events", []), store.load_alerts(), state.get("taint"))
+        build_alert_facts(alert, state.get("events", []), neighbours, state.get("taint"))
     )
     menu = menu_for({**state, "facts": facts}, config)
     if not menu.options:

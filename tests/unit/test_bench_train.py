@@ -13,12 +13,14 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
 from warden.cli import app
 from warden.eval.bench_builder import alert_sha256
-from warden.eval.bench_v2.freeze import freeze
+from warden.eval.bench_v2.context import bench_context
+from warden.eval.bench_v2.freeze import freeze, load_manifest
 from warden.eval.bench_v2.secalert_adapter import load_secalert_vocab, to_event_and_alert
 from warden.ingest.event_store import EventStore
 from warden.ml import alert_model as am
@@ -125,13 +127,17 @@ def _real_alerts(data: Path) -> tuple[Path, list[BenchV2Item]]:
     return root, items
 
 
-def _event(source_file: str, number: int, attack: bool) -> NormalizedEvent:
-    image = "powershell.exe" if attack else "cmd.exe"
-    command = f"powershell -enc QWxhZGRpbjpvcGVu{number}" if attack else f"cmd /c dir r{number}"
+def _event(source_file: str, number: int, attack: bool, shown: bool = True) -> NormalizedEvent:
+    """``shown=False`` gives attack and benign events the same content."""
+    attack_like = attack and shown
+    image = "powershell.exe" if attack_like else "cmd.exe"
+    command = (
+        f"powershell -enc QWxhZGRpbjpvcGVu{number}" if attack_like else f"cmd /c dir r{number}"
+    )
     fields = {
         "EventData.Image": f"C:\\Windows\\System32\\{image}",
         "EventData.CommandLine": command,
-        "EventData.User": "CORP\\alice" if attack else "CORP\\bob",
+        "EventData.User": "CORP\\alice" if attack_like else "CORP\\bob",
     }
     raw = f"{source_file}:{number}".encode()
     return NormalizedEvent(
@@ -152,7 +158,7 @@ def _event(source_file: str, number: int, attack: bool) -> NormalizedEvent:
     )
 
 
-def _windows(data: Path) -> tuple[Path, list[BenchV2Item]]:
+def _windows(data: Path, *, shown: bool = True) -> tuple[Path, list[BenchV2Item]]:
     root = data / "bench_v2" / "windows"
     events, alerts, items = [], [], []
     sources: dict[str, SourceFile] = {}
@@ -169,7 +175,7 @@ def _windows(data: Path) -> tuple[Path, list[BenchV2Item]]:
                 split=split,
                 events=1,
             )
-            event = _event(source_file, number, attack)
+            event = _event(source_file, number, attack, shown)
             alert = Alert(
                 alert_id=f"w{number:04d}",
                 rule_id="r-attack" if attack else "r-benign",
@@ -274,13 +280,13 @@ def test_real_alerts_full_and_portable(tmp_data_dir: Path) -> None:
     }
     assert full["probe_result"] > 0.9  # destination port and the forwarded-for header leak here
     assert {"rule_level", "family", "risk_score", "text"} <= set(full["columns"])
-    allowed = ("web.", "http.agent=", "http.method=", "http.status=")
     assert all(
-        name.startswith(allowed) or name in ("novelty_max", "novelty_mean", "text")
+        name.startswith("web.") or name in ("novelty_max", "novelty_mean", "text")
         for name in portable["columns"]
     )
     assert any(name.startswith("web.") for name in portable["columns"])
-    assert any(name.startswith("http.status=") for name in portable["columns"])
+    assert any(name.startswith("http.") for name in full["columns"])
+    assert any(name.startswith("context.") for name in full["columns"])
 
     measured = _measured(root, "logreg_full")
     assert set(measured["reference_rows"]) == {"grouped", "stratified"}
@@ -303,16 +309,247 @@ def test_windows_trains_with_and_without_rule_metadata(tmp_data_dir: Path) -> No
         assert code == 0, output
     card = _card(root)
     assert set(card) == {"logreg", "hgb"}
+    for entry in card.values():
+        columns = entry["columns"]
+        assert not any(c.startswith("context.") or c == "risk_score" for c in columns)
+        assert {"rule_level", "family", "novelty_max", "novelty_mean", "text"} <= set(columns)
+        assert any(c.startswith("process.") for c in columns)
     assert [r["scheme"] for r in card["logreg"]["cv_report"]] == ["grouped"]
     measured = _measured(root, "logreg")
-    assert set(measured["rule_metadata"]) == {
-        "with",
-        "without",
-        "without_risk_score_too",
-    }
+    rows = measured["rule_metadata"]
+    assert set(rows) == {"logreg", "hgb", "dropped"}
+    assert set(rows["logreg"]) == set(rows["hgb"]) == {"with", "without"}
+    assert rows["dropped"] is False  # the events carry the signal without the rule
     assert {"host", "source_file", "rule_id", "all"} <= set(measured["probe"])
     assert measured["probe_ungrouped"]["host"] > 0.9
     assert "without rule metadata" in output
+
+
+def test_every_remaining_windows_column_is_probed_alone(tmp_data_dir: Path) -> None:
+    root, _ = _windows(tmp_data_dir.resolve())
+    code, output = _train("--suite", "windows", "--kind", "logreg")
+    assert code == 0, output
+    probes = _measured(root, "logreg")["probe_columns"]
+    columns = set(_card(root)["logreg"]["columns"]) - {"text"}
+    assert set(probes["ungrouped"]) | set(probes["constant"]) == columns
+    assert probes["ungrouped"]["rule_level"] > 0.9  # in this data the rule level is the label
+    assert "rule_level" in probes["above_0_80"]
+    # A score is a number: read as a category, one value per alert would always look harmless.
+    for kind in ("as_trained", "out_of_fold"):
+        assert set(probes["numeric"][kind]) == {"novelty_max", "novelty_mean"}
+    assert "columns above 0.80 alone" in output
+
+
+def test_rule_metadata_is_dropped_when_it_carries_the_score(tmp_data_dir: Path) -> None:
+    root, _ = _windows(tmp_data_dir.resolve(), shown=False)
+    code, output = _train("--suite", "windows", "--kind", "logreg")
+    assert code == 0, output
+    measured = _measured(root, "logreg")
+    rows = measured["rule_metadata"]
+    assert rows["logreg"]["with"]["f1"] - rows["logreg"]["without"]["f1"] > 0.10
+    assert rows["dropped"] is True
+    entry = _card(root)["logreg"]
+    assert not {"rule_level", "family"} & set(entry["columns"])
+    # the reported cross-validation is the one of the columns that are left
+    assert entry["cv_report"][0]["f1"] == rows["logreg"]["without"]["f1"]
+
+
+@pytest.mark.parametrize(
+    ("rows", "leaks"),
+    [
+        ({"logreg": (0.9, 0.85), "hgb": (0.7, 0.7)}, False),
+        ({"logreg": (0.9, 0.9), "hgb": (0.8, 0.69)}, True),  # one kind is enough
+        ({"logreg": (0.9, None), "hgb": (0.7, 0.7)}, True),  # cannot be judged: drop it
+        ({"logreg": (None, 0.5), "hgb": (0.7, 0.7)}, True),
+    ],
+)
+def test_the_rule_metadata_rule(
+    rows: dict[str, tuple[float | None, float | None]], leaks: bool
+) -> None:
+    found = {kind: {"with": {"f1": a}, "without": {"f1": b}} for kind, (a, b) in rows.items()}
+    assert td.rule_metadata_leaks(found) is leaks
+
+
+def test_the_kind_is_chosen_once_both_are_trained(tmp_data_dir: Path) -> None:
+    root, _ = _windows(tmp_data_dir.resolve())
+    code, output = _train("--suite", "windows", "--kind", "logreg")
+    assert code == 0, output
+    assert "chosen kind: none yet" in output
+    with pytest.raises(am.AlertModelError, match="chosen"):
+        am.load_chosen_model(root)
+    code, output = _train("--suite", "windows", "--kind", "hgb")
+    assert code == 0, output
+    text = (root / "ml" / "model_card.json").read_text(encoding="utf-8")
+    choice = json.loads(text)["chosen"]["default"]
+    f1 = {kind: entry["cv_report"][0]["f1"] for kind, entry in _card(root).items()}
+    assert choice["cv_f1"] == f1
+    assert f1[choice["kind"]] == max(f1.values())
+    assert choice["reason"]
+    assert f"chosen kind: {choice['kind']}" in output
+    assert am.load_chosen_model(root)[1].kind == choice["kind"]
+
+
+def test_scoring_helpers_build_what_training_builds(
+    tmp_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, _ = _real_alerts(tmp_data_dir.resolve())
+    trained: list[Any] = []
+    original = am.train_alert_model
+
+    def spy(frame: Any, *args: Any, **kwargs: Any) -> Any:
+        trained.append(frame)
+        return original(frame, *args, **kwargs)
+
+    monkeypatch.setattr(am, "train_alert_model", spy)
+    code, output = _train("--suite", "real_alerts", "--kind", "logreg", "--variant", "portable")
+    assert code == 0, output
+    with bench_context("real_alerts") as ctx:
+        dev = td.load_split(ctx, load_manifest(ctx.paths.bench_manifest_file), "dev")
+        inputs = td.build_inputs(ctx, dev.alerts)
+    novel = am.load_novelty(root, variant="portable")
+    frame = td.scoring_frame(inputs, novel, model_suite="real_alerts", variant="portable")
+    pd.testing.assert_frame_equal(frame, trained[0])
+    with pytest.raises(td.TrainingDataError, match="variant"):
+        td.scoring_frame(inputs, novel, model_suite="real_alerts", variant=None)
+    with pytest.raises(td.TrainingDataError, match="variant"):
+        td.scoring_frame(inputs, novel, model_suite="windows", variant="portable")
+
+
+# --- the transfer check ------------------------------------------------------------------------
+
+URI_MARK = "transfer-uri-marker"
+
+
+def _web_event(name: str, uri: str, query: str, agent: str, status: str) -> NormalizedEvent:
+    values = {
+        "cs-method": "GET",
+        "cs-uri-stem": uri,
+        "cs-uri-query": query,
+        "cs-user-agent": agent,
+        "sc-status": status,
+    }
+    raw = name.encode()
+    return NormalizedEvent(
+        event_id=name,
+        source="apache",
+        source_file="web/access.log",
+        source_sha256="0" * 64,
+        raw=raw,
+        raw_sha256=hashlib.sha256(raw).hexdigest(),
+        ts=datetime(2031, 1, 1, tzinfo=UTC),
+        host="web-box",
+        fields={
+            path: FieldValue(handle="$F0", path=path, value=value, tier=Tier.T2)
+            for path, value in values.items()
+        },
+    )
+
+
+def _ait(data: Path, *, split: str = "dev") -> tuple[Path, list[BenchV2Item]]:
+    """Two attack alerts and six benign ones, each of several requests; one has no request."""
+    root = data / "bench_v2" / "ait_rm"
+    events, alerts, items = [], [], []
+    for number in range(8):
+        attack = number < 2
+        own = [
+            _web_event(
+                f"web/access.log:{number * 10 + i}",
+                f"/{URI_MARK}/{number}/{i}",
+                "id=1+union+select+1,2" if attack else f"page={i}",
+                "sqlmap/1.7" if attack else "Mozilla/5.0",
+                "500" if attack else "200",
+            )
+            for i in range(3)
+        ]
+        if number == 7:
+            own = [_event("auth/auth.log", 700, False)]
+        alert = Alert(
+            alert_id=f"t{number}",
+            rule_id="r-web",
+            rule_title="title",
+            rule_level="medium",
+            rule_tags=["attack.execution"],
+            family="web" if number != 7 else "auth",
+            host="web-box",
+            first_seen=own[0].ts,
+            last_seen=own[0].ts,
+            trigger_event_ids=[event.event_id for event in own],
+            context_event_ids=[],
+        )
+        events.extend(own)
+        alerts.append(alert)
+        items.append(
+            _item("ait_rm", alert, "attack" if attack else "benign", f"block-{number}", split)
+        )
+    store = EventStore(root / "warden.sqlite")
+    store.insert_events(events)
+    store.store_alerts(alerts)
+    _freeze(root, "ait_rm", items)
+    return root, items
+
+
+def _train_portable() -> None:
+    for kind in ("logreg", "hgb"):
+        code, output = _train("--suite", "real_alerts", "--kind", kind, "--variant", "portable")
+        assert code == 0, output
+
+
+def test_the_transfer_check_reports_counts_only(tmp_data_dir: Path) -> None:
+    data = tmp_data_dir.resolve()
+    root, _ = _real_alerts(data)
+    other, _ = _ait(data)
+    _train_portable()
+    before = sorted(path.name for path in other.rglob("*"))
+    done = CliRunner().invoke(app, ["bench", "transfer"])
+    assert done.exit_code == 0, done.output
+    assert URI_MARK not in done.output
+    assert "sqlmap" not in done.output
+    assert sorted(path.name for path in other.rglob("*")) == before  # ait_rm is only read
+    card = json.loads((root / "ml" / "model_card.json").read_text(encoding="utf-8"))
+    found = card["transfer"]["ait_rm"]
+    assert found["kind"] == card["chosen"]["portable"]["kind"]
+    model, entry = am.load_chosen_model(root, variant="portable")
+    assert found["model_version"] == model.model_version
+    assert found["decision_threshold"] == entry.decision_threshold
+    assert [(a["family"], a["trigger_events"], a["web_facts"]) for a in found["attack"]] == [
+        ("web", 3, True),
+        ("web", 3, True),
+    ]
+    for alert in found["attack"]:
+        assert alert["flagged"] is (alert["probability"] >= entry.decision_threshold)
+    assert (found["n_benign"], found["n_benign_web"]) == (6, 5)
+    assert 0 <= found["benign_web_flagged"] <= found["benign_flagged"] <= 6
+    assert "benign at or above the threshold" in done.output
+
+    # A retrained portable model makes the old choice and its transfer numbers stale.
+    code, output = _train("--suite", "real_alerts", "--kind", "logreg")
+    assert code == 0, output
+    card = json.loads((root / "ml" / "model_card.json").read_text(encoding="utf-8"))
+    assert "ait_rm" in card["transfer"]  # the `full` variant leaves it alone
+    code, output = _train("--suite", "real_alerts", "--kind", "logreg", "--variant", "portable")
+    assert code == 0, output
+    card = json.loads((root / "ml" / "model_card.json").read_text(encoding="utf-8"))
+    assert card["transfer"] == {}
+
+
+def test_the_transfer_check_refuses_a_held_out_item(tmp_data_dir: Path) -> None:
+    data = tmp_data_dir.resolve()
+    root, _ = _real_alerts(data)
+    _, items = _ait(data, split="test_ood")
+    _poison(data / "bench_v2" / "ait_rm", [i.model_copy(update={"split": "test"}) for i in items])
+    _train_portable()
+    done = CliRunner().invoke(app, ["bench", "transfer"])
+    assert done.exit_code == 1
+    assert "split" in done.output
+    card = json.loads((root / "ml" / "model_card.json").read_text(encoding="utf-8"))
+    assert card.get("transfer", {}) == {}
+
+
+def test_the_transfer_check_needs_a_chosen_portable_model(tmp_data_dir: Path) -> None:
+    _ait(tmp_data_dir.resolve())
+    done = CliRunner().invoke(app, ["bench", "transfer"])
+    assert done.exit_code == 1
+    assert "model card" in done.output
 
 
 def test_novelty_of_a_fold_learns_from_its_benign_training_alerts_only(

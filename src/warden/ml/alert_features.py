@@ -78,6 +78,10 @@ _TIMES = re.compile(
 )
 
 
+# The only non-ASCII letters that ``re.IGNORECASE`` takes for an ASCII one.
+_ASCII_LOOKALIKES = str.maketrans({"\u0130": "i", "\u0131": "i", "\u017f": "s", "\u212a": "k"})
+
+
 def _is_address(value: str) -> bool:
     try:
         ipaddress.ip_address(value)
@@ -113,9 +117,15 @@ def _identifiers(alert: Alert, events: Sequence[NormalizedEvent]) -> set[str]:
     }
 
 
-def _identifier_pattern(identifiers: set[str]) -> re.Pattern[str] | None:
-    """One alternation of literals, longest first so a part never hides the whole."""
-    ordered = sorted(identifiers, key=lambda value: (-len(value), value))
+def _identifier_pattern(identifiers: set[str], text: str) -> re.Pattern[str] | None:
+    """One alternation of literals, longest first so a part never hides the whole.
+
+    A literal that ``text`` does not hold is left out: it cannot match, and trying many long ones
+    at every position is slow enough for a hostile log to abuse.
+    """
+    folded = text.translate(_ASCII_LOOKALIKES).lower()
+    present = {v for v in identifiers if not v.isascii() or v.lower() in folded}
+    ordered = sorted(present, key=lambda value: (-len(value), value))
     alternatives = [
         re.escape(value)
         if len(value) >= _GLUED_LENGTH
@@ -156,7 +166,7 @@ def _text(alert: Alert, events: Sequence[NormalizedEvent], text_fields: Sequence
         return ""
     # A lone surrogate would make pandas raise when it stores the column.
     joined = "\n".join(parts).encode("utf-8", "replace").decode("utf-8")
-    return _redact(joined, _identifier_pattern(_identifiers(alert, events)))
+    return _redact(joined, _identifier_pattern(_identifiers(alert, events), joined))
 
 
 def _lookup[T](values: Mapping[str, T], alert_id: str, name: str) -> T:

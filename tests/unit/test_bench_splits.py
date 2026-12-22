@@ -6,9 +6,12 @@ Every fixture is made up here; nothing is read from the real suites.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import tracemalloc
+import zipfile
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import get_args
@@ -17,6 +20,7 @@ import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
+from warden.canonical import sha256_hex
 from warden.cli import app
 from warden.eval.bench_builder import alert_sha256
 from warden.eval.bench_v2.context import BenchContext, bench_context
@@ -37,6 +41,7 @@ from warden.models.bench_v2 import (
     BenchV2Config,
     BenchV2Manifest,
     EventLabel,
+    FileParse,
     MemberRule,
     SourceFile,
     SourceRole,
@@ -73,6 +78,10 @@ WIN11 = "evtx-baseline-win11-client"
 def _data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("WARDEN_DATA_DIR", str(tmp_path / "data"))
     reset_caches()
+    raw = tmp_path / "data" / "raw"
+    raw.mkdir(parents=True)
+    for name, members in WEBLOG_ARCHIVES.items():
+        (raw / f"{name}.zip").write_bytes(_zip_bytes([*members]))
     yield
     reset_caches()
 
@@ -92,6 +101,56 @@ def _archive(name: str, suite: Suite, role: SourceRole, **member: object) -> Arc
     )
 
 
+X_LOG = "organization-x/log/apache2/access.log"
+Y_LOG = "organization-y/log/home/site/logs/site.access_log"
+Y_OTHER = "organization-y/log/home/other/logs/other.access_log"
+Y_AUTH = "organization-y/log/auth.log"
+
+# archive -> member -> loader: the shape of the real_web entries of config/bench_v2.yaml
+WEBLOG_ARCHIVES = {
+    "organization-x": {"organization-x/ground-truth/x.yaml": "side", X_LOG: "apache"},
+    "organization-y": {
+        "organization-y/ground-truth/y.yaml": "side",
+        Y_LOG: "apache",
+        Y_OTHER: "apache",
+        Y_AUTH: "ssh",
+    },
+}
+# every log the archives hold, as ``bench ingest`` lists them in parse_table.jsonl
+ALL_LOGS = [
+    member
+    for members in WEBLOG_ARCHIVES.values()
+    for member, loader in members.items()
+    if loader != "side"
+]
+
+
+def _zip_bytes(names: Sequence[str]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name in names:
+            archive.writestr(zipfile.ZipInfo(name), b"x")
+    return buffer.getvalue()
+
+
+def _weblog(name: str, members: dict[str, str]) -> ArchiveSource:
+    data = _zip_bytes([*members])
+    return ArchiveSource(
+        name=f"weblog-{name}",
+        suite="real_web",
+        url="https://example.invalid/a.zip",
+        local=f"{name}.zip",
+        size_bytes=len(data),
+        sha256=hashlib.sha256(data).hexdigest(),
+        licence="test",
+        role="mixed",
+        members=[
+            MemberRule.model_validate({"glob": member, "loader": loader})
+            for member, loader in members.items()
+        ],
+    )
+
+
 def _config() -> BenchV2Config:
     return BenchV2Config(
         seed=SEED,
@@ -102,7 +161,7 @@ def _config() -> BenchV2Config:
             _archive(TESTS, "windows", "attack", split="test"),
             _archive(WIN10, "windows", "benign", split="dev"),
             _archive(WIN11, "windows", "benign", split="test"),
-            _archive("weblog-organization-x", "real_web", "mixed"),
+            *[_weblog(name, members) for name, members in WEBLOG_ARCHIVES.items()],
             _archive("secalertbench", "real_alerts", "mixed"),
         ],
     )
@@ -165,8 +224,20 @@ def _ait(ctx: BenchContext) -> list[Alert]:
     return alerts
 
 
-X_LOG = "organization-x/log/apache2/access.log"
-Y_LOG = "organization-y/log/home/site/logs/site.access_log"
+def _parse_table(ctx: BenchContext, logs: Sequence[str], *, records: int = 0) -> None:
+    """What ``bench ingest`` writes, one row for each log it read."""
+    rows = [
+        FileParse(
+            source_file=name,
+            lines=records,
+            records=records,
+            malformed=0,
+            skipped=0,
+            parse_rate=1.0,
+        )
+        for name in logs
+    ]
+    _write(ctx.paths.bench_dir / "parse_table.jsonl", [row.model_dump_json() for row in rows])
 
 
 def _real_web(ctx: BenchContext) -> list[Alert]:
@@ -182,6 +253,7 @@ def _real_web(ctx: BenchContext) -> list[Alert]:
         rows.append(json.dumps(row))
     _store(ctx, alerts)
     _write(ctx.paths.bench_dir / "alert_labels.jsonl", rows)
+    _parse_table(ctx, ALL_LOGS)
     return alerts
 
 
@@ -399,10 +471,140 @@ def test_real_web_refuses_a_benign_row_and_an_unknown_organisation(
 ) -> None:
     with bench_context("real_web") as ctx:
         _store(ctx, [_alert("a", [event_id])])
+        _parse_table(ctx, ALL_LOGS)
         row = {"alert_id": "a", "label": label, "group": "h1", "attack_steps": []}
         _write(ctx.paths.bench_dir / "alert_labels.jsonl", [json.dumps(row)])
         with pytest.raises(FreezeError):
             build_manifest(ctx, _config())
+
+
+# -- real_web must be the whole suite ----------------------------------------------------------
+
+
+def _record(ctx: BenchContext) -> Path:
+    return ctx.paths.bench_dir / "ingest_coverage.json"
+
+
+@pytest.mark.parametrize(
+    "logs",
+    [
+        [X_LOG, Y_LOG],  # ``vhost_sample``: organisation Y with its smallest virtual host only
+        [X_LOG, Y_LOG, Y_OTHER],
+        [Y_LOG, Y_OTHER, Y_AUTH],
+        [*ALL_LOGS, "organization-y/log/home/more/logs/more.access_log"],
+    ],
+    ids=["vhost-sample", "no-auth-log", "no-organisation-x", "a-log-of-no-archive"],
+)
+def test_real_web_refuses_a_store_that_is_not_the_whole_ingest(logs: list[str]) -> None:
+    with bench_context("real_web") as ctx:
+        _real_web(ctx)
+        _parse_table(ctx, logs)
+        with pytest.raises(FreezeError, match="not ingested in full"):
+            build_manifest(ctx, _config())
+        assert not _record(ctx).exists()
+
+
+@pytest.mark.parametrize("content", [None, "{}\n", "not json\n"])
+def test_real_web_refuses_a_missing_or_bad_parse_table(content: str | None) -> None:
+    with bench_context("real_web") as ctx:
+        _real_web(ctx)
+        path = ctx.paths.bench_dir / "parse_table.jsonl"
+        if content is None:
+            path.unlink()
+        else:
+            path.write_text(content, encoding="utf-8")
+        with pytest.raises(FreezeError, match="parse_table"):
+            build_manifest(ctx, _config())
+
+
+def test_real_web_refuses_a_store_without_the_events_of_the_ingest() -> None:
+    with bench_context("real_web") as ctx:
+        _real_web(ctx)
+        _parse_table(ctx, ALL_LOGS, records=1)
+        store = EventStore(ctx.paths.warden_db)
+        store.insert_events([_event(f"{X_LOG}:0")])
+        with pytest.raises(FreezeError, match="events"):
+            build_manifest(ctx, _config())
+
+
+def test_real_web_refuses_an_archive_that_is_not_the_pinned_one() -> None:
+    with bench_context("real_web") as ctx:
+        _real_web(ctx)
+        (ctx.source_raw / "organization-y.zip").write_bytes(_zip_bytes([Y_LOG]))
+        with pytest.raises(FreezeError, match="organization-y"):
+            build_manifest(ctx, _config())
+
+
+def test_real_web_records_beside_the_manifest_that_the_ingest_was_whole() -> None:
+    with bench_context("real_web") as ctx:
+        _real_web(ctx)
+        _parse_table(ctx, ALL_LOGS, records=1)
+        EventStore(ctx.paths.warden_db).insert_events([_event(f"{n}:0") for n in ALL_LOGS])
+        manifest = build_manifest(ctx, _config())
+        freeze(manifest, ctx.paths.bench_manifest_file)
+
+        record = json.loads(_record(ctx).read_bytes())
+        assert record["ingested_in_full"] is True
+        assert record["log_files"] == {"organization-x": 1, "organization-y": 3}
+        assert record["events"] == 4
+        assert record["manifest_sha256"] == sha256_hex(ctx.paths.bench_manifest_file.read_bytes())
+
+        _parse_table(ctx, [X_LOG])  # a later sample ingest leaves no claim behind
+        with pytest.raises(FreezeError):
+            build_manifest(ctx, _config())
+        assert not _record(ctx).exists()
+
+
+@pytest.mark.parametrize("suite", [s for s in get_args(Suite) if s != "real_web"])
+def test_only_real_web_has_an_ingest_record(suite: Suite) -> None:
+    with bench_context(suite) as ctx:
+        _fill(ctx)
+        build_manifest(ctx, _config())
+        assert not _record(ctx).exists()
+
+
+# -- memory ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("suite", get_args(Suite))
+def test_freeze_never_loads_every_stored_alert(
+    suite: Suite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(self: EventStore) -> list[Alert]:
+        raise AssertionError("freeze loaded every alert")
+
+    with bench_context(suite) as ctx:
+        _fill(ctx)
+        monkeypatch.setattr(EventStore, "load_alerts", refuse)
+        assert build_manifest(ctx, _config()).items
+
+
+def _peak(work: Callable[[], object]) -> int:
+    tracemalloc.start()
+    try:
+        work()
+        return tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+
+
+def test_freeze_memory_does_not_grow_with_the_stored_alerts() -> None:
+    # No id is in two alerts: the JSON parser shares repeated strings, which would hide a leak.
+    alerts = [
+        _alert(f"big-{n:02d}", [f"{Y_LOG}:{n * 2000 + i}" for i in range(2000)]) for n in range(40)
+    ]
+    rows = [
+        json.dumps({"alert_id": a.alert_id, "label": "unlabelled", "group": "h1"}) for a in alerts
+    ]
+    with bench_context("real_web") as ctx:
+        _store(ctx, alerts)
+        _write(ctx.paths.bench_dir / "alert_labels.jsonl", rows)
+        _parse_table(ctx, ALL_LOGS)
+        config = _config()
+        del alerts
+        held = _peak(EventStore(ctx.paths.warden_db).load_alerts)
+        peak = _peak(lambda: build_manifest(ctx, config))
+    assert peak < held / 5, (peak, held)
 
 
 def test_real_alerts_items_follow_their_group_and_none_is_dropped() -> None:

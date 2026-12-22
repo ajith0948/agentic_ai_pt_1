@@ -5,6 +5,9 @@ Every alert is kept or counted as excluded; nothing is sampled. A missing, stale
 raises, and nothing ever defaults to benign. Error messages never quote a row, because rows hold
 dataset text and can belong to a held-out split.
 
+Alerts are read one at a time: a real_web alert can name tens of thousands of events. real_web is
+frozen only from the whole ingest, which ``bench/ingest_coverage.json`` records.
+
 The manifest holds no wall-clock time, so a rebuild from the same inputs is byte-identical.
 """
 
@@ -21,10 +24,11 @@ from typing import get_args
 
 from pydantic import BaseModel
 
-from warden.canonical import canonical_json
+from warden.canonical import canonical_json, sha256_hex
 from warden.eval.bench_builder import alert_sha256
 from warden.eval.bench_v2.context import BenchContext, assert_inside_bench
 from warden.eval.bench_v2.labels import label_alert, read_event_labels
+from warden.eval.bench_v2.sources import SourceError, list_members, match_glob, verify_archive
 from warden.eval.bench_v2.splits import assign_split
 from warden.ingest.event_store import EventStore
 from warden.models.alerts import Alert
@@ -33,6 +37,7 @@ from warden.models.bench_v2 import (
     BenchV2Config,
     BenchV2Item,
     BenchV2Manifest,
+    FileParse,
     SourceFile,
     SplitV2,
     SuiteAlertLabel,
@@ -41,6 +46,7 @@ from warden.models.bench_v2 import (
 # Fixed, never the clock: the day the source archives were pinned (ARCHITECTURE §17.2).
 CREATED_AT = "2026-11-11T00:00:00Z"
 _ORGANISATION = re.compile(r"(?:^|/)(organization-[a-z0-9]+)/")
+COVERAGE_NAME = "ingest_coverage.json"  # written beside the real_web manifest
 
 
 class FreezeError(RuntimeError):
@@ -64,18 +70,23 @@ def _rows[Row: BaseModel](ctx: BenchContext, name: str, model: type[Row]) -> Ite
                 raise FreezeError(f"{name}:{number}: bad row") from None
 
 
-def _alerts(ctx: BenchContext) -> list[Alert]:
+def _event_store(ctx: BenchContext) -> EventStore:
     assert_inside_bench(ctx.paths.warden_db, ctx)
     if not ctx.paths.warden_db.is_file():
         raise FreezeError(f"no event store: build the {ctx.suite} suite first")
-    alerts = EventStore(ctx.paths.warden_db).load_alerts()
-    if not alerts:
+    return EventStore(ctx.paths.warden_db)
+
+
+def _alert_store(ctx: BenchContext) -> tuple[EventStore, set[str]]:
+    """The suite store and the ids of its alerts. Read the alerts with ``iter_alerts``."""
+    store = _event_store(ctx)
+    stored = set(store.alert_ids())
+    if not stored:
         raise FreezeError(f"no alerts: run `warden bench detect --suite {ctx.suite}`")
-    return alerts
+    return store, stored
 
 
-def _check_same_alerts(labelled: set[str], alerts: list[Alert], name: str) -> None:
-    stored = {alert.alert_id for alert in alerts}
+def _check_same_alerts(labelled: set[str], stored: set[str], name: str) -> None:
     if labelled != stored:
         raise FreezeError(
             f"{name} and the stored alerts differ: {len(labelled - stored)} rows without an alert,"
@@ -114,7 +125,8 @@ def _block(when: datetime) -> str:
 
 def _ait(ctx: BenchContext, seed: int, excluded: Counter[str]) -> Iterator[BenchV2Item]:
     attack_events = read_event_labels(_input(ctx, "event_labels.jsonl"))
-    for alert in _alerts(ctx):
+    store, _ = _alert_store(ctx)
+    for alert in store.iter_alerts():
         label, steps = label_alert(alert, attack_events)
         if label == "ambiguous":
             excluded["ambiguous"] += 1
@@ -166,9 +178,9 @@ def _organisation(alert: Alert) -> str:
 def _real_web(ctx: BenchContext, seed: int, excluded: Counter[str]) -> Iterator[BenchV2Item]:
     """The dataset's rules are incomplete: an alert they do not match is unlabelled, not benign."""
     rows = _label_rows(ctx, ("attack", "unlabelled", "ambiguous"))
-    alerts = _alerts(ctx)
-    _check_same_alerts(set(rows), alerts, "alert_labels.jsonl")
-    for alert in alerts:
+    store, stored = _alert_store(ctx)
+    _check_same_alerts(set(rows), stored, "alert_labels.jsonl")
+    for alert in store.iter_alerts():
         label, _, steps = rows[alert.alert_id]
         if label == "ambiguous":
             excluded["ambiguous"] += 1
@@ -180,10 +192,10 @@ def _real_web(ctx: BenchContext, seed: int, excluded: Counter[str]) -> Iterator[
 
 def _real_alerts(ctx: BenchContext, seed: int) -> Iterator[BenchV2Item]:
     rows = _label_rows(ctx, ("attack", "benign"))
-    alerts = _alerts(ctx)
-    _check_same_alerts(set(rows), alerts, "alert_labels.jsonl")
+    store, stored = _alert_store(ctx)
+    _check_same_alerts(set(rows), stored, "alert_labels.jsonl")
     with_attack = {group for label, group, _ in rows.values() if label == "attack"}
-    for alert in alerts:
+    for alert in store.iter_alerts():
         label, group, steps = rows[alert.alert_id]
         split = assign_split(
             ctx.suite, group, seed=seed, has_attack=group in with_attack, fixed=None
@@ -214,8 +226,8 @@ def _windows(
         if archive.suite == ctx.suite and any(m.dev_share is not None for m in archive.members)
     }
     labels = {row.alert_id: row for row in _rows(ctx, "alert_labels.jsonl", AlertLabel)}
-    alerts = _alerts(ctx)
-    _check_same_alerts(set(labels), alerts, "alert_labels.jsonl")
+    store, stored = _alert_store(ctx)
+    _check_same_alerts(set(labels), stored, "alert_labels.jsonl")
 
     parent: dict[str, str] = {}
 
@@ -226,7 +238,8 @@ def _windows(
             name = parent[name]
         return name
 
-    for alert in alerts:
+    # Two passes over the store: the joined sets must be complete before any alert is placed.
+    for alert in store.iter_alerts():
         files = _files([*alert.trigger_event_ids, *alert.context_event_ids], sources)
         if all(sources[name].archive in sigma_archives for name in files):
             for name in files[1:]:
@@ -234,7 +247,7 @@ def _windows(
                 if low != high:
                     parent[high] = low
 
-    for alert in alerts:
+    for alert in store.iter_alerts():
         row = labels[alert.alert_id]
         if row.label == "ambiguous":
             excluded["ambiguous"] += 1
@@ -273,18 +286,66 @@ def _windows(
         )
 
 
+def _ingest_coverage(ctx: BenchContext, config: BenchV2Config) -> dict[str, object]:
+    """Refuse a real_web store that is not the whole ingest, such as a ``vhost_sample`` one.
+
+    ``parse_table.jsonl`` lists the logs ingest read. They must be exactly the event logs of the
+    pinned archives, and the store must hold as many events as the table counts.
+    """
+    ingested = {row.source_file: row.records for row in _rows(ctx, "parse_table.jsonl", FileParse)}
+    expected: set[str] = set()
+    for archive in config.archives:
+        if archive.suite != ctx.suite:
+            continue
+        try:
+            verify_archive(archive, ctx.source_raw)
+            members = list_members(archive, ctx.source_raw)
+        except SourceError as exc:
+            raise FreezeError(str(exc)) from None
+        for rule in archive.members:
+            if rule.loader == "side":
+                continue
+            matched = [name for name in members if match_glob(name, rule.glob)]
+            if not matched:
+                raise FreezeError(f"{archive.name}: no member matches {rule.glob!r}")
+            expected.update(matched)
+    if ingested.keys() != expected:
+        raise FreezeError(
+            f"{ctx.suite} is not ingested in full (a vhost sample?):"
+            f" {len(expected - ingested.keys())} of {len(expected)} logs are missing and"
+            f" {len(ingested.keys() - expected)} are of no archive."
+            f" Run `warden bench ingest`, `label` and `detect` for {ctx.suite} again"
+        )
+    events = _event_store(ctx).count()
+    if events != sum(ingested.values()):
+        raise FreezeError(
+            f"the store holds {events} events, parse_table.jsonl counts {sum(ingested.values())}:"
+            f" run `warden bench ingest --suite {ctx.suite}` again"
+        )
+    # The top folder of a log is its organisation.
+    log_files = Counter(name.split("/", 1)[0] for name in expected)
+    return {"ingested_in_full": True, "log_files": dict(log_files), "events": events}
+
+
 def build_manifest(
     ctx: BenchContext, config: BenchV2Config, *, excluded: Counter[str] | None = None
 ) -> BenchV2Manifest:
     """Label, group and split every alert of the suite.
 
     ``excluded`` receives the alerts left out: ``ambiguous`` (also in the manifest) and, for
-    ``windows``, ``cross_split``.
+    ``windows``, ``cross_split``. For ``real_web`` it also writes ``bench/ingest_coverage.json``,
+    which names the manifest by the hash of the file ``freeze`` writes.
     """
     counted: Counter[str] = Counter() if excluded is None else excluded
     pins = {a.name: a.sha256 for a in config.archives if a.suite == ctx.suite}
     if not pins:
         raise FreezeError(f"no archive configured for {ctx.suite}")
+    record = ctx.paths.bench_dir / COVERAGE_NAME
+    coverage: dict[str, object] | None = None
+    if ctx.suite == "real_web":
+        assert_inside_bench(record, ctx)
+        record.unlink(missing_ok=True)  # no claim outlives a refused run
+        coverage = _ingest_coverage(ctx, config)
     if ctx.suite == "windows":
         items = _windows(ctx, config, counted)
     elif ctx.suite == "real_web":
@@ -298,7 +359,7 @@ def build_manifest(
     for item in ordered:
         if split_of.setdefault(item.group, item.split) != item.split:
             raise FreezeError("a group is in two splits")
-    return BenchV2Manifest(
+    manifest = BenchV2Manifest(
         version=2,
         suite=ctx.suite,
         generator_seed=config.seed,
@@ -307,6 +368,10 @@ def build_manifest(
         excluded_ambiguous=counted["ambiguous"],
         items=ordered,
     )
+    if coverage is not None:
+        coverage["manifest_sha256"] = sha256_hex(canonical_json(manifest))
+        record.write_bytes(canonical_json(coverage))
+    return manifest
 
 
 def freeze(manifest: BenchV2Manifest, path: Path) -> None:
