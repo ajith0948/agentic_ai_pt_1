@@ -8,17 +8,23 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
 from pydantic import BaseModel, ValidationError
 
+from warden.detection.families import FAMILY_NAMES
 from warden.models.actions import ActionResult, Approval
+from warden.models.agents_v2 import Challenge, ChecklistAnswer, Judgement, Proposal
 from warden.models.alerts import Alert
 from warden.models.config_models import (
     ActionSpec,
     AlertFamiliesConfig,
     AssetsConfig,
+    Checklist,
+    ChecklistError,
+    ChecklistItem,
     DatasetEntry,
     DatasetsConfig,
     EvalConfig,
@@ -38,6 +44,7 @@ from warden.models.config_models import (
     Thresholds,
     ToolPolicyConfig,
     UserAsset,
+    load_checklist,
 )
 from warden.models.events import FieldValue, NormalizedEvent, Tier
 from warden.models.evidence import EvidenceItem, EvidenceRef, KBChunk, KBRef
@@ -75,6 +82,7 @@ from warden.models.verdict import (
     ExtraQuery,
     Verdict,
 )
+from warden.paths import get_paths
 
 TS = datetime(2026, 10, 3, 12, 0, tzinfo=UTC)
 RAW = b'{"EventID":1,"CommandLine":"powershell.exe -enc AAAA"}'
@@ -362,6 +370,23 @@ def _instances() -> dict[str, BaseModel]:
             ]
         ),
         "EvalConfig": EvalConfig(name="w_full"),
+        "Checklist": Checklist(
+            family="generic",
+            items=[ChecklistItem(id="Q1", question="A question?", high_risk_if="yes")],
+        ),
+        "ChecklistAnswer": ChecklistAnswer(item_id="Q1", answer="no", option_ids=["M1"]),
+        "Proposal": Proposal(
+            answers=[ChecklistAnswer(item_id="Q1", answer="unknown", option_ids=[])],
+            selected=["M1"],
+            verdict="insufficient_evidence",
+            confidence="medium",
+        ),
+        "Challenge": Challenge(
+            agrees=True, counter_selected=[], unanswered=["Q1"], verdict="suspicious"
+        ),
+        "Judgement": Judgement(
+            verdict="benign", selected=["M40"], actions=["add_to_watchlist"], extra_query=0
+        ),
     }
 
 
@@ -562,3 +587,136 @@ def test_finding_id_is_deterministic() -> None:
 
 def test_tier_ordering_matches_trust() -> None:
     assert Tier.T0 < Tier.T1 < Tier.T2
+
+
+# --------------------------------------------------------------- v2 replies and checklists (V4.5)
+
+
+def _nine(prefix: str, count: int) -> list[str]:
+    return [f"{prefix}{number}" for number in range(1, count + 1)]
+
+
+_EMPTY_ANSWER = {"answer": "unknown", "option_ids": []}
+
+
+@pytest.mark.parametrize(
+    ("model", "base", "name", "limit", "item"),
+    [
+        (ChecklistAnswer, {"item_id": "Q1", "answer": "yes"}, "option_ids", 3, "M{}"),
+        (Proposal, {"selected": [], "verdict": "benign", "confidence": "low"}, "answers", 12, None),
+        (Proposal, {"answers": [], "verdict": "benign", "confidence": "low"}, "selected", 8, "M{}"),
+        (
+            Challenge,
+            {"agrees": True, "unanswered": [], "verdict": "benign"},
+            "counter_selected",
+            8,
+            "M{}",
+        ),
+        (
+            Challenge,
+            {"agrees": True, "counter_selected": [], "verdict": "benign"},
+            "unanswered",
+            6,
+            "Q{}",
+        ),
+        (
+            Judgement,
+            {"verdict": "benign", "actions": [], "extra_query": None},
+            "selected",
+            8,
+            "M{}",
+        ),
+        (
+            Judgement,
+            {"verdict": "benign", "selected": [], "extra_query": None},
+            "actions",
+            3,
+            "action_{}",
+        ),
+    ],
+)
+def test_each_reply_list_enforces_its_maximum(
+    model: type[BaseModel], base: dict[str, Any], name: str, limit: int, item: str | None
+) -> None:
+    def values(count: int) -> list[Any]:
+        if item is None:
+            return [{"item_id": "Q1", **_EMPTY_ANSWER}] * count
+        if item == "action_{}":
+            return ["action_" + "abcdefgh"[number] for number in range(count)]
+        return [item.format(number) for number in range(1, count + 1)]
+
+    assert len(getattr(model.model_validate({**base, name: values(limit)}), name)) == limit
+    with pytest.raises(ValidationError, match=name):
+        model.model_validate({**base, name: values(limit + 1)})
+
+
+def _checklist_yaml(count: int, *, family: str = "generic") -> str:
+    lines = [f"family: {family}", "items:"]
+    for number in _nine("Q", count):
+        lines.append(f'  - {{id: {number}, question: "Is it so?", high_risk_if: "yes"}}')
+    return "\n".join(lines) + "\n"
+
+
+def _write_checklist(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "generic.yaml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_the_checklist_loader_takes_twelve_items(tmp_path: Path) -> None:
+    checklist = load_checklist(_write_checklist(tmp_path, _checklist_yaml(12)))
+    assert [item.id for item in checklist.items] == _nine("Q", 12)
+
+
+def test_the_checklist_loader_rejects_more_than_twelve_items(tmp_path: Path) -> None:
+    text = _checklist_yaml(12)
+    text += '  - {id: Q1, question: "One more?", high_risk_if: "no"}\n'
+    with pytest.raises(ChecklistError, match="at most 12"):
+        load_checklist(_write_checklist(tmp_path, text))
+
+
+def test_an_unquoted_yaml_yes_or_no_is_read_as_the_word(tmp_path: Path) -> None:
+    text = (
+        "family: generic\nitems:\n"
+        "  - {id: Q1, question: 'A?', high_risk_if: yes}\n"
+        "  - {id: Q2, question: 'B?', high_risk_if: no}\n"
+    )
+    checklist = load_checklist(_write_checklist(tmp_path, text))
+    assert [item.high_risk_if for item in checklist.items] == ["yes", "no"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "family: generic\nitems: []\n",
+        "family: generic\nitems:\n  - {id: Q1, question: 'A?'}\n",
+        "family: generic\nitems:\n  - {id: Q1, question: 'A?', high_risk_if: maybe}\n",
+        "family: generic\nitems:\n  - {id: X1, question: 'A?', high_risk_if: yes}\n",
+        "family: generic\nitems:\n  - {id: Q1, question: '', high_risk_if: yes}\n",
+        "family: generic\nitems:\n"
+        "  - {id: Q1, question: 'A?', high_risk_if: yes}\n"
+        "  - {id: Q1, question: 'B?', high_risk_if: yes}\n",
+        "family: web_attack\nitems:\n  - {id: Q1, question: 'A?', high_risk_if: yes}\n",
+        "family: generic\nextra: 1\nitems:\n  - {id: Q1, question: 'A?', high_risk_if: yes}\n",
+        "family: generic\nitems: [\n",
+        "",
+    ],
+)
+def test_a_bad_checklist_is_an_error_at_load(tmp_path: Path, text: str) -> None:
+    with pytest.raises(ChecklistError):
+        load_checklist(_write_checklist(tmp_path, text))
+
+
+def test_a_missing_checklist_is_an_error(tmp_path: Path) -> None:
+    with pytest.raises(ChecklistError):
+        load_checklist(tmp_path / "generic.yaml")
+
+
+def test_there_is_one_shipped_checklist_per_alert_family() -> None:
+    """The families a rule can map to, the default family, and the external suite's family."""
+    directory = get_paths().config / "checklists"
+    shipped = {path.stem: load_checklist(path) for path in directory.glob("*.yaml")}
+    assert set(shipped) == FAMILY_NAMES | {"generic", "external_alert"}
+    for checklist in shipped.values():
+        ids = [item.id for item in checklist.items]
+        assert ids == _nine("Q", len(ids))

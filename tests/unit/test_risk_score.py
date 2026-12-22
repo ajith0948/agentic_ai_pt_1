@@ -72,7 +72,7 @@ def test_repository_config_holds_contract_defaults(weights: RiskWeights) -> None
     }
     assert (weights.rule_bonus, weights.tactic_bonus) == (0.10, 0.10)
     assert weights.window_minutes == 30
-    assert weights.decision_threshold == 0.5
+    assert weights.decision_threshold == 0.2  # tuned on dev, see the YAML
 
 
 def test_lone_medium_alert(weights: RiskWeights) -> None:

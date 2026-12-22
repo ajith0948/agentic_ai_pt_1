@@ -6,10 +6,12 @@ genuinely implemented -- the last stub (``eval report``) was wired up in that ta
 
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 import subprocess
 import sys
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast, get_args
@@ -17,14 +19,18 @@ from typing import cast, get_args
 import typer
 
 import warden.ui
-from warden.datasets import DatasetError, download, load_manifest
+from warden.agents.sentinel_node import GROUP_PATHS
+from warden.canonical import canonical_json
+from warden.datasets import DatasetError, download, load_manifest, sha256_of
 from warden.detection.alert_builder import AlertError, run_detection
 from warden.detection.families import FamilyError, load_families
+from warden.detection.risk_score import RiskConfigError
 from warden.detection.sigma_runner import RuleError, load_rules
 from warden.doctor import run_live_checks, run_offline_checks
 from warden.eval.bench_builder import (
     DEFAULT_DEV_FRACTION,
     BenchBuilderError,
+    alert_sha256,
     compute_auto_labels,
     export_review_candidates,
     freeze,
@@ -34,13 +40,31 @@ from warden.eval.bench_builder import (
 )
 from warden.eval.bench_v2.bakeoff import BakeoffError, run_bakeoff
 from warden.eval.bench_v2.build import BuildError, detect_suite, ingest_suite, label_suite
-from warden.eval.bench_v2.context import BenchIsolationError, assert_inside_bench, bench_context
+from warden.eval.bench_v2.context import (
+    BenchContext,
+    BenchIsolationError,
+    assert_inside_bench,
+    bench_context,
+)
+from warden.eval.bench_v2.freeze import (
+    FreezeError,
+    build_manifest,
+    counts_table,
+)
+from warden.eval.bench_v2.freeze import (
+    freeze as freeze_suite_manifest,
+)
+from warden.eval.bench_v2.freeze import (
+    load_manifest as load_suite_manifest,
+)
+from warden.eval.bench_v2.runner import METHODS, RunError, format_report, run_method
 from warden.eval.bench_v2.sources import (
     SourceError,
     extract_members,
     load_bench_config,
     verify_archive,
 )
+from warden.eval.bench_v2.test_lock import TestLockError
 from warden.eval.budget_planner import (
     BudgetPlannerError,
     check_budget,
@@ -86,6 +110,7 @@ from warden.eval.report import (
 )
 from warden.eval.review_evidence import ReviewEvidenceError, run_export_evidence
 from warden.eval.shadow import ShadowError, run_shadow, score_shadow
+from warden.facts.build import build_alert_facts, other_share
 from warden.governance.approvals import create_approver_keys
 from warden.governance.audit_ledger import AuditLedger
 from warden.governance.detection_history import DetectionHistoryStore, record_detection_run
@@ -93,6 +118,7 @@ from warden.governance.replay import replay_case
 from warden.governance.run_history import RunHistoryStore, record_run
 from warden.graph import runner
 from warden.ingest.event_store import EventStore
+from warden.ingest.handles import assign_handles
 from warden.ingest.pipeline import ingest
 from warden.ingest.provenance import ProvenanceError, ProvenanceTagger, load_provenance
 from warden.kb.atlas_loader import AtlasKBError
@@ -121,10 +147,13 @@ from warden.kb.sigma_loader import SigmaKBError
 from warden.llm.budget import Budget
 from warden.llm.providers import ModelsConfigError, load_models_config
 from warden.ml.train import DEFAULT_CONTAMINATION, TrainError, run_training
-from warden.models.bench_v2 import BenchV2Config, BenchV2Manifest, Suite
+from warden.models.alerts import Alert
+from warden.models.bench_v2 import BenchV2Config, BenchV2Manifest, Method, SplitV2, Suite
 from warden.models.config_models import ROLE_NOT_CONFIGURED
+from warden.models.facts import AlertFacts
 from warden.models.state import RunConfig
 from warden.paths import WardenPaths, get_paths
+from warden.security.injection_sentinel import inspect_events
 from warden.settings import Settings, get_settings
 
 app = typer.Typer(
@@ -1193,6 +1222,140 @@ def bench_detect(suite: str = typer.Option(..., "--suite", help="Benchmark suite
         raise typer.Exit(code=1)
 
 
+@bench_app.command("freeze")
+def bench_freeze(suite: str = typer.Option(..., "--suite", help="Benchmark suite.")) -> None:
+    """Label, group and split a suite's alerts and write <suite root>/bench/manifest.json."""
+    name = _suite(suite)
+    config = _bench_config()
+    excluded: Counter[str] = Counter()
+    try:
+        with bench_context(name) as ctx:
+            manifest = build_manifest(ctx, config, excluded=excluded)
+            target = ctx.paths.bench_manifest_file
+            assert_inside_bench(target, ctx)
+            freeze_suite_manifest(manifest, target)
+            digest = sha256_of(target)
+    except (FreezeError, BenchIsolationError, ValueError, OSError, sqlite3.Error) as exc:
+        typer.echo(f"bench freeze: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(counts_table(manifest))
+    if name == "windows":
+        typer.echo(f"excluded_cross_split: {excluded['cross_split']}")
+    typer.echo(f"froze manifest: {target}")
+    typer.echo(f"sha256: {digest}")
+
+
+def _write_suite_facts(ctx: BenchContext, target: Path) -> list[AlertFacts]:
+    """Write one facts row for each manifest item, holding one alert's events at a time.
+
+    Neighbour alerts come from the alert's own split, as in ``bench run``, so dev facts never
+    depend on calibration or test alerts. A failed run leaves no file.
+    """
+    target.unlink(missing_ok=True)  # an earlier run's rows must not outlive a failed one
+    manifest = load_suite_manifest(ctx.paths.bench_manifest_file)
+    store = EventStore(ctx.paths.warden_db)
+    alerts = {alert.alert_id: alert for alert in store.load_alerts()}
+    for item in manifest.items:
+        found = alerts.get(item.alert_id)
+        if found is None or alert_sha256(found) != item.sha256:
+            raise FreezeError(f"alert {item.alert_id} differs from the manifest: freeze again")
+
+    split_of: dict[str, SplitV2] = {item.alert_id: item.split for item in manifest.items}
+    splits = set(split_of.values())
+    # An alert the manifest left out has no split; it belongs where there is only one.
+    default = next(iter(splits)) if len(splits) == 1 else None
+    pools: dict[tuple[SplitV2 | None, str], list[Alert]] = {}
+    for alert in alerts.values():
+        pools.setdefault((split_of.get(alert.alert_id, default), alert.host), []).append(alert)
+
+    rows: list[AlertFacts] = []
+    partial = target.with_name(target.name + ".partial")
+    try:
+        with partial.open("wb") as handle:
+            for item in manifest.items:
+                alert = alerts[item.alert_id]
+                events = assign_handles(
+                    store.normalized_events([*alert.trigger_event_ids, *alert.context_event_ids])
+                )
+                facts = build_alert_facts(
+                    alert,
+                    events,
+                    pools[(item.split, alert.host)],
+                    inspect_events(events, group_paths=GROUP_PATHS),
+                )
+                handle.write(canonical_json(facts) + b"\n")
+                rows.append(facts)
+        os.replace(partial, target)
+    finally:
+        partial.unlink(missing_ok=True)
+    return rows
+
+
+@bench_app.command("facts")
+def bench_facts(suite: str = typer.Option(..., "--suite", help="Benchmark suite.")) -> None:
+    """Build every frozen alert's typed facts into <suite root>/bench/facts.jsonl."""
+    name = _suite(suite)
+    try:
+        with bench_context(name) as ctx:
+            target = ctx.paths.bench_dir / "facts.jsonl"
+            assert_inside_bench(target, ctx)
+            rows = _write_suite_facts(ctx, target)
+    except (FreezeError, BenchIsolationError) as exc:
+        typer.echo(f"bench facts: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        # The message can quote a stored value, which may belong to a held-out split.
+        typer.echo(f"bench facts: {type(exc).__name__}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"alerts: {len(rows)}")
+    typer.echo(f"other share: {other_share(rows):.1%}")
+    typer.echo(f"wrote {target}")
+
+
+@bench_app.command("run")
+def bench_run(
+    suite: str = typer.Option(..., "--suite", help="Benchmark suite."),
+    method: str = typer.Option(..., "--method", help=f"One of: {', '.join(METHODS)}."),
+    split: str = typer.Option(..., "--split", help=f"One of: {', '.join(get_args(SplitV2))}."),
+    mode: str | None = typer.Option(None, "--mode", help="blind or informed, for agent methods."),
+    limit: int | None = typer.Option(None, "--limit", min=1, help="A seeded sample of alerts."),
+    sample_seed: int = typer.Option(0, "--sample-seed", help="Seed of the --limit sample."),
+    force_rerun: bool = typer.Option(
+        False,
+        "--force-rerun",
+        help="On a test split: run again, keeping written results. Elsewhere: compute all again.",
+    ),
+) -> None:
+    """Run one method over one split and print its table. A test split runs once."""
+    name = _suite(suite)
+    try:
+        with bench_context(name) as ctx:
+            report = run_method(
+                ctx,
+                load_suite_manifest(ctx.paths.bench_manifest_file),
+                method=cast(Method, method),
+                split=cast(SplitV2, split),
+                mode=mode,
+                limit=limit,
+                sample_seed=sample_seed,
+                force_rerun=force_rerun,
+            )
+    except (
+        RunError,
+        TestLockError,
+        FreezeError,
+        RiskConfigError,
+        BenchIsolationError,
+        ValueError,
+        OSError,
+        sqlite3.Error,
+    ) as exc:
+        typer.echo(f"bench run: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(format_report(report))
+    typer.echo(f"results: {report.results_path}")
+
+
 @bench_app.command("bakeoff")
 def bench_bakeoff(
     suite: str = typer.Option(..., "--suite", help="Benchmark suite."),
@@ -1244,7 +1407,15 @@ def shadow_run(
     """Run the detection rules over your own logs and write a review sheet. No model, no action."""
     try:
         report = run_shadow(logs, sample=sample, seed=seed)
-    except (ShadowError, RuleError, FamilyError, AlertError, ProvenanceError, OSError) as exc:
+    except (
+        ShadowError,
+        RuleError,
+        FamilyError,
+        AlertError,
+        ProvenanceError,
+        RiskConfigError,
+        OSError,
+    ) as exc:
         typer.echo(f"shadow run: {exc}", err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(f"run id: {report.run_id}")

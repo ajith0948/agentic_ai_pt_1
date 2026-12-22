@@ -165,3 +165,22 @@ class BenchV2Manifest(_Model):
     source_sha256: dict[str, str]  # archive name -> sha256
     excluded_ambiguous: int
     items: list[BenchV2Item]
+
+
+Method = Literal["rule", "novelty", "ml", "agents", "hybrid", "b0", "b1"]
+
+
+class MethodResult(_Model):
+    """One method's answer for one alert (ARCHITECTURE §17.8)."""
+
+    alert_id: str
+    suite: Suite
+    split: SplitV2
+    method: Method
+    mode: Literal["blind", "informed"] | None
+    prediction: BinaryLabel | None  # None = abstained
+    score: float | None = Field(allow_inf_nan=False)
+    latency_s: float = Field(ge=0, allow_inf_nan=False)
+    calls: int = Field(ge=0)
+    tokens: int = Field(ge=0)
+    errors: list[str]

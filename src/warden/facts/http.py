@@ -92,7 +92,11 @@ _PAYLOADS: tuple[tuple[PayloadClass, re.Pattern[str]], ...] = (
             r"\bunion\b[\s\S]{0,40}?\bselect\b",
             r"\bselect\b[\s\S]{0,100}?\bfrom\b[\s\S]{0,20}?"
             r"(?:information_schema|sysobjects|mysql\.|\bdual\b|\busers?\b)",
-            r"""['")\d]\s{0,5}\b(?:or|and)\b\s{1,5}['"(]{0,2}\w{1,20}['"]?\s{0,5}=""",
+            # A condition that tests no column: `or 1=1`, `'a'='a'`, `name=name`. Plain
+            # `and column='x'` is ordinary SQL, which applications do send in requests.
+            r"""\b(?:or|and)\b\s{0,5}\(?\s{0,5}(?:\d{1,10}\s{0,5}(?:[=<>]|like\b)\s{0,5}\d"""
+            r"""|(?P<q>['"])[^'"]{0,20}(?P=q)\s{0,5}(?:=|like\b)\s{0,5}['"]"""
+            r"""|(?P<w>[a-z_]\w{0,19})\s{0,5}=\s{0,5}(?P=w)\b)""",
             r"\b(?:sleep|benchmark|pg_sleep|extractvalue|updatexml|load_file)\s{0,3}\(",
             r"\bwaitfor\s{1,5}delay\b",
             r"\binformation_schema\b",

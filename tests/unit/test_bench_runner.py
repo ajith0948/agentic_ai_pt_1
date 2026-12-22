@@ -1,0 +1,448 @@
+"""WARDEN-Bench v2 runner and ``warden bench run`` (ARCHITECTURE §17.8, TASKS V2.5, V2.6)."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from warden.cli import app
+from warden.eval.bench_builder import alert_sha256
+from warden.eval.bench_v2.context import BenchContext
+from warden.eval.bench_v2.freeze import freeze
+from warden.eval.bench_v2.runner import (
+    METHODS,
+    RunError,
+    format_report,
+    results_path,
+    run_method,
+)
+from warden.eval.bench_v2.test_lock import TestLockError
+from warden.ingest.event_store import EventStore
+from warden.models.alerts import Alert
+from warden.models.bench_v2 import BenchV2Item, BenchV2Manifest, MethodResult, Suite
+from warden.paths import WardenPaths, get_paths, reset_caches
+
+T0 = datetime(2024, 1, 1, 12, 0, tzinfo=UTC)
+
+# (alert_id, level, rule_id, host, minute, split, label)
+Row = tuple[str, str, str, str, int, str, str]
+
+DEV_ROWS: list[Row] = [
+    ("a1", "high", "r1", "h1", 0, "dev", "attack"),
+    ("a2", "low", "r2", "h2", 0, "dev", "benign"),
+    ("a3", "medium", "r3", "h3", 0, "dev", "benign"),
+    ("a4", "informational", "r4", "h4", 0, "dev", "attack"),
+]
+
+
+def alert_of(row: Row) -> Alert:
+    alert_id, level, rule_id, host, minute, _, _ = row
+    at = T0 + timedelta(minutes=minute)
+    return Alert(
+        alert_id=alert_id,
+        rule_id=rule_id,
+        rule_title="title",
+        rule_level=level,
+        rule_tags=["attack.execution"],
+        family="powershell_execution",
+        host=host,
+        first_seen=at,
+        last_seen=at,
+        trigger_event_ids=[],
+        context_event_ids=[],
+    )
+
+
+def build(root: Path, data: Path, suite: Suite, rows: Sequence[Row]) -> BenchV2Manifest:
+    """A project with a config, and a suite root with a store and a frozen manifest."""
+    (root / "config").mkdir(parents=True, exist_ok=True)
+    # The repository weights with a fixed threshold, so tuning does not change these tests.
+    weights = yaml.safe_load((get_paths().config / "risk_score.yaml").read_text(encoding="utf-8"))
+    (root / "config" / "risk_score.yaml").write_text(
+        yaml.safe_dump(weights | {"decision_threshold": 0.45}), encoding="utf-8"
+    )
+    alerts = [alert_of(row) for row in rows]
+    items = [
+        BenchV2Item(
+            alert_id=alert.alert_id,
+            suite=suite,
+            family=alert.family,
+            label=row[6],
+            attack_steps=["step_one"] if row[6] == "attack" else [],
+            group=f"g-{alert.alert_id}",
+            split=row[5],
+            sha256=alert_sha256(alert),
+        )
+        for row, alert in zip(rows, alerts, strict=True)
+    ]
+    manifest = BenchV2Manifest(
+        version=2,
+        suite=suite,
+        generator_seed=1,
+        created_at="2026-11-11T00:00:00Z",
+        source_sha256={},
+        excluded_ambiguous=0,
+        items=items,
+    )
+    EventStore(data / "warden.sqlite").store_alerts(alerts)
+    freeze(manifest, data / "bench" / "manifest.json")
+    return manifest
+
+
+def make(tmp_path: Path, suite: Suite, rows: Sequence[Row]) -> tuple[BenchContext, BenchV2Manifest]:
+    root = tmp_path.resolve()
+    data = root / "data" / "bench_v2" / suite
+    paths = WardenPaths(root=root, data=data, approver_key_dir=root / "keys")
+    manifest = build(root, data, suite, rows)
+    return BenchContext(suite=suite, source_raw=root / "raw", paths=paths), manifest
+
+
+def result(ctx: BenchContext, item: BenchV2Item, mode: str | None = None) -> MethodResult:
+    return MethodResult(
+        alert_id=item.alert_id,
+        suite=ctx.suite,
+        split=item.split,
+        method="agents",
+        mode=mode,
+        prediction=None,
+        score=None,
+        latency_s=0.5,
+        calls=2,
+        tokens=10,
+        errors=["no answer"],
+    )
+
+
+class Fake:
+    """A method that records what it was asked for and can crash part way."""
+
+    def __init__(self, crash_after: int | None = None) -> None:
+        self.asked: list[list[str]] = []
+        self.crash_after = crash_after
+        self.log_at_start: str | None = None
+
+    def __call__(
+        self, ctx: BenchContext, items: Sequence[BenchV2Item], mode: str | None
+    ) -> Iterator[MethodResult]:
+        log = ctx.paths.bench_dir / "test_runs.jsonl"
+        self.log_at_start = log.read_text(encoding="utf-8") if log.exists() else None
+        self.asked.append([item.alert_id for item in items])
+        for number, item in enumerate(items):
+            if number == self.crash_after:
+                raise KeyboardInterrupt
+            yield result(ctx, item, mode)
+
+
+@pytest.fixture
+def fake(monkeypatch: pytest.MonkeyPatch) -> Fake:
+    method = Fake()
+    monkeypatch.setitem(METHODS, "agents", method)
+    return method
+
+
+def many(split: str, count: int = 10) -> list[Row]:
+    return [
+        (f"b{i:02d}", "medium", "r1", f"h{i}", 0, split, "attack" if i % 3 == 0 else "benign")
+        for i in range(count)
+    ]
+
+
+# --- the rule method -------------------------------------------------------------------------
+
+
+def test_rule_is_registered() -> None:
+    assert "rule" in METHODS
+
+
+def test_rule_scores_predicts_and_writes_results(tmp_path: Path) -> None:
+    ctx, manifest = make(tmp_path, "ait_rm", DEV_ROWS)
+    report = run_method(ctx, manifest, method="rule", split="dev")
+    by_id = {row.alert_id: row for row in report.results}
+    assert [by_id[i].score for i in ("a1", "a2", "a3", "a4")] == [0.75, 0.20, 0.45, 0.05]
+    # a3 scores exactly the threshold of 0.45, which counts as attack.
+    assert [by_id[i].prediction for i in ("a1", "a2", "a3", "a4")] == [
+        "attack",
+        "benign",
+        "attack",
+        "benign",
+    ]
+    assert all(r.calls == 0 and r.tokens == 0 and r.errors == [] for r in report.results)
+    assert all(r.mode is None and r.method == "rule" for r in report.results)
+    assert (report.computed, report.skipped) == (4, 0)
+    assert report.results_path == (
+        ctx.paths.root / "reports/runs/bench_v2/ait_rm/rule/dev/results.parquet"
+    )
+    again = run_method(ctx, manifest, method="rule", split="dev")
+    assert (again.computed, again.skipped) == (0, 4)
+    assert again.results == report.results
+
+
+def test_rule_neighbours_stay_inside_the_split(tmp_path: Path) -> None:
+    rows: list[Row] = [
+        ("d1", "medium", "r1", "h1", 0, "dev", "attack"),
+        ("d2", "medium", "r2", "h1", 5, "dev", "benign"),
+        ("c1", "medium", "r3", "h1", 1, "calibration", "benign"),
+    ]
+    ctx, manifest = make(tmp_path, "windows", rows)
+    report = run_method(ctx, manifest, method="rule", split="dev", limit=1)
+    assert report.results[0].score == 0.55  # one neighbour rule, also with a limit
+    assert run_method(ctx, manifest, method="rule", split="calibration").results[0].score == 0.45
+
+
+def test_rule_uses_left_out_alerts_as_neighbours_in_a_one_split_suite(tmp_path: Path) -> None:
+    ctx, manifest = make(tmp_path, "ait_rm", DEV_ROWS[:1])
+    other = alert_of(("x1", "low", "r9", "h1", 1, "dev", "benign"))  # not in the manifest
+    EventStore(ctx.paths.warden_db).store_alerts([other])
+    assert run_method(ctx, manifest, method="rule", split="dev").results[0].score == 0.85
+
+
+def test_rule_refuses_a_store_that_differs_from_the_manifest(tmp_path: Path) -> None:
+    ctx, manifest = make(tmp_path, "ait_rm", DEV_ROWS)
+    changed = alert_of(("a1", "critical", "r1", "h1", 0, "dev", "attack"))
+    EventStore(ctx.paths.warden_db).store_alerts([changed])
+    with pytest.raises(RunError, match="differ"):
+        run_method(ctx, manifest, method="rule", split="dev")
+
+
+def test_rule_without_a_store_fails_and_creates_none(tmp_path: Path) -> None:
+    ctx, manifest = make(tmp_path, "ait_rm", DEV_ROWS)
+    ctx.paths.warden_db.unlink()
+    with pytest.raises(RunError, match="store"):
+        run_method(ctx, manifest, method="rule", split="dev")
+    assert not ctx.paths.warden_db.exists()
+
+
+# --- arguments ------------------------------------------------------------------------------
+
+
+def test_empty_split_is_a_clear_error_and_takes_no_lock(tmp_path: Path) -> None:
+    ctx, manifest = make(tmp_path, "ait_santos", many("test_ood", 2))
+    with pytest.raises(RunError, match="no alerts in split 'dev'"):
+        run_method(ctx, manifest, method="rule", split="dev")
+    assert not (ctx.paths.bench_dir / "test_runs.jsonl").exists()
+
+
+@pytest.mark.parametrize(
+    ("suite", "change"),
+    [
+        ("ait_rm", {"method": "ml"}),  # not registered
+        ("ait_rm", {"mode": "blind"}),  # the rule method has no mode
+        ("ait_rm", {"mode": "../x", "method": "agents"}),
+        ("ait_rm", {"split": "Test"}),
+        ("ait_rm", {"limit": 0}),
+        ("real_alerts", {}),  # alerts of another product: the rule method does not apply
+    ],
+)
+def test_bad_arguments_are_refused(
+    tmp_path: Path, fake: Fake, suite: Suite, change: dict[str, object]
+) -> None:
+    ctx, manifest = make(tmp_path, suite, DEV_ROWS)
+    arguments: dict[str, object] = {"method": "rule", "split": "dev"} | change
+    with pytest.raises(RunError):
+        run_method(ctx, manifest, **arguments)  # type: ignore[arg-type]
+    assert fake.asked == []
+
+
+def test_a_manifest_of_another_suite_is_refused(tmp_path: Path) -> None:
+    ctx, _ = make(tmp_path, "ait_rm", DEV_ROWS)
+    _, other = make(tmp_path / "other", "windows", DEV_ROWS)
+    with pytest.raises(RunError, match="suite"):
+        run_method(ctx, other, method="rule", split="dev")
+
+
+# --- resume, sampling and the lock ----------------------------------------------------------
+
+
+def test_limit_is_a_seeded_sample(tmp_path: Path, fake: Fake) -> None:
+    ctx, manifest = make(tmp_path, "ait_rm", many("dev"))
+    first = run_method(ctx, manifest, method="agents", split="dev", limit=4, sample_seed=3)
+    again = run_method(ctx, manifest, method="agents", split="dev", limit=4, sample_seed=3)
+    assert [i.alert_id for i in first.items] == [i.alert_id for i in again.items]
+    assert (again.computed, again.skipped) == (0, 4)
+    assert fake.asked == [[i.alert_id for i in first.items]]
+    other = run_method(ctx, manifest, method="agents", split="dev", limit=4, sample_seed=4)
+    assert [i.alert_id for i in other.items] != [i.alert_id for i in first.items]
+    whole = run_method(ctx, manifest, method="agents", split="dev")
+    assert len(whole.results) == 10
+    assert whole.computed + whole.skipped == 10
+    asked = [alert_id for call in fake.asked for alert_id in call]
+    assert len(asked) == len(set(asked)) == 10
+    assert whole.results[0].errors == ["no answer"]
+    assert whole.results[0].prediction is None
+
+
+def test_force_recomputes_a_dev_split(tmp_path: Path, fake: Fake) -> None:
+    ctx, manifest = make(tmp_path, "ait_rm", many("dev", 3))
+    run_method(ctx, manifest, method="agents", split="dev")
+    report = run_method(ctx, manifest, method="agents", split="dev", force_rerun=True)
+    assert (report.computed, report.skipped) == (3, 0)
+    assert len(fake.asked) == 2
+
+
+def test_the_lock_is_written_first_and_a_crashed_run_counts(tmp_path: Path, fake: Fake) -> None:
+    ctx, manifest = make(tmp_path, "windows", many("test"))
+    fake.crash_after = 3
+    with pytest.raises(KeyboardInterrupt):
+        run_method(ctx, manifest, method="agents", split="test")
+    assert fake.log_at_start is not None
+    assert json.loads(fake.log_at_start)["split"] == "test"
+
+    fake.crash_after = None
+    with pytest.raises(TestLockError):
+        run_method(ctx, manifest, method="agents", split="test")
+    assert len(fake.asked) == 1
+
+    # A forced run keeps what a test split already has: no prediction is made twice.
+    report = run_method(ctx, manifest, method="agents", split="test", force_rerun=True)
+    assert (report.computed, report.skipped) == (7, 3)
+    assert set(fake.asked[1]).isdisjoint(fake.asked[0][:3])
+    lines = (ctx.paths.bench_dir / "test_runs.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["forced"] for line in lines] == [False, True]
+
+
+def test_an_unreadable_lock_log_stops_the_run(tmp_path: Path, fake: Fake) -> None:
+    ctx, manifest = make(tmp_path, "windows", many("test", 2))
+    (ctx.paths.bench_dir / "test_runs.jsonl").write_text("broken\n", encoding="utf-8")
+    with pytest.raises(TestLockError):
+        run_method(ctx, manifest, method="agents", split="test")
+    assert fake.asked == []
+
+
+def test_a_corrupt_results_file_stops_the_run(tmp_path: Path, fake: Fake) -> None:
+    ctx, manifest = make(tmp_path, "windows", many("test", 2))
+    path = results_path(ctx, method="agents", mode=None, split="test")
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b"not parquet")
+    with pytest.raises(RunError, match="results"):
+        run_method(ctx, manifest, method="agents", split="test")
+    assert fake.asked == []
+    assert not (ctx.paths.bench_dir / "test_runs.jsonl").exists()
+
+
+def test_modes_have_their_own_results(tmp_path: Path, fake: Fake) -> None:
+    ctx, manifest = make(tmp_path, "ait_rm", many("dev", 2))
+    blind = run_method(ctx, manifest, method="agents", split="dev", mode="blind")
+    assert blind.results_path.parent.parent.name == "agents-blind"
+    assert blind.results[0].mode == "blind"
+    assert run_method(ctx, manifest, method="agents", split="dev").computed == 2
+
+
+@pytest.mark.parametrize("fault", ["short", "foreign", "wrong method"])
+def test_a_method_that_answers_wrongly_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    ctx, manifest = make(tmp_path, "ait_rm", many("dev", 3))
+
+    def bad(
+        ctx: BenchContext, items: Sequence[BenchV2Item], mode: str | None
+    ) -> Iterator[MethodResult]:
+        if fault == "short":
+            yield result(ctx, items[0])
+        elif fault == "foreign":
+            yield result(ctx, items[0]).model_copy(update={"alert_id": "zz"})
+        else:
+            yield result(ctx, items[0]).model_copy(update={"method": "ml"})
+
+    monkeypatch.setitem(METHODS, "agents", bad)
+    with pytest.raises(RunError):
+        run_method(ctx, manifest, method="agents", split="dev")
+
+
+# --- the printed tables ---------------------------------------------------------------------
+
+
+def test_windows_prints_both_scores_with_intervals(tmp_path: Path) -> None:
+    ctx, manifest = make(tmp_path, "windows", DEV_ROWS)
+    text = format_report(run_method(ctx, manifest, method="rule", split="dev"))
+    for word in ("balanced_accuracy", "missed_attack_rate", "coverage", "decided", "strict", "["):
+        assert word in text
+    assert "tp 1  fp 1  fn 1  tn 1" in text
+
+
+@pytest.mark.parametrize(("suite", "split"), [("ait_rm", "dev"), ("real_web", "test_real")])
+def test_count_suites_print_no_percentages(tmp_path: Path, suite: Suite, split: str) -> None:
+    rows: list[Row] = [(r[0], r[1], r[2], r[3], r[4], split, r[6]) for r in DEV_ROWS]
+    if suite == "real_web":
+        rows = [(*r[:6], "unlabelled" if r[6] == "benign" else r[6]) for r in rows]
+    ctx, manifest = make(tmp_path, suite, rows)
+    text = format_report(run_method(ctx, manifest, method="rule", split=split))
+    assert "step_one" in text
+    assert "accuracy" not in text
+    assert "precision" not in text
+
+
+def test_hostile_step_names_are_cleaned(tmp_path: Path) -> None:
+    ctx, manifest = make(tmp_path, "ait_rm", DEV_ROWS)
+    steps = ["\x1b[2J\n" + "a" * 60_000, "\ud800"]
+    items = [
+        item.model_copy(update={"attack_steps": steps}) if item.label == "attack" else item
+        for item in manifest.items
+    ]
+    manifest = manifest.model_copy(update={"items": items})
+    text = format_report(run_method(ctx, manifest, method="rule", split="dev"))
+    assert "\x1b" not in text
+    assert max(len(line) for line in text.splitlines()) < 200
+    text.encode("utf-8")
+
+
+# --- CLI ------------------------------------------------------------------------------------
+
+
+def cli_suite(
+    tmp_data_dir: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    suite: Suite,
+    rows: Sequence[Row],
+) -> Path:
+    data = tmp_data_dir.resolve() / "bench_v2" / suite
+    build(tmp_path, data, suite, rows)
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "warden"\n', encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    reset_caches()
+    return data
+
+
+def invoke(*args: str) -> tuple[int, str]:
+    done = CliRunner().invoke(app, ["bench", "run", *args])
+    return done.exit_code, done.output
+
+
+def test_cli_run_prints_the_table(
+    tmp_data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli_suite(tmp_data_dir, tmp_path, monkeypatch, "windows", DEV_ROWS)
+    code, output = invoke("--suite", "windows", "--method", "rule", "--split", "dev")
+    assert code == 0, output
+    assert "balanced_accuracy" in output
+    assert (tmp_path / "reports/runs/bench_v2/windows/rule/dev/results.parquet").is_file()
+
+
+def test_cli_reports_an_empty_split_and_the_lock(
+    tmp_data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cli_suite(tmp_data_dir, tmp_path, monkeypatch, "windows", many("test", 2))
+    code, output = invoke("--suite", "windows", "--method", "rule", "--split", "dev")
+    assert code == 1
+    assert "no alerts in split 'dev'" in output
+    code, output = invoke("--suite", "windows", "--method", "rule", "--split", "test")
+    assert code == 0, output
+    code, output = invoke("--suite", "windows", "--method", "rule", "--split", "test")
+    assert code == 1
+    assert "--force-rerun" in output
+    code, output = invoke(
+        "--suite", "windows", "--method", "rule", "--split", "test", "--force-rerun"
+    )
+    assert code == 0, output
+
+
+def test_cli_without_a_manifest_fails(tmp_data_dir: Path) -> None:
+    code, output = invoke("--suite", "ait_rm", "--method", "rule", "--split", "dev")
+    assert code == 1
+    assert "manifest" in output

@@ -11,6 +11,8 @@ rate -- never a second, independently chosen threshold recomputed outside the mo
 
 from __future__ import annotations
 
+from typing import Annotated, Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from warden.models.outcomes import MethodOutcome
@@ -39,3 +41,100 @@ class MLDetectionResult(BaseModel):
     event_scores: list[MLEventScore]
     flagged_event_count: int = Field(ge=0)
     error: str | None = None
+
+
+class MLAlertScore(BaseModel):
+    """The alert-level model's answer for one alert (ARCHITECTURE §17.5)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    alert_id: str
+    probability: float = Field(ge=0, le=1)  # calibrated P(attack)
+    model_version: str
+    novelty_max: float = Field(allow_inf_nan=False)
+    top_facts: list[str] = Field(max_length=5)  # fact_ids with the largest contribution
+
+
+ModelKind = Literal["logreg", "hgb"]
+ModelVariant = Literal["full", "portable"]  # `real_alerts` only
+TrainingSuite = Literal["windows", "real_alerts"]  # the only suites a model may learn from
+TrainingSplit = Literal["dev", "calibration"]
+_Unit = Annotated[float, Field(ge=0, le=1)]
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+
+class FoldReport(_Record):
+    """One cross-validation fold. A metric is None when the fold cannot support it."""
+
+    fold: int
+    n_train: int
+    n_test: int
+    train_attack: int
+    test_attack: int
+    status: Literal["ok", "test_one_class", "train_one_class", "empty"]
+    precision: _Unit | None = None
+    recall: _Unit | None = None
+    f1: _Unit | None = None
+
+
+class CVReport(_Record):
+    """Cross-validation of one kind. Pooled metrics are at probability 0.5, uncalibrated."""
+
+    scheme: Literal["grouped", "stratified"]
+    kind: ModelKind
+    n_splits: int
+    n_items: int
+    n_attack: int
+    n_groups: int | None
+    n_scored: int  # items with an out-of-fold score
+    folds: list[FoldReport]
+    precision: _Unit | None
+    recall: _Unit | None
+    f1: _Unit | None
+    balanced_accuracy: _Unit | None
+    # Raw decision values in the order of the items; None where the fold could not train.
+    oof_decisions: list[Annotated[float, Field(allow_inf_nan=False)] | None]
+    data_sha256: str  # of the frame and labels, to tie a threshold to its training set
+
+
+class CalibrationBin(_Record):
+    lower: _Unit
+    upper: _Unit
+    count: int = Field(ge=0)
+    mean_probability: _Unit | None
+    attack_share: _Unit | None
+
+
+class DevEvaluation(_Record):
+    """The threshold and calibration quality, from calibrated `dev` out-of-fold scores."""
+
+    decision_threshold: _Unit
+    brier_score: _Unit
+    calibration_table: list[CalibrationBin]
+
+
+class ModelCardEntry(_Record):
+    kind: ModelKind
+    variant: ModelVariant | None
+    model_version: str
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")  # of the joblib file
+    sklearn_version: str
+    calibration_method: Literal["isotonic", "sigmoid"]
+    columns: list[str]
+    training_suites: list[TrainingSuite] = Field(min_length=1)
+    split_sizes: dict[TrainingSplit, dict[Literal["attack", "benign"], int]]
+    cv_report: list[CVReport] = Field(min_length=1)
+    calibration_table: list[CalibrationBin]
+    brier_score: _Unit
+    probe_result: _Unit | None  # shortcut probe balanced accuracy; None = not run
+    decision_threshold: _Unit
+
+
+class ModelCard(_Record):
+    """``<suite root>/ml/model_card.json``; keys of ``models`` are "<kind>[_<variant>]"."""
+
+    version: Literal[1] = 1
+    models: dict[str, ModelCardEntry]

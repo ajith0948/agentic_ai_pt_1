@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from warden.models.events import Tier
@@ -337,6 +339,59 @@ class Playbook(BaseModel):
             if not _TOOL_NAME.match(tool):
                 raise ValueError(f"menu tool {tool!r} is not of the form server.tool_name")
         return menu
+
+
+# --------------------------------------------------------------------------- checklists/*.yaml
+MAX_CHECKLIST_ITEMS = 12
+CHECKLIST_ID_PATTERN = r"^Q([1-9]|1[0-2])$"
+
+
+class ChecklistError(ValueError):
+    """A checklist file is missing or malformed. The case must stop (fail closed)."""
+
+
+class ChecklistItem(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(pattern=CHECKLIST_ID_PATTERN, max_length=3)
+    question: str = Field(min_length=1, max_length=200)
+    high_risk_if: Literal["yes", "no"]  # the answer the closing rule must see explained
+
+    @field_validator("high_risk_if", mode="before")
+    @classmethod
+    def _yaml_boolean(cls, value: Any) -> Any:
+        """YAML reads an unquoted ``yes`` or ``no`` as a boolean."""
+        if isinstance(value, bool):
+            return "yes" if value else "no"
+        return value
+
+
+class Checklist(BaseModel):
+    """The trusted, hand-written questions for one alert family (ARCHITECTURE §17.6)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    family: str = Field(min_length=1)
+    items: list[ChecklistItem] = Field(min_length=1, max_length=MAX_CHECKLIST_ITEMS)
+
+    @model_validator(mode="after")
+    def _unique_ids(self) -> Checklist:
+        ids = [item.id for item in self.items]
+        if len(ids) != len(set(ids)):
+            raise ValueError("checklist item ids must be unique")
+        return self
+
+
+def load_checklist(path: Path) -> Checklist:
+    """Read ``config/checklists/<family>.yaml``. The family must be the file's name."""
+    try:
+        raw: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+        checklist = Checklist.model_validate(raw)
+    except (OSError, yaml.YAMLError, ValueError) as error:
+        raise ChecklistError(f"cannot load {path.name}: {error}") from error
+    if checklist.family != path.stem:
+        raise ChecklistError(f"{path.name} declares another family")
+    return checklist
 
 
 # --------------------------------------------------------------------------- tool_policy.yaml

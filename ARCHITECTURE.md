@@ -1601,14 +1601,14 @@ Update this table in the same change that builds a part.
 | Part | Section | Status | Built by |
 |---|---|---|---|
 | Local-only routes for every role | §17.1 | implemented | V0.1 |
-| Benchmark suites, isolated roots, pinned sources | §17.2 | partly implemented: pinned sources, isolated suite roots, `sources verify`, `init`, `extract` (V1.1); `ingest`, `label`, `detect` for the two AIT suites (V1.4); `ingest` and `detect` for `windows` (V1.6). The other suites' builds, manifest and splits are planned. **Every archive for all five suites is downloaded, hashed and inspected**; see `docs/BENCH_V2_DATA_FINDINGS.md` | V1.1–V1.9 |
+| Benchmark suites, isolated roots, pinned sources | §17.2 | partly implemented: pinned sources, isolated suite roots, `sources verify`, `init`, `extract` (V1.1); `ingest`, `label`, `detect` for the two AIT suites (V1.4); `ingest` and `detect` for `windows` (V1.6). `real_alerts` and `real_web` builds (V1.7; organisation Y of `real_web` is not ingested in full yet); splits and `freeze` (V1.9), with every suite but `real_web` frozen. **Every archive for all five suites is downloaded, hashed and inspected**; see `docs/BENCH_V2_DATA_FINDINGS.md` | V1.1–V1.9 |
 | Real-log ingestion (streaming, formats, line numbers) | §17.9 | implemented | V1.2 |
-| Typed facts | §17.3 | partly implemented: models, parsers and builder; the `bench facts` command is planned | V2.1–V2.4 |
-| Rule risk score | §17.4 | partly implemented: scoring function; threshold untuned and no runner yet | V2.6 |
-| Supervised alert-level ML | §17.5 | partly implemented: feature frame (V3.1) | V3.1–V3.5 |
-| Multi-agent v2 | §17.6 | partly implemented: route options, candidates, bake-off code (V4.1) | V4.1–V4.8 |
+| Typed facts | §17.3 | implemented | V2.1–V2.4 |
+| Rule risk score | §17.4 | implemented | V2.6 |
+| Supervised alert-level ML | §17.5 | partly implemented: feature frame, novelty, pipelines and model card (V3.1–V3.3); no training run yet | V3.1–V3.5 |
+| Multi-agent v2 | §17.6 | partly implemented: routes, bake-off code, view v2, claim menu, checklists, prompts and guards (V4.1, V4.3–V4.5); nodes and graph path are planned | V4.1–V4.8 |
 | Fusion and deferral | §17.7 | partly implemented: conformal thresholds (V5.1) | V5.1–V5.4 |
-| Evaluation v2, measured dashboard | §17.8 | partly implemented: metrics and bootstrap (V2.5) | V2.5, V6.1–V6.5 |
+| Evaluation v2, measured dashboard | §17.8 | partly implemented: metrics, test lock and runner (V2.5) | V2.5, V6.1–V6.5 |
 | Own-environment shadow run | §17.9 | implemented | V1.8 |
 
 ### 17.1 Layers
@@ -1643,7 +1643,7 @@ Every model is local. `config/models.yaml` holds one Ollama route per role and n
 
 `real_web` and `ait_santos` are never trained or tuned on (FR-RWD-03). `real_alerts` items are already alerts raised by another product, so WARDEN's rule method does not apply there; ML, agents and the hybrid are evaluated on them against the baselines listed in the findings file.
 
-**Why the AIT suites are not split three ways.** Each AIT scenario contains one attack episode of about three minutes from one client (7,695 labelled access lines in `russellmitchell`, all between 03:56:53 and 03:59:48). WARDEN raises one alert per rule, host and 10-minute bucket, so the episode yields roughly ten attack alerts. That is too few to train, calibrate or report a percentage with an interval.
+**Why the AIT suites are not split three ways.** Each AIT scenario contains one attack episode of about three minutes from one client (7,695 labelled access lines in `russellmitchell`, all between 03:56:53 and 03:59:48). WARDEN raises one alert per rule, host and 10-minute bucket, so the episode yields few attack alerts: 5 in `ait_rm` and 5 in `ait_santos` (measured at V1.9). That is too few to train, calibrate or report a percentage with an interval.
 
 **Isolated root.** `data/bench_v2/<suite>/` is a complete WARDEN data directory: its own `warden.sqlite`, `llm.sqlite`, `checkpoints.sqlite`, `ledger/`, `cases/`, `ml/`, `bench/`, and a read-only copy of the enriched local KB index. Every `warden bench` command except `sources verify` (which checks all archives) takes `--suite`, reads archives from the default data directory's `raw/`, then switches the data directory to the suite root before any store is opened (`eval/bench_v2/context.py`). Live data is never touched (REQUIREMENTS C-8). On exit, with or without an error, `WARDEN_DATA_DIR` and both caches are restored; a nested context is refused. A store built before the context keeps its old path, so stores are opened inside it.
 
@@ -1792,6 +1792,10 @@ URLs: AIT `https://zenodo.org/api/records/5789064/files/<name>.zip/content` (CC 
 
 **Build, windows suite.** `extract` writes each archive to `extracted/<archive name>/`. `ingest` requires every selected member to be on disk (a quarantined file is an error), keeps only records of channels named by the compiled Windows rules (others count as skipped), opens only the benign files named after those channels, rebuilds the suite store, and writes `bench/source_files.jsonl`. The label is the archive's `role`; `mixed` or missing is an error, never benign. Sigma samples take the technique ids of their rule's tags and are split by `int(sha256(f"{seed}:{source_file}")[:8], 16) / 2**32 < dev_share`; EVTX-ATTACK-SAMPLES take the tactic folder name (none for a root file). `detect` writes `bench/alert_labels.jsonl` and `bench/alert_counts.json`: attack if a trigger event is from an attack file, benign only if no trigger or context event is, else ambiguous; `split` is null when its events span splits. `label` is for the AIT suites only.
 
+**Build, real suites** (`eval/bench_v2/build.py`). `real_alerts`: `ingest` verifies the archive, reads `secalertbench.json`, rebuilds the store with one event and one alert per record, and writes `bench/alert_labels.jsonl` last, one row per alert: `alert_id`, `label`, `group` (the source `rule_name`: external text, used only to split, never in a prompt or a feature). `label` and `detect` are refused: the labels are already written and no rule runs on these alerts.
+
+`real_web`: `ingest` requires every selected member to be on disk, rebuilds the store, and writes `bench/event_lines.jsonl` and `bench/parse_table.jsonl` (`FileParse` rows). A log under `home/<vhost>/logs/` has the virtual host as its host; every other log has the organisation folder. The configured `auth.log` year must equal the most common year of the same organisation's access logs and must not be after the archive member's date. `label` applies the organisation's rules one log at a time to every non-blank line, writes rows only for lines that became events, counts the other labelled lines, and refuses a log whose line or event count differs from the parse table. `detect` requires `event_labels.jsonl` and writes `bench/alert_labels.jsonl` (`alert_id`; `label` = `attack`, `ambiguous` or `unlabelled`, never `benign`; `group` = the organisation; `attack_steps`) and `bench/alert_counts.json` (by rule and label, by day and label). `ingest_suite(..., vhost_sample=True)`, available from Python only, limits an archive with virtual hosts to its smallest one, to measure before a full ingest; the result is not the suite.
+
 **EVTX reading and the record cap** (`ingest/loaders/evtx_loader.py`). An EVTX file is a 4096-byte header and self-contained 64 KiB chunks. `iter_evtx_batches` parses them chunk by chunk, in at most 10 processes (spawn; a worker gets only the path and chunk offsets) with at most 2 tasks per worker in flight, and returns records in file order. Uncapped, they equal `load_evtx`, including each record's index, so event ids do not depend on how a file was read. A chunk that raises, has a bad header, or stops yielding before its header's last record offset adds to `malformed` and the file continues. Every benign baseline member has `max_records: 100000`, fixed before any result was seen and the same for every machine and split; a cap on an attack archive is an error. The cap becomes a chunk count at an assumed 50 records per chunk (2,000 chunks), so the choice depends only on the file's chunk count and the cap. A bigger file is read as 10 blocks of 200 consecutive chunks, block `i` starting at chunk `i * (chunks - 200) // 9`; consecutive chunks keep process trees and 10-minute alert windows intact. The realised record count therefore differs from the cap with the file's real records per chunk. Skipped chunks are walked by record header only, to keep true record indexes. `bench/source_files.jsonl` records the chunks and records taken and in total.
 
 The joins fail closed. `join_ait` finds each log as the sibling `gather/` of `labels/`, and raises on a label file whose log has no event lines, a label or event line past the end of the file, a bad or empty label row, or a duplicate event. A labelled line that produced no event is counted per file and returned through `no_event` (in `ait_rm`, 2 of the 8 labelled `auth.log` lines). An unknown rule filter form raises. `label_alert` raises on an alert with no trigger events. `event_labels.jsonl` is written atomically, and an empty one is an error on write and on read.
@@ -1808,15 +1812,19 @@ Under this approximation the per-label line counts of organisation Y equal the f
 |---|---|---|
 | `ait_rm` | 10-minute UTC block of `first_seen` | all `dev` (one attack episode; see above) |
 | `ait_santos` | same | all `test_ood` |
-| `windows` | source file (attack) or machine archive (benign) | fixed by `MemberRule.split`: dev = Sigma regression data (70% of files by hash rule) + `win10-client`, `win7-x86`; calibration = Sigma regression data (remaining 30%) + `win2022-ad`; test = EVTX-ATTACK-SAMPLES + `win11-client`, `win11-client-2023`, `win2022-evtx`, `win2022-0-20348-azure` |
+| `windows` | source file (attack; Sigma samples that share an alert are one group) or machine archive (benign) | fixed by `MemberRule.split`: dev = Sigma regression data (70% of files by hash rule) + `win10-client`, `win7-x86`; calibration = Sigma regression data (remaining 30%) + `win2022-ad`; test = EVTX-ATTACK-SAMPLES + `win11-client`, `win11-client-2023`, `win2022-evtx`, `win2022-0-20348-azure` |
 | `real_web` | organisation | all `test_real` |
 | `real_alerts` | alert type (`rule_name`, 241 values) | hash rule above, applied to all groups together. Verified on the real file: `dev` 142 types, 1,311 attack, 4,550 benign; `calibration` 47 types, 396 attack, 393 benign; `test` 52 types, 789 attack, 883 benign. The builder must reproduce these counts |
 
 For `real_alerts` the hash rule is applied to every group in one pass, not separately for attack-containing and benign-only groups; the verified counts above come from that. Every `real_alerts` test alert is of an alert type absent from `dev` and `calibration`.
 
+**Linked Sigma samples (`windows`).** One alert can hold events of several Sigma regression files whose own splits differ. A group is then the connected set of Sigma files that such alerts link, named by its alphabetically first file, and the whole set takes that file's split (the `dev_share` hash rule on that name). No file is in two splits. Only Sigma files are joined; EVTX-ATTACK-SAMPLES and the machines keep their fixed splits. An alert whose files still fall in more than one split is left out, counted and printed by `freeze` as `excluded_cross_split` (0 on the frozen suite). The manifest split is authoritative: `split` in `source_files.jsonl` and `alert_labels.jsonl` is the value before joining.
+
+**Freeze** (`eval/bench_v2/freeze.py`; `warden bench freeze --suite S`). Reads the stored alerts and the suite's label files (`event_labels.jsonl` for AIT; `alert_labels.jsonl` for `windows`, `real_alerts`, `real_web`) and writes `bench/manifest.json` as canonical JSON, items ordered by `alert_id`, nothing sampled. Rows and stored alerts must match one to one (`windows`, `real_alerts`, `real_web`). `ambiguous` alerts are left out and counted. In `real_web` the group is the organisation read from the event path and a `benign` row is an error. `created_at` is the fixed value `2026-11-11T00:00:00Z` (the day the archives were pinned), so a rebuild is byte-identical.
+
 Two cautions built into the design. Sigma regression samples trigger their own rule by construction, so rule recall is reported from EVTX-ATTACK-SAMPLES only. Windows attack and benign logs come from different machines, so host, user, address and time features are banned (§17.5).
 
-**Test lock** (`eval/bench_v2/test_lock.py`): every run on a `test*` split appends to `bench/test_runs.jsonl`. A second run of the same method and mode on the same split raises unless `--force-rerun` is given, and the report lists forced runs.
+**Test lock** (`eval/bench_v2/test_lock.py`): `check_and_log_test_run(ctx, *, method, mode, split, force)` appends `{at, suite, method, mode, split, forced}` to `bench/test_runs.jsonl` before a run on a `test*` split starts, so a crashed run counts. A second run of the same method, mode and split raises `TestLockError` unless `--force-rerun` is given (`forced` records the flag). A log that cannot be read or written, or holds a bad line, raises even when forced. `dev` and `calibration` are never locked. The report lists forced runs.
 
 ### 17.3 Typed facts
 
@@ -2150,6 +2158,8 @@ def other_share(facts: Sequence[AlertFacts]) -> float     # FR-RWD-08
 
 `build_alert_facts` reads only the alert's trigger and context events. `process` has one entry per trigger event with an `Image` field, in time order. When there are more than five, the five with the most flags are kept, so harmless processes cannot push a hostile one out. `auth` and `web` count over trigger and context events. `http` comes from the trigger events: the first with a payload class, else the first with content. Neighbours are other alerts on the same host within 24 hours; `distinct_rules_on_entity` and `distinct_tactics_on_entity` include the alert itself, `repeat_alerts_24h` counts only the others with the same `rule_id`. `injection_findings` is 0 when no taint report is given. A trigger event missing from `events` raises `ValueError`. `flatten` orders items process, auth, web, http, context, then by model field order. `other_share` is the number of `other` values divided by the number of facts whose field has an `other` value (0.0 when there are none).
 
+`warden bench facts --suite S` writes `bench/facts.jsonl`, one canonical `AlertFacts` row per manifest item in `alert_id` order, holding one alert's events at a time, and prints `other_share`. It needs a frozen manifest and refuses a stored alert whose hash differs from it. Neighbours come from the alert's own split. `taint` is `inspect_events` over the alert's events with the sentinel's `GROUP_PATHS` and no classifier. The old file is removed first and a failed run leaves none.
+
 Rules:
 1. A parser may compare, match and count untrusted text. It may only **return** vocabulary values.
 2. The vocabulary changes only by editing `models/facts.py` with a test. Data cannot add a value.
@@ -2183,7 +2193,7 @@ def score_alert(alert: Alert, neighbours: Sequence[Alert], weights: RiskWeights)
 def neighbours_of(alert: Alert, alerts: Sequence[Alert], *, window: timedelta) -> list[Alert]
 ```
 
-`score = min(1, level_weight + rule_bonus·min(distinct_rules−1, 3) + tactic_bonus·min(distinct_tactics−1, 2))`. Defaults in `config/risk_score.yaml`: level weights informational 0.05, low 0.20, medium 0.45, high 0.75, critical 0.95; `rule_bonus` 0.10; `tactic_bonus` 0.10; `window_minutes` 30; `decision_threshold` tuned on `dev` and written back to the file. The entity is `alert.host`. A neighbour is another alert on the same host whose first_seen..last_seen span is at most `window_minutes` before or after the alert's (inclusive); `score_alert` applies this filter itself. `repeats` includes the alert. Only tags naming a known ATT&CK tactic count (including `stealth` and `defense-impairment`; `_` equals `-`). An alert with no tactic tag gets no tactic bonus. The score is rounded to 6 decimals. Until it is tuned on `dev`, `decision_threshold` is 0.50. The rule method predicts `attack` when `score ≥ decision_threshold`. It never abstains.
+`score = min(1, level_weight + rule_bonus·min(distinct_rules−1, 3) + tactic_bonus·min(distinct_tactics−1, 2))`. Defaults in `config/risk_score.yaml`: level weights informational 0.05, low 0.20, medium 0.45, high 0.75, critical 0.95; `rule_bonus` 0.10; `tactic_bonus` 0.10; `window_minutes` 30; `decision_threshold` 0.20, tuned on `dev` for the best balanced accuracy over `ait_rm` and `windows` pooled (the YAML records how; on `windows` dev alone it separates nothing). The entity is `alert.host`. A neighbour is another alert on the same host whose first_seen..last_seen span is at most `window_minutes` before or after the alert's (inclusive); `score_alert` applies this filter itself. `repeats` includes the alert. Only tags naming a known ATT&CK tactic count (including `stealth` and `defense-impairment`; `_` equals `-`). An alert with no tactic tag gets no tactic bonus. The score is rounded to 6 decimals. In a benchmark run the neighbour alerts come from the alert's own split only (in a one-split suite this includes alerts the manifest left out). The rule method predicts `attack` when `score ≥ decision_threshold`. It never abstains.
 
 ### 17.5 ML v2
 
@@ -2206,16 +2216,21 @@ def build_alert_frame(alerts, events_by_alert, facts_by_alert, risk_by_alert,
 #          No BANNED_COLUMNS member may appear (asserted).
 
 # src/warden/ml/novelty.py
-def train_novelty(benign_events: Sequence[NormalizedEvent], *, random_state: int = 0) -> TrainedModel
+def train_novelty(benign_events: Sequence[NormalizedEvent], *, event_labels: Mapping[str, object],
+                  random_state: int = 0) -> TrainedModel
 def alert_novelty(model, events: Sequence[NormalizedEvent]) -> tuple[float, float]   # (max, mean)
 
 # src/warden/ml/alert_model.py
 ModelKind = Literal["logreg", "hgb"]
 def train_alert_model(frame, labels, *, kind: ModelKind, random_state: int = 0) -> TrainedAlertModel
 def cross_validate_grouped(frame, labels, groups, *, kind, n_splits: int = 5) -> CVReport
-def calibrate(model, frame, labels) -> CalibratedAlertModel
-def shortcut_probe(env_frame, labels, groups) -> float            # balanced accuracy
-def score_alerts(model, frame) -> list[MLAlertScore]
+def cross_validate_stratified(frame, labels, *, kind, n_splits: int = 5) -> CVReport
+def calibrate(model, frame, labels) -> CalibratedAlertModel      # refuses the training set
+def evaluate_dev(model, cv_report, labels) -> DevEvaluation      # threshold, Brier, calibration table
+def shortcut_probe(env_frame, labels, groups) -> float           # balanced accuracy
+def score_alerts(model, frame, facts: Sequence[AlertFacts]) -> list[MLAlertScore]
+def save_alert_model(model, suite_root, *, variant=None, training_suites, split_sizes, cv_reports, dev, probe_result) -> Path
+def load_alert_model(suite_root, kind, *, variant=None) -> tuple[CalibratedAlertModel, ModelCardEntry]
 ```
 
 - Leakage guard in `text`: the alert id, rule id and title, event ids, source file names, and the host, account and address values of the alert's own events are replaced by `<id>`; any IP address by `<ip>`; date and time forms by `<time>`. Built-in account names (SYSTEM, root and the like) are kept.
@@ -2223,9 +2238,14 @@ def score_alerts(model, frame) -> list[MLAlertScore]
 - `logreg`: `LogisticRegression(C=1.0, class_weight="balanced", max_iter=2000)`. `hgb`: `HistGradientBoostingClassifier(max_iter=300, learning_rate=0.06, class_weight="balanced", random_state=0)`.
 - Folds: `StratifiedGroupKFold` over the manifest groups.
 - Calibration on the `calibration` split: isotonic with 200 or more items, sigmoid otherwise.
-- Novelty: the v1 `train_isolation_forest` reused on **benign events only**; the function refuses any event listed in `event_labels.jsonl`.
+- Novelty: the v1 `train_isolation_forest` reused" with
+"- Novelty: the v1 `train_isolation_forest` reused on **benign events only**. `train_novelty` raises `TrainError` if any event id is in `event_labels` (the content of `event_labels.jsonl`), if the set is empty, or if it has fewer than 20 events. The v1 features name the host and the time, and the log format and raw size follow the machine a log came from, so `ml/novelty.py` blanks `host`, `ts`, `source` and `raw` on every event before fitting and scoring. `alert_novelty` raises `ValueError` on an alert with no events.
 - Shortcut probe: a `logreg` on the banned columns alone. Above 0.60 balanced accuracy means the environment leaks the label; the affected columns stay banned and the result goes in the model card.
 - Untrusted text is used by scikit-learn only. It is never placed in a prompt.
+- The frame may be a subset of the builder's columns (`text` and `novelty_max` are required); banned or unknown columns are refused. `rule_level` and `family` are one-hot encoded ignoring unseen values. Every learned transformer is fitted inside the fold.
+- A fold whose training side has one class is not scored; a fold with a one-class test side or training side reports no metrics. Fewer than `n_splits` folds are used when groups or items are too few.
+- The decision threshold is the F1-best value over calibrated `dev` out-of-fold probabilities (tie: the lower). The Brier score and 10-bin calibration table come from the same scores.
+- `top_facts`: the alert's facts whose removal (column set to 0) lowers the raw score most; it may be empty.
 
 ```python
 # src/warden/models/ml.py  (added)
@@ -2237,7 +2257,7 @@ class MLAlertScore(BaseModel):
     top_facts: list[str]  # up to 5 fact_ids with the largest contribution
 ```
 
-Artifacts in the suite root: `ml/alert_model_<kind>.joblib`, `ml/novelty.joblib`, `ml/model_card.json` (training suites, split sizes, CV report, calibration table, Brier score, probe result, decision threshold). The ML method predicts `attack` when `probability ≥ decision_threshold` (tuned on `dev` for F1). It never abstains.
+Artifacts in the suite root: `ml/alert_model_<kind>[_<variant>].joblib`, `ml/novelty.joblib`, `ml/model_card.json` = `{"version": 1, "models": {"<kind>[_<variant>]": entry}}`. Each entry holds training suites (`windows` or `real_alerts` only), split sizes, CV reports, calibration table, Brier score, probe result, decision threshold, columns, model and scikit-learn versions, and the file's SHA-256, which is checked before unpickling. The ML method predicts `attack` when `probability >= decision_threshold`. It never abstains.
 
 **Training pools** (corrected after the data was measured; `ait_rm` has about ten attack alerts and cannot train a model):
 
@@ -2257,7 +2277,7 @@ The v1 graph asked a 3B model to write evidence ids, chunk ids and technique ids
 
 **Bake-off** (`eval/bench_v2/bakeoff.py`, `warden bench bakeoff`). Over the first `limit` dev items only, each candidate gets one call per alert on the unchanged v1 adjudicator node (no retry, cassette, budget or ledger). Knowledge chunks and assessment techniques come from the alert's rule tags. `BakeoffRow` reports the share of replies passing schema and output guard, median and p95 seconds, VRAM from Ollama `/api/ps` (`None` if not measurable) and call errors. A set `think` or `num_ctx` is part of the recording key, so a reply is never replayed under other settings. The route's `timeout_s` is the Ollama client's HTTP timeout.
 
-**Privileged view v2.** `PrivilegedView` gains `facts: list[FactItem]` and, in informed mode, `ml: MLAlertScore | None` and `risk: RuleRisk | None`. Nothing else is added. The boundary test (§6.5) is extended to these prompts.
+**Privileged view v2.** `PrivilegedView` gains `facts: list[FactItem]` (from `facts.build.flatten`) and `ml: MLAlertScore | None` and `risk: RuleRisk | None`. Nothing else is added. `build_privileged_view` takes `facts`, `ml`, `risk` and `mode: "blind" | "informed"` (default `blind`). Outside `informed`, `ml` and `risk` are dropped unread. In informed mode a score whose `alert_id` is not the alert's raises `ValueError`; `ml.top_facts` keeps only fact ids present in the view, and `ml.model_version` is blanked, so no free string from a score reaches a prompt. A v2 member that is empty or `None` is left out of the serialisation, so the v1 view renders byte for byte as before and earlier recordings still replay. The boundary test (§6.5) covers the v2 view in both modes.
 
 **Claim menu** (`agents/claim_menu.py`, code only).
 
@@ -2284,9 +2304,13 @@ def build_claim_menu(view: PrivilegedView, kb_context: Sequence[KBChunk],
                      technique_map: BehaviorTechniqueMap, *, informed: bool) -> ClaimMenu
 ```
 
-Polarity is assigned by code from a fixed table (`config/fact_polarity.yaml`: fact name and value → polarity), never by a model. A tool result with no records produces no option (FR-AG2-05). `ml_score` and `rule_risk` options exist only in informed mode.
+Polarity of a fact comes from a fixed table (`config/fact_polarity.yaml`: group, name, value → polarity; unlisted is `neutral`; an unknown group, name or value stops the load), never from a model. Rule-tag and behaviour-map techniques, a bad threat-intel result and a malicious or suspicious prior history are `supports_attack`; a technique that was only retrieved is `neutral`. A technique option needs a chunk in `kb_context`; a `supports_attack` fact option carries the first rule-tag technique that has one. Identical facts are one option.
 
-**Checklists** (`config/checklists/<family>.yaml`): trusted, hand-authored questions per alert family, each `{id: "Q1", question: "...", high_risk_if: yes|no}`. At most 12 per family.
+Every option cites at least one evidence item that returned records (FR-AG2-05); an empty, refused or unreadable result gives no option. `trusted` is set only on the option for a single lookup result of tier T0 (event, process tree, logon history, prior alerts, asset, threat intel). Fact, technique and score options, field analyses and injection findings are never trusted. A `benign_anchor` is a trusted result that is itself benign: a found asset of low or medium criticality that is not a crown jewel; a prior history with only benign verdicts; a local TI `benign` verdict, or a VirusTotal result with harmless > 0 and no malicious or suspicious. `ml_score` and `rule_risk` options exist only in informed mode.
+
+At the cap of 40 the order kept is: attack support (technique, evidence, fact), ML score, rule risk, benign anchors, other evidence, other facts, other techniques. Ids are numbered in that order; `menu_sha256` is over the alert id and the options.
+
+**Checklists** (`config/checklists/<family>.yaml`, schema `Checklist` in `models/config_models.py`, loader `load_checklist`): trusted, hand-authored questions per alert family, each `{id: "Q1", question: "...", high_risk_if: yes|no}`. At most 12 per family; ids are unique and `family` equals the file name. Eight ship: the six of `config/alert_families.yaml`, `generic` and `external_alert`. A missing or malformed file raises `ChecklistError`.
 
 **Model outputs** (all lists bounded so constrained decoding closes them, as in ADR-020):
 
@@ -2321,7 +2345,7 @@ class Judgement(BaseModel):
     extra_query: int | None  # index into plan.extra_query_menu, or None
 ```
 
-The output guard rejects any id that is not in the menu, the checklist or the action catalogue.
+A reply holds no free text: every string is an enum or an id with a pattern and maximum length (`M1`..`M40`, `Q1`..`Q12`, action names), every list has a maximum, every field is required, `extra_query` is 0 or 1, and a repeated id in a list is kept once. `guard_proposal`, `guard_challenge` and `guard_judgement` (`security/output_guard.py`) return fixed error codes only: `unknown_option`, `unknown_item`, `unknown_action`, `extra_query_range`, and for a proposal `duplicate_item` and `missing_item` (every checklist item needs exactly one answer; `unknown` counts). The three prompts carry the canary (FR-SEC-09).
 
 **Flow.**
 
@@ -2433,6 +2457,7 @@ def cluster_bootstrap_ci(labels, predictions, groups, metric, *, n: int = 1000,
 - `real_web` reports the parse table, the same step-coverage table against the dataset's labels (the 14 intrusion steps of organisation Y listed separately), alerts per day by decision, and the precision from a two-reviewer sheet of 60 sampled alerts. No accuracy, F1 or precision is computed against its pattern rules.
 - **Fusion thresholds** are fitted on the `calibration` split of `real_alerts` and of `windows`. On `ait_santos` and `real_web` the `real_alerts` thresholds are applied unchanged.
 - Results: `reports/runs/bench_v2/<suite>/<method>[-<mode>]/<split>/results.parquet`. Final outputs: `reports/final/bench_v2/` with `summary.json` (`MeasuredResults`), tables and the analysis.
+- **Runner** (`eval/bench_v2/runner.py`). `METHODS` maps a `Method` to its function; `rule` is registered, and it does not apply to `real_alerts`. `rule`, `novelty` and `ml` take no mode. `--limit` is a sample seeded by `--sample-seed`. Alerts already in the results file are skipped. `--force-rerun` opens the test lock and keeps written rows on a `test*` split; on other splits it recomputes every selected alert. An empty split, an unreadable results file, a store that differs from the manifest, or a method that answers for too few or other alerts is an error. `bench run` prints metrics with intervals for `windows` and `real_alerts`, and counts by label and attack step for the other suites.
 - **Dashboard.** `ui/results_data.py` loads `summary.json` into `MeasuredResults`; `ui/demo_view.py` renders it. With no file the page says "No measured results yet". `ui/demo_data.py` and the 50 synthetic cases leave the product (ADR-029).
 
 Commands (group `warden bench`, each takes `--suite`):
@@ -2449,7 +2474,7 @@ Commands (group `warden bench`, each takes `--suite`):
 | `facts` | computes and caches `AlertFacts` |
 | `train --kind logreg\|hgb` | trains, cross-validates, calibrates, writes the model card |
 | `bakeoff --limit 40` | runs every candidate model on `dev` |
-| `run --method ... --split ... [--mode ...]` | writes `MethodResult` rows; honours the test lock |
+| `run --method ... --split ... [--mode ...] [--limit N] [--sample-seed S] [--force-rerun]` | writes `MethodResult` rows, prints the table; honours the test lock |
 | `fit-fusion` | fits the stacker and the thresholds on `dev` and `calibration` |
 | `report` | writes tables and `summary.json` |
 
@@ -2464,7 +2489,7 @@ Commands (group `warden bench`, each takes `--suite`):
   - Tiers (`config/field_provenance.yaml`): `session_kind` and `session_action` T0; `actor_user`, `target_user` T1; `user` and `sudo_command` T2. All three user fields get `$U` handles, so one account is one entity.
   - `sshd` PAM session lines and unknown programs or messages are counted as skipped.
 - **Parse report.** Per file: lines, records, malformed, skipped, parse rate. Under 95% is flagged in the benchmark report.
-- **Shadow run** (`warden shadow run --logs <dir> [--sample 60] [--seed 0]`): loads a user-supplied folder into `data/shadow/<run_id>/` (its own data directory), runs the detection rules, takes no action, calls no model and writes `review_sheet.csv` (a sample stratified by rule level, every level kept while rows remain; formula cells neutralised; summaries hold rule title, counts and field names only) and `shadow_report.json`. Unknown files are listed as skipped, links leading outside the folder are not followed, and the `auth.log` year comes from the file's modification date. Only the classic syslog timestamp is read; ISO timestamps are skipped and reported. Facts, the risk score and ML probabilities are added by V2.6 and V3.5. `warden shadow score` needs two sheets that label exactly the run's alerts, leaves out rows either reviewer marked `unsure`, and reports kappa (undefined when each reviewer used one label only) and each method's accuracy on the agreed labels.
+- **Shadow run** (`warden shadow run --logs <dir> [--sample 60] [--seed 0]`): loads a user-supplied folder into `data/shadow/<run_id>/` (its own data directory), runs the detection rules, takes no action, calls no model and writes `review_sheet.csv` (a sample stratified by rule level, every level kept while rows remain; formula cells neutralised; summaries hold rule title, counts and field names only) and `shadow_report.json`. Unknown files are listed as skipped, links leading outside the folder are not followed, and the `auth.log` year comes from the file's modification date. Only the classic syslog timestamp is read; ISO timestamps are skipped and reported. The sheet has a `risk` column (the rule risk score, with all alerts of the run as possible neighbours); facts and ML probabilities are added by V3.5. A bad `config/risk_score.yaml` stops the run before any log is read. `warden shadow score` needs two sheets that label exactly the run's alerts, leaves out rows either reviewer marked `unsure`, and reports kappa (undefined when each reviewer used one label only) and each method's accuracy on the agreed labels.
 
 ### 17.10 Security invariants for v2
 

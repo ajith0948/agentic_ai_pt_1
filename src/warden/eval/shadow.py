@@ -17,7 +17,7 @@ from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -25,6 +25,7 @@ from pydantic import ValidationError
 from warden.datasets import sha256_of
 from warden.detection.alert_builder import run_detection
 from warden.detection.families import load_families
+from warden.detection.risk_score import load_weights, neighbours_of, score_alert
 from warden.detection.sigma_runner import load_rules
 from warden.eval.labeling import LabelingError, cohens_kappa
 from warden.ingest.event_store import EventStore
@@ -36,6 +37,7 @@ from warden.ingest.provenance import load_provenance
 from warden.ingest.records import LoadResult
 from warden.models.alerts import Alert
 from warden.models.config_models import ProvenanceConfig
+from warden.models.risk import RiskWeights
 from warden.models.shadow import MethodAccuracy, ShadowFile, ShadowReport, ShadowScore
 from warden.paths import get_paths, reset_caches
 
@@ -45,6 +47,7 @@ SHEET_COLUMNS = (
     "alert_id",
     "rule_title",
     "level",
+    "risk",  # rule risk score, 0 to 1 (ARCHITECTURE §17.4)
     "host",
     "first_seen",
     "summary",
@@ -202,7 +205,25 @@ def _summary(alert: Alert, store: EventStore) -> str:
     )
 
 
-def _write_sheet(path: Path, alerts: Sequence[Alert], store: EventStore) -> None:
+def _risks(
+    picked: Sequence[Alert], alerts: Sequence[Alert], weights: RiskWeights
+) -> dict[str, float]:
+    """The rule risk of each sampled alert, with every alert of the run as a possible neighbour."""
+    hosts: dict[str, list[Alert]] = {}
+    for alert in alerts:
+        hosts.setdefault(alert.host, []).append(alert)
+    window = timedelta(minutes=weights.window_minutes)
+    return {
+        alert.alert_id: score_alert(
+            alert, neighbours_of(alert, hosts[alert.host], window=window), weights
+        ).score
+        for alert in picked
+    }
+
+
+def _write_sheet(
+    path: Path, alerts: Sequence[Alert], risks: dict[str, float], store: EventStore
+) -> None:
     # The byte order mark makes Excel read the file as UTF-8.
     with path.open("w", encoding="utf-8-sig", newline="") as handle:
         writer = csv.writer(handle, quoting=csv.QUOTE_ALL)
@@ -212,6 +233,7 @@ def _write_sheet(path: Path, alerts: Sequence[Alert], store: EventStore) -> None
                 alert.alert_id,
                 alert.rule_title,
                 alert.rule_level,
+                f"{risks[alert.alert_id]:.2f}",
                 alert.host,
                 alert.first_seen.isoformat(),
                 _summary(alert, store),
@@ -286,6 +308,7 @@ def run_shadow(logs_dir: Path, *, sample: int = 60, seed: int = 0) -> ShadowRepo
     with _data_dir(run_dir):
         paths = get_paths()
         provenance = load_provenance(paths.config / "field_provenance.yaml")
+        weights = load_weights(paths.config / "risk_score.yaml")  # before any log is read
         store = EventStore(paths.warden_db)
         files: list[ShadowFile] = []
         notes: list[str] = []
@@ -314,7 +337,7 @@ def run_shadow(logs_dir: Path, *, sample: int = 60, seed: int = 0) -> ShadowRepo
         store.store_alerts(detection.alerts)
         picked = stratified_sample(detection.alerts, sample=sample, seed=seed)
         sheet = run_dir / SHEET_NAME
-        _write_sheet(sheet, picked, store)
+        _write_sheet(sheet, picked, _risks(picked, detection.alerts, weights), store)
 
         events = store.count()
         rule_errors = [

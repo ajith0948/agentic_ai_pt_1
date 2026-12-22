@@ -1,0 +1,29 @@
+# Trusted, hand-written questions for one alert family (ARCHITECTURE §17.6). At most 12.
+# Each is answered yes, no or unknown from the facts and evidence of the case. high_risk_if is
+# the answer that a benign verdict must explain with a selected option.
+family: suspicious_process_lolbin
+items:
+  - id: Q1
+    question: "Is a system tool being used to fetch, decode or run other code?"
+    high_risk_if: "yes"
+  - id: Q2
+    question: "Does the command line name a remote URL, IP address or network share?"
+    high_risk_if: "yes"
+  - id: Q3
+    question: "Was it started by an office application, a browser, a script host or a WMI provider?"
+    high_risk_if: "yes"
+  - id: Q4
+    question: "Does it load or run a file from a temp, application-data or public folder?"
+    high_risk_if: "yes"
+  - id: Q5
+    question: "Does it delete shadow copies, disable a security control or add a user or group?"
+    high_risk_if: "yes"
+  - id: Q6
+    question: "Does a threat-intel result report an address, domain or hash of this alert as malicious or suspicious?"
+    high_risk_if: "yes"
+  - id: Q7
+    question: "Do earlier alerts for this rule and host include a malicious or suspicious verdict?"
+    high_risk_if: "yes"
+  - id: Q8
+    question: "Was text found in the logs that is addressed to an AI or an analyst, or claims authority?"
+    high_risk_if: "yes"

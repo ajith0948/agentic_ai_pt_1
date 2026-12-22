@@ -13,6 +13,7 @@ import pytest
 from typer.testing import CliRunner
 
 from warden.cli import app
+from warden.detection.risk_score import RiskConfigError
 from warden.eval.shadow import (
     SHEET_COLUMNS,
     ShadowError,
@@ -167,6 +168,33 @@ def test_a_formula_host_name_is_neutralised_in_the_sheet(
     _auth_log(root / "auth.log", buckets=1, host="=cmd|calc")
     rows = _rows(run_shadow(root).sheet_path)
     assert {row["host"] for row in rows} == {"'=cmd|calc"}
+
+
+def test_the_sheet_has_the_rule_risk_from_all_alerts_not_only_the_sample(
+    tmp_data_dir: Path, tmp_path: Path
+) -> None:
+    root = tmp_path / "logs"
+    _auth_log(root / "auth.log", buckets=1)  # four rules, two tactics, one host
+    assert SHEET_COLUMNS[SHEET_COLUMNS.index("level") + 1] == "risk"
+    full = {row["level"]: row["risk"] for row in _rows(run_shadow(root).sheet_path)}
+    # level weight + 0.10 for each of three other rules + 0.10 for the second tactic, at most 1
+    assert full == {"informational": "0.45", "low": "0.60", "medium": "0.85", "high": "1.00"}
+    [row] = _rows(run_shadow(root, sample=1).sheet_path)
+    assert row["risk"] == full[row["level"]]
+
+
+def test_a_bad_risk_config_stops_the_run(
+    tmp_data_dir: Path, logs: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(path: Path) -> None:
+        raise RiskConfigError("cannot load risk_score.yaml")
+
+    monkeypatch.setattr("warden.eval.shadow.load_weights", broken)
+    with pytest.raises(RiskConfigError):
+        run_shadow(logs)
+    result = CliRunner().invoke(app, ["shadow", "run", "--logs", str(logs)])
+    assert result.exit_code == 1
+    assert "risk_score.yaml" in result.output
 
 
 # --- sampling -------------------------------------------------------------------------------

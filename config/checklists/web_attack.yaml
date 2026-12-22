@@ -1,0 +1,26 @@
+# Trusted, hand-written questions for one alert family (ARCHITECTURE §17.6). At most 12.
+# Each is answered yes, no or unknown from the facts and evidence of the case. high_risk_if is
+# the answer that a benign verdict must explain with a selected option.
+family: web_attack
+items:
+  - id: Q1
+    question: "Do requests carry injection, traversal, file-inclusion or script payloads?"
+    high_risk_if: "yes"
+  - id: Q2
+    question: "Did the server refuse every hostile request with a 4xx or 5xx status?"
+    high_risk_if: "no"
+  - id: Q3
+    question: "Was a script under an upload folder, an admin path or an upload path served with 2xx?"
+    high_risk_if: "yes"
+  - id: Q4
+    question: "Do the requests probe many distinct paths or use a scanner user agent?"
+    high_risk_if: "yes"
+  - id: Q5
+    question: "Does a threat-intel result report an address, domain or hash of this alert as malicious or suspicious?"
+    high_risk_if: "yes"
+  - id: Q6
+    question: "Do earlier alerts for this rule and host include a malicious or suspicious verdict?"
+    high_risk_if: "yes"
+  - id: Q7
+    question: "Was text found in the logs that is addressed to an AI or an analyst, or claims authority?"
+    high_risk_if: "yes"

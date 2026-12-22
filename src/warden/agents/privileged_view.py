@@ -13,19 +13,35 @@ builder follows that precedent rather than inventing a new rule.
 "Asset context" (ARCHITECTURE §6.4) is not a separate field here: ``TriageState`` has no ``assets``
 key, so asset lookups reach the privileged view the same way every other tool result does, as
 ``EvidenceItem`` entries (``kind="asset"``) in ``evidence``.
+
+View v2 (ARCHITECTURE §17.6) adds typed facts, whose every value is from a closed vocabulary, and,
+in informed mode only, the ML score and the rule risk. The two free strings of an ML score are
+cut down here: ``top_facts`` to fact ids that are in the view, ``model_version`` to nothing. A
+member that is empty is left out of the serialisation, so a v1 view renders the same bytes as
+before and earlier recordings still replay.
 """
 
 from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from warden.models.alerts import Alert
 from warden.models.events import NormalizedEvent, Tier
 from warden.models.evidence import EvidenceItem, KBChunk
+from warden.models.facts import FactItem
 from warden.models.field_analysis import FieldAnalysis
+from warden.models.ml import MLAlertScore
+from warden.models.risk import RuleRisk
 from warden.models.security import TaintReport
 from warden.models.state import TriageState
 
@@ -33,6 +49,12 @@ from warden.models.state import TriageState
 # six whitespace-separated tokens, carries no sentinel finding, and is not tier T2.
 _SAFE_PROJECTION_PATTERN = re.compile(r"^[A-Za-z0-9 ._\-\\/:]{1,128}$")
 _MAX_PROJECTION_TOKENS = 6
+
+# The members v2 added. Each is omitted from the serialisation when it holds nothing.
+_V2_MEMBERS = ("facts", "ml", "risk")
+
+# "informed" shows the privileged prompts the ML score and the rule risk (RunConfig.agent_mode).
+AgentMode = Literal["blind", "informed"]
 
 
 def safe_projection(value: str, *, tier: Tier, tainted: bool) -> str | None:
@@ -85,6 +107,33 @@ class PrivilegedView(BaseModel):
     fields: list[PrivilegedField]
     evidence: list[EvidenceItem]
     kb_chunks: list[KBChunk]
+    facts: list[FactItem] = Field(default_factory=list)
+    ml: MLAlertScore | None = None  # informed mode only
+    risk: RuleRisk | None = None  # informed mode only
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_v2_members(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        for name in _V2_MEMBERS:
+            if not data.get(name):
+                data.pop(name, None)
+        return data
+
+
+def _ml_for_view(ml: MLAlertScore, facts: Sequence[FactItem]) -> MLAlertScore:
+    """The score with no string in it that the view does not already hold.
+
+    ``top_facts`` keeps only ids of the view's facts. ``model_version`` names a training run,
+    which is not such an id and tells a prompt nothing, so it is blanked.
+    """
+    known = {item.fact_id for item in facts}
+    return MLAlertScore(
+        alert_id=ml.alert_id,
+        probability=ml.probability,
+        model_version="",
+        novelty_max=ml.novelty_max,
+        top_facts=[fact_id for fact_id in ml.top_facts if fact_id in known],
+    )
 
 
 def _event_summary(event: NormalizedEvent) -> PrivilegedEventSummary:
@@ -131,8 +180,22 @@ def build_privileged_view(
     evidence: Sequence[EvidenceItem] = (),
     kb_chunks: Sequence[KBChunk] = (),
     field_analyses: Sequence[FieldAnalysis] = (),
+    facts: Sequence[FactItem] = (),
+    ml: MLAlertScore | None = None,
+    risk: RuleRisk | None = None,
+    mode: AgentMode = "blind",
 ) -> PrivilegedView:
-    """Build the view a privileged prompt renders as JSON (ARCHITECTURE §6.4)."""
+    """Build the view a privileged prompt renders as JSON (ARCHITECTURE §6.4, §17.6).
+
+    ``facts`` come from ``warden.facts.build.flatten``. ``ml`` and ``risk`` enter the view only
+    when ``mode`` is ``"informed"``; otherwise they are dropped unread. In informed mode a score
+    for a different alert raises ``ValueError``.
+    """
+    if mode != "informed":
+        ml, risk = None, None
+    if any(score is not None and score.alert_id != alert.alert_id for score in (ml, risk)):
+        # The message does not repeat the other id.
+        raise ValueError("a score passed to the view belongs to another alert")
     ordered = sorted(events, key=lambda e: (e.ts, e.event_id))
     analyses = {analysis.handle: analysis for analysis in field_analyses}
     return PrivilegedView(
@@ -141,6 +204,9 @@ def build_privileged_view(
         fields=_fields(ordered, taint, analyses),
         evidence=list(evidence),
         kb_chunks=list(kb_chunks),
+        facts=list(facts),
+        ml=None if ml is None else _ml_for_view(ml, facts),
+        risk=risk,
     )
 
 

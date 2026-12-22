@@ -16,6 +16,11 @@ A rejected output is retried by the router at most twice, then the case goes to 
 (ARCHITECTURE §6.3 -- spotlighting is for the quarantined Field Analyst only), so only the canary
 is checked for a leak; there is no action catalogue to check against; and ``chain_hypothesis`` is
 the one free-text field a privileged model writes, scanned the same way a claim's ``statement`` is.
+
+``guard_proposal``, ``guard_challenge`` and ``guard_judgement`` check the v2 replies (ARCHITECTURE
+§17.6, TASKS V4.5). Those schemas hold no free text, so there is nothing to scan: the only fault a
+parsed reply can have is an id that does not exist for the case, or a checklist left incomplete.
+They return fixed error codes, so a retry prompt never repeats model output.
 """
 
 from __future__ import annotations
@@ -27,6 +32,8 @@ from typing import Any, Literal
 
 from pydantic import Field, ValidationError, create_model
 
+from warden.models.agents_v2 import Challenge, ClaimMenu, Judgement, Proposal
+from warden.models.config_models import Checklist
 from warden.models.evidence import KBRef
 from warden.models.verdict import (
     MAX_CLAIMS,
@@ -277,3 +284,49 @@ def constrained_verdict_schema(known: KnownIds) -> type[Verdict]:
         claims=(list[constrained_claim], Field(max_length=MAX_CLAIMS)),
     )
     return constrained_verdict
+
+
+# ------------------------------------------------------------------- v2 replies (TASKS V4.5)
+
+
+def _codes(*faults: tuple[str, bool]) -> list[str]:
+    return [code for code, found in faults if found]
+
+
+def _outside_menu(option_ids: Iterable[str], menu: ClaimMenu) -> bool:
+    return not {option.option_id for option in menu.options}.issuperset(option_ids)
+
+
+def guard_proposal(p: Proposal, *, menu: ClaimMenu, checklist: Checklist) -> list[str]:
+    """Error codes, empty when the reply is acceptable. Every checklist item needs one answer:
+    "unknown" is an answer, but a skipped question would pass the closing rule unexamined."""
+    chosen = [*p.selected, *(option for answer in p.answers for option in answer.option_ids)]
+    answered = [answer.item_id for answer in p.answers]
+    known = {item.id for item in checklist.items}
+    return _codes(
+        ("unknown_option", _outside_menu(chosen, menu)),
+        ("unknown_item", not known.issuperset(answered)),
+        ("duplicate_item", len(answered) != len(set(answered))),
+        ("missing_item", not known.issubset(answered)),
+    )
+
+
+def guard_challenge(c: Challenge, *, menu: ClaimMenu, checklist: Checklist) -> list[str]:
+    """Error codes, empty when the reply is acceptable."""
+    known = {item.id for item in checklist.items}
+    return _codes(
+        ("unknown_option", _outside_menu(c.counter_selected, menu)),
+        ("unknown_item", not known.issuperset(c.unanswered)),
+    )
+
+
+def guard_judgement(
+    j: Judgement, *, menu: ClaimMenu, action_names: frozenset[str], extra_menu_size: int
+) -> list[str]:
+    """Error codes, empty when the reply is acceptable."""
+    out_of_range = j.extra_query is not None and not 0 <= j.extra_query < extra_menu_size
+    return _codes(
+        ("unknown_option", _outside_menu(j.selected, menu)),
+        ("unknown_action", not action_names.issuperset(j.actions)),
+        ("extra_query_range", out_of_range),
+    )

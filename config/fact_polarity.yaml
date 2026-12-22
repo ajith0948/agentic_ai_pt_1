@@ -1,0 +1,25 @@
+# Polarity of typed facts in the claim menu (ARCHITECTURE §17.6). Read by code only.
+# group -> fact name -> value -> supports_attack | supports_benign | neutral.
+# A fact that is not listed is neutral. An unknown group, name or value stops the load.
+# Kept conservative: only clearly hostile process flags and URI classes, and nothing supports
+# benign. Benign anchors come only from trusted evidence. Booleans are written "true"/"false".
+version: 1
+polarity:
+  process:
+    flags:
+      encoded_command: supports_attack
+      download_cradle: supports_attack
+      lsass_reference: supports_attack
+      sam_hive_reference: supports_attack
+      comsvcs_minidump: supports_attack
+      registers_scriptlet: supports_attack
+      shadow_copy_delete: supports_attack
+      disables_defender: supports_attack
+  web:
+    uri_classes:
+      path_traversal: supports_attack
+      sql_injection: supports_attack
+      command_injection: supports_attack
+      xss: supports_attack
+      file_inclusion: supports_attack
+      script_under_uploads: supports_attack

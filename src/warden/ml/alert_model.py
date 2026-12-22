@@ -1,0 +1,633 @@
+"""The alert-level classifier of ML v2 (ARCHITECTURE §17.5, TASKS V3.3).
+
+Input is the frame of ``ml.alert_features.build_alert_frame`` (or a subset of its columns) and the
+labels "attack"/"benign" in the same order. Every learned transformer is fitted on the training
+rows only, inside each cross-validation fold. Anything unexpected raises ``AlertModelError``:
+the caller turns it into needs_human, never into "benign".
+
+Text in the frame is untrusted. It goes to scikit-learn only, and no error message repeats it.
+Loading a joblib file runs code, so ``load_alert_model`` reads only from the suite root and checks
+the file's SHA-256 against the model card before unpickling.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+from collections.abc import Sequence
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from typing import Any, Literal, get_args
+
+import joblib
+import numpy as np
+import pandas as pd
+import scipy.sparse as sp
+import sklearn
+from sklearn.calibration import CalibratedClassifierCV
+from sklearn.compose import ColumnTransformer
+from sklearn.decomposition import TruncatedSVD
+from sklearn.ensemble import HistGradientBoostingClassifier
+from sklearn.feature_extraction.text import HashingVectorizer, TfidfTransformer
+from sklearn.frozen import FrozenEstimator
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder
+
+from warden.facts.build import flatten
+from warden.ml.alert_features import BANNED_COLUMNS, build_alert_frame
+from warden.models.facts import AlertFacts
+from warden.models.ml import (
+    CalibrationBin,
+    CVReport,
+    DevEvaluation,
+    FoldReport,
+    MLAlertScore,
+    ModelCard,
+    ModelCardEntry,
+    ModelKind,
+    ModelVariant,
+    TrainingSplit,
+    TrainingSuite,
+)
+
+__all__ = [
+    "AlertModelError",
+    "CalibratedAlertModel",
+    "ModelKind",
+    "TrainedAlertModel",
+    "Variant",
+    "calibrate",
+    "cross_validate_grouped",
+    "cross_validate_stratified",
+    "evaluate_dev",
+    "load_alert_model",
+    "save_alert_model",
+    "score_alerts",
+    "shortcut_probe",
+    "train_alert_model",
+]
+
+Variant = ModelVariant
+
+_CATEGORICAL = ("rule_level", "family")
+_REQUIRED = ("novelty_max", "text")
+_ISOTONIC_MIN = 200
+_BINS = 10
+_TOP_FACTS = 5
+_CARD_NAME = "model_card.json"
+
+Splits = list[tuple[np.ndarray, np.ndarray]]
+
+
+class AlertModelError(ValueError):
+    """Training, scoring or loading cannot proceed safely."""
+
+
+@dataclass(frozen=True)
+class TrainedAlertModel:
+    kind: ModelKind
+    preprocessor: ColumnTransformer
+    classifier: Any  # LogisticRegression or HistGradientBoostingClassifier
+    columns: tuple[str, ...]
+    model_version: str
+    data_sha256: str
+
+
+@dataclass(frozen=True)
+class CalibratedAlertModel:
+    base: TrainedAlertModel
+    calibrator: CalibratedClassifierCV
+    method: Literal["isotonic", "sigmoid"]
+    model_version: str
+
+
+# --- input checks ------------------------------------------------------------------------------
+
+
+@lru_cache(maxsize=1)
+def _known_columns() -> tuple[str, ...]:
+    return tuple(build_alert_frame([], {}, {}, {}, {}).columns)
+
+
+def _check_frame(frame: pd.DataFrame) -> tuple[str, ...]:
+    """The frame's columns in the builder's order. An allowlist, so nothing else gets in."""
+    names = [str(name) for name in frame.columns]
+    banned = tuple(BANNED_COLUMNS)
+    if any(name.lower().startswith(banned) for name in names):
+        raise AlertModelError("the frame has a banned column")
+    known = _known_columns()
+    if not set(names) <= set(known):
+        raise AlertModelError("the frame has a column the feature builder does not make")
+    if len(set(names)) != len(names):
+        raise AlertModelError("the frame has a repeated column")
+    if not set(_REQUIRED) <= set(names):
+        raise AlertModelError("the frame lacks a required column (novelty_max, text)")
+    columns = tuple(name for name in known if name in set(names))
+    for name in columns:
+        if name == "text" or name in _CATEGORICAL:
+            if not all(isinstance(value, str) for value in frame[name]):
+                raise AlertModelError("a string column of the frame holds something else")
+        elif not np.isfinite(frame[name].to_numpy(dtype=float)).all():
+            raise AlertModelError("a numeric column holds a value that is not finite")
+    return columns
+
+
+def _check_labels(labels: Sequence[str], rows: int) -> np.ndarray:
+    if len(labels) != rows:
+        raise AlertModelError("labels differ in length from the frame")
+    if not all(label in ("attack", "benign") for label in labels):
+        raise AlertModelError("a label is neither attack nor benign")
+    return np.array([label == "attack" for label in labels], dtype=int)
+
+
+def _check_kind(kind: str) -> None:
+    if kind not in get_args(ModelKind):
+        raise AlertModelError("unknown model kind")
+
+
+def _digest(frame: pd.DataFrame, columns: Sequence[str], y: np.ndarray) -> str:
+    digest = hashlib.sha256("\n".join(columns).encode())
+    hashes = pd.util.hash_pandas_object(frame[list(columns)], index=False)
+    digest.update(hashes.to_numpy().tobytes())
+    digest.update(y.astype(np.int8).tobytes())
+    return digest.hexdigest()
+
+
+# --- pipelines ---------------------------------------------------------------------------------
+
+
+def _preprocessor(kind: ModelKind, columns: Sequence[str]) -> ColumnTransformer:
+    """Numbers pass through first, so a fact's output position is its place among them."""
+    numeric = [name for name in columns if name != "text" and name not in _CATEGORICAL]
+    categorical = [name for name in columns if name in _CATEGORICAL]
+    sparse = kind == "logreg"  # hgb cannot take sparse input
+    text: list[tuple[str, Any]] = [
+        (
+            "hash",
+            HashingVectorizer(
+                analyzer="char_wb", ngram_range=(3, 5), n_features=2**18, alternate_sign=False
+            ),
+        ),
+        ("tfidf", TfidfTransformer()),
+    ]
+    if not sparse:
+        text.append(("svd", TruncatedSVD(n_components=64, random_state=0)))
+    return ColumnTransformer(
+        [
+            ("numeric", "passthrough", numeric),
+            (
+                "categorical",
+                OneHotEncoder(handle_unknown="ignore", sparse_output=sparse),
+                categorical,
+            ),
+            ("text", Pipeline(text), "text"),
+        ],
+        sparse_threshold=1.0 if sparse else 0.0,
+    )
+
+
+def _classifier(kind: ModelKind, random_state: int) -> Any:
+    if kind == "logreg":
+        return LogisticRegression(
+            C=1.0, class_weight="balanced", max_iter=2000, random_state=random_state
+        )
+    return HistGradientBoostingClassifier(
+        max_iter=300, learning_rate=0.06, class_weight="balanced", random_state=random_state
+    )
+
+
+def _fit(
+    kind: ModelKind, frame: pd.DataFrame, y: np.ndarray, random_state: int
+) -> tuple[ColumnTransformer, Any]:
+    preprocessor = _preprocessor(kind, list(frame.columns))
+    classifier = _classifier(kind, random_state)
+    classifier.fit(preprocessor.fit_transform(frame), y)
+    return preprocessor, classifier
+
+
+def train_alert_model(
+    frame: pd.DataFrame, labels: Sequence[str], *, kind: ModelKind, random_state: int = 0
+) -> TrainedAlertModel:
+    """Fit on every row given (the training suite's `dev` split)."""
+    _check_kind(kind)
+    columns = _check_frame(frame)
+    y = _check_labels(labels, len(frame))
+    if len(np.unique(y)) < 2:
+        raise AlertModelError("the training set has a single class")
+    preprocessor, classifier = _fit(kind, frame[list(columns)], y, random_state)
+    data = _digest(frame, columns, y)
+    version = hashlib.sha256(f"{data}:{kind}:{random_state}:{sklearn.__version__}".encode())
+    return TrainedAlertModel(
+        kind=kind,
+        preprocessor=preprocessor,
+        classifier=classifier,
+        columns=columns,
+        model_version=f"alert-{kind}-{version.hexdigest()[:12]}",
+        data_sha256=data,
+    )
+
+
+# --- cross-validation --------------------------------------------------------------------------
+
+
+def _folds(
+    y: np.ndarray, groups: np.ndarray | None, n_splits: int
+) -> tuple[int, Splits]:  # fewer folds than asked when the data cannot fill them
+    units = len(y) if groups is None else len(np.unique(groups))
+    largest_class = int(np.bincount(y, minlength=2).max()) if len(y) else 0
+    n = min(n_splits, units, largest_class)
+    if n < 2:
+        raise AlertModelError("not enough items or groups for two folds")
+    zeros = np.zeros(len(y))
+    if groups is None:
+        splitter = StratifiedKFold(n_splits=n, shuffle=True, random_state=0)
+        return n, list(splitter.split(zeros, y))
+    return n, list(StratifiedGroupKFold(n_splits=n).split(zeros, y, groups))
+
+
+def _metrics(y: np.ndarray, predicted: np.ndarray) -> dict[str, float | None]:
+    """Nothing is defined without both classes in the truth."""
+    positives = int(y.sum())
+    if positives == 0 or positives == len(y):
+        return {"precision": None, "recall": None, "f1": None}
+    hits = int((predicted & (y == 1)).sum())
+    flagged = int(predicted.sum())
+    return {
+        "precision": hits / flagged if flagged else None,
+        "recall": hits / positives,
+        "f1": 2 * hits / (flagged + positives),
+    }
+
+
+def _cross_validate(
+    frame: pd.DataFrame,
+    labels: Sequence[str],
+    groups: Sequence[str] | None,
+    *,
+    kind: ModelKind,
+    n_splits: int,
+) -> CVReport:
+    _check_kind(kind)
+    columns = _check_frame(frame)
+    y = _check_labels(labels, len(frame))
+    group_array = None
+    if groups is not None:
+        if len(groups) != len(frame):
+            raise AlertModelError("groups differ in length from the frame")
+        group_array = np.array(groups, dtype=str)
+    n, splits = _folds(y, group_array, n_splits)
+    data = frame[list(columns)]
+    decisions = np.full(len(y), np.nan)
+    folds: list[FoldReport] = []
+    for number, (train, test) in enumerate(splits, start=1):
+        counts: dict[str, Any] = {
+            "fold": number,
+            "n_train": len(train),
+            "n_test": len(test),
+            "train_attack": int(y[train].sum()),
+            "test_attack": int(y[test].sum()),
+        }
+        if len(test) == 0:
+            folds.append(FoldReport(**counts, status="empty"))
+            continue
+        if len(np.unique(y[train])) < 2:
+            folds.append(FoldReport(**counts, status="train_one_class"))
+            continue
+        preprocessor, classifier = _fit(kind, data.iloc[train], y[train], 0)
+        scores = classifier.decision_function(preprocessor.transform(data.iloc[test]))
+        decisions[test] = scores
+        status = "ok" if len(np.unique(y[test])) == 2 else "test_one_class"
+        folds.append(FoldReport(**counts, status=status, **_metrics(y[test], scores > 0)))
+    scored = np.isfinite(decisions)
+    truth, predicted = y[scored], decisions[scored] > 0
+    pooled = _metrics(truth, predicted)
+    balanced = None
+    if pooled["recall"] is not None:
+        balanced = (pooled["recall"] + float((~predicted[truth == 0]).mean())) / 2
+    return CVReport(
+        scheme="stratified" if group_array is None else "grouped",
+        kind=kind,
+        n_splits=n,
+        n_items=len(y),
+        n_attack=int(y.sum()),
+        n_groups=None if group_array is None else len(np.unique(group_array)),
+        n_scored=int(scored.sum()),
+        folds=folds,
+        balanced_accuracy=balanced,
+        oof_decisions=[float(v) if np.isfinite(v) else None for v in decisions],
+        data_sha256=_digest(frame, columns, y),
+        **pooled,
+    )
+
+
+def cross_validate_grouped(
+    frame: pd.DataFrame,
+    labels: Sequence[str],
+    groups: Sequence[str],
+    *,
+    kind: ModelKind,
+    n_splits: int = 5,
+) -> CVReport:
+    """Folds never share a group. A fold that cannot be trained or judged is reported as such."""
+    return _cross_validate(frame, labels, groups, kind=kind, n_splits=n_splits)
+
+
+def cross_validate_stratified(
+    frame: pd.DataFrame, labels: Sequence[str], *, kind: ModelKind, n_splits: int = 5
+) -> CVReport:
+    """Without grouping: the second `real_alerts` row (alert types seen before)."""
+    return _cross_validate(frame, labels, None, kind=kind, n_splits=n_splits)
+
+
+# --- calibration and the threshold -------------------------------------------------------------
+
+
+def calibrate(
+    model: TrainedAlertModel, frame: pd.DataFrame, labels: Sequence[str]
+) -> CalibratedAlertModel:
+    """Fit the probability map on the `calibration` split, never on the training rows."""
+    _check_frame(frame)
+    _require(model.columns, frame)
+    y = _check_labels(labels, len(frame))
+    if len(np.unique(y)) < 2:
+        raise AlertModelError("the calibration set has a single class")
+    data = _digest(frame, model.columns, y)
+    if data == model.data_sha256:
+        raise AlertModelError("calibration must not use the training set")
+    method: Literal["isotonic", "sigmoid"] = "isotonic" if len(y) >= _ISOTONIC_MIN else "sigmoid"
+    calibrator = CalibratedClassifierCV(FrozenEstimator(model.classifier), method=method)
+    calibrator.fit(model.preprocessor.transform(frame[list(model.columns)]), y)
+    version = hashlib.sha256(f"{model.model_version}:{data}".encode()).hexdigest()
+    return CalibratedAlertModel(
+        base=model,
+        calibrator=calibrator,
+        method=method,
+        model_version=f"alert-{model.kind}-{version[:12]}",
+    )
+
+
+def _require(columns: Sequence[str], frame: pd.DataFrame) -> None:
+    if not set(columns) <= set(frame.columns):
+        raise AlertModelError("the frame lacks a column the model was trained on")
+
+
+def _calibrated(model: CalibratedAlertModel, decisions: np.ndarray) -> np.ndarray:
+    """P(attack) for raw decision values: what ``predict_proba`` does after the classifier."""
+    # A frozen estimator gives one (classifier, calibrator) couple, and one calibrator if binary.
+    (couple,) = model.calibrator.calibrated_classifiers_
+    (calibrator,) = couple.calibrators
+    return np.clip(np.asarray(calibrator.predict(decisions), dtype=float), 0.0, 1.0)
+
+
+def _best_threshold(probabilities: np.ndarray, y: np.ndarray) -> float:
+    """The score with the highest F1; a tie goes to the lower one, which misses fewer attacks."""
+    best, best_f1 = 0.0, -1.0
+    for threshold in np.unique(probabilities):  # ascending
+        predicted = probabilities >= threshold
+        f1 = 2 * int((predicted & (y == 1)).sum()) / (int(predicted.sum()) + int(y.sum()))
+        if f1 > best_f1:
+            best, best_f1 = float(threshold), f1
+    return best
+
+
+def evaluate_dev(
+    model: CalibratedAlertModel, report: CVReport, labels: Sequence[str]
+) -> DevEvaluation:
+    """Threshold, Brier score and calibration table from calibrated `dev` out-of-fold scores."""
+    y = _check_labels(labels, len(report.oof_decisions))
+    if report.kind != model.base.kind or report.data_sha256 != model.base.data_sha256:
+        raise AlertModelError("the report is not the cross-validation of the training set")
+    decisions = np.array([np.nan if v is None else v for v in report.oof_decisions], dtype=float)
+    scored = np.isfinite(decisions)
+    y = y[scored]
+    if len(np.unique(y)) < 2:
+        raise AlertModelError("the out-of-fold scores cover a single class: no threshold")
+    probabilities = _calibrated(model, decisions[scored])
+    edges = np.linspace(0.0, 1.0, _BINS + 1)
+    which = np.minimum((probabilities * _BINS).astype(int), _BINS - 1)
+    table = []
+    for index in range(_BINS):
+        inside = which == index
+        count = int(inside.sum())
+        table.append(
+            CalibrationBin(
+                lower=float(edges[index]),
+                upper=float(edges[index + 1]),
+                count=count,
+                mean_probability=float(probabilities[inside].mean()) if count else None,
+                attack_share=float(y[inside].mean()) if count else None,
+            )
+        )
+    return DevEvaluation(
+        decision_threshold=_best_threshold(probabilities, y),
+        brier_score=float(np.mean((probabilities - y) ** 2)),
+        calibration_table=table,
+    )
+
+
+# --- shortcut probe ----------------------------------------------------------------------------
+
+
+def shortcut_probe(env_frame: pd.DataFrame, labels: Sequence[str], groups: Sequence[str]) -> float:
+    """Grouped out-of-fold balanced accuracy of a `logreg` on the banned columns alone.
+
+    Every column is read as categories: a port or an hour is a name here, not a quantity. Above
+    0.60 the environment leaks the label (ARCHITECTURE §17.5).
+    """
+    y = _check_labels(labels, len(env_frame))
+    if len(groups) != len(env_frame):
+        raise AlertModelError("groups differ in length from the frame")
+    if env_frame.shape[1] == 0:
+        raise AlertModelError("the probe frame has no columns")
+    values = env_frame.astype(object).fillna("").astype(str).to_numpy()
+    _, splits = _folds(y, np.array(groups, dtype=str), 5)
+    predicted = np.full(len(y), -1)
+    for train, test in splits:
+        if len(test) == 0 or len(np.unique(y[train])) < 2:
+            continue
+        pipeline = Pipeline(
+            [
+                ("onehot", OneHotEncoder(handle_unknown="ignore")),
+                ("logreg", LogisticRegression(class_weight="balanced", max_iter=2000)),
+            ]
+        )
+        predicted[test] = pipeline.fit(values[train], y[train]).predict(values[test])
+    scored = predicted >= 0
+    if len(np.unique(y[scored])) < 2:
+        raise AlertModelError("the probe could not score both classes")
+    return float(np.mean([(predicted[scored & (y == c)] == c).mean() for c in (0, 1)]))
+
+
+# --- scoring -----------------------------------------------------------------------------------
+
+
+def _top_facts(
+    model: CalibratedAlertModel, row: Any, decision: float, facts: AlertFacts
+) -> list[str]:
+    """Fact ids by how much the raw score drops when that fact's column is set to 0."""
+    position = {
+        name: index
+        for index, name in enumerate(
+            c for c in model.base.columns if c != "text" and c not in _CATEGORICAL
+        )
+    }
+    present: dict[int, tuple[int, str]] = {}  # output position -> (fact number, first fact_id)
+    for number, item in enumerate(flatten(facts)):
+        index = position.get(f"{item.group}.{item.name}={item.value}")
+        if index is not None:
+            present.setdefault(index, (number, item.fact_id))
+    if not present:
+        return []
+    indices = list(present)
+    count = len(indices)
+    if hasattr(row, "toarray"):  # logreg features are sparse, hgb features dense
+        values = row.toarray()[0, indices]
+        removed = sp.csr_matrix((values, (np.arange(count), indices)), shape=(count, row.shape[1]))
+        without = sp.vstack([row] * count, format="csr") - removed
+    else:
+        without = np.repeat(row, count, axis=0)
+        without[np.arange(count), indices] = 0
+    drops = decision - model.base.classifier.decision_function(without)
+    ranked = sorted(
+        (-float(drop), *present[index])
+        for index, drop in zip(indices, drops, strict=True)
+        if drop > 1e-12
+    )
+    return [fact_id for _, _, fact_id in ranked[:_TOP_FACTS]]
+
+
+def score_alerts(
+    model: CalibratedAlertModel, frame: pd.DataFrame, facts: Sequence[AlertFacts]
+) -> list[MLAlertScore]:
+    """One score per row. ``facts`` gives the ids, in the order of the rows.
+
+    A frame may hold more columns than the model uses (all from the builder). A fact column that
+    disagrees with ``facts`` means the two are misaligned, and nothing is scored.
+    """
+    columns = _check_frame(frame)
+    _require(model.base.columns, frame)
+    if len(facts) != len(frame):
+        raise AlertModelError("facts differ in length from the frame")
+    if not facts:
+        return []
+    fact_columns = [c for c in columns if "=" in c]
+    held = frame[fact_columns].to_numpy()
+    for row, alert in zip(held, facts, strict=True):
+        named = {f"{i.group}.{i.name}={i.value}" for i in flatten(alert)}
+        if any(
+            bool(value) != (name in named) for name, value in zip(fact_columns, row, strict=True)
+        ):
+            raise AlertModelError("the facts do not belong to the rows of the frame")
+    x = model.base.preprocessor.transform(frame[list(model.base.columns)])
+    decisions = model.base.classifier.decision_function(x)
+    probabilities = _calibrated(model, decisions)
+    if not np.isfinite(probabilities).all():
+        raise AlertModelError("the model returned a probability that is not finite")
+    novelty = frame["novelty_max"].to_numpy(dtype=float)
+    return [
+        MLAlertScore(
+            alert_id=alert.alert_id,
+            probability=float(probabilities[i]),
+            model_version=model.model_version,
+            novelty_max=float(novelty[i]),
+            top_facts=_top_facts(model, x[i : i + 1], float(decisions[i]), alert),
+        )
+        for i, alert in enumerate(facts)
+    ]
+
+
+# --- artifacts ---------------------------------------------------------------------------------
+
+
+def _key(kind: str, variant: str | None) -> str:
+    """The card key and file stem part. Both values are checked: they become a file name."""
+    _check_kind(kind)
+    if variant is not None and variant not in get_args(ModelVariant):
+        raise AlertModelError("unknown model variant")
+    return kind if variant is None else f"{kind}_{variant}"
+
+
+def _read_card(path: Path) -> ModelCard:
+    try:
+        return ModelCard.model_validate_json(path.read_bytes())
+    except (OSError, ValueError) as error:
+        raise AlertModelError("the model card is missing or not valid") from error
+
+
+def _replace(path: Path, content: bytes) -> None:
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_bytes(content)
+    os.replace(temporary, path)
+
+
+def save_alert_model(
+    model: CalibratedAlertModel,
+    suite_root: Path,
+    *,
+    variant: Variant | None = None,
+    training_suites: Sequence[TrainingSuite],
+    split_sizes: dict[TrainingSplit, dict[Literal["attack", "benign"], int]],
+    cv_reports: Sequence[CVReport],
+    dev: DevEvaluation,
+    probe_result: float | None,
+) -> Path:
+    """Write ``<suite root>/ml/alert_model_<kind>[_<variant>].joblib`` and its card entry."""
+    key = _key(model.base.kind, variant)
+    directory = suite_root.resolve() / "ml"
+    card_path = directory / _CARD_NAME
+    # A damaged card raises here, before anything is written over.
+    entries = dict(_read_card(card_path).models) if card_path.exists() else {}
+    buffer = io.BytesIO()
+    joblib.dump(model, buffer)
+    content = buffer.getvalue()
+    entries[key] = ModelCardEntry(
+        kind=model.base.kind,
+        variant=variant,
+        model_version=model.model_version,
+        sha256=hashlib.sha256(content).hexdigest(),
+        sklearn_version=sklearn.__version__,
+        calibration_method=model.method,
+        columns=list(model.base.columns),
+        training_suites=list(training_suites),
+        split_sizes=split_sizes,
+        cv_report=list(cv_reports),
+        calibration_table=dev.calibration_table,
+        brier_score=dev.brier_score,
+        probe_result=probe_result,
+        decision_threshold=dev.decision_threshold,
+    )
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / f"alert_model_{key}.joblib"
+    _replace(path, content)
+    _replace(card_path, ModelCard(models=entries).model_dump_json(indent=2).encode("utf-8"))
+    return path
+
+
+def load_alert_model(
+    suite_root: Path, kind: ModelKind, *, variant: Variant | None = None
+) -> tuple[CalibratedAlertModel, ModelCardEntry]:
+    """The saved model and its card entry (which holds the decision threshold)."""
+    key = _key(kind, variant)
+    directory = suite_root.resolve() / "ml"
+    entry = _read_card(directory / _CARD_NAME).models.get(key)
+    if entry is None:
+        raise AlertModelError("the model card has no entry for this model")
+    path = directory / f"alert_model_{key}.joblib"
+    if path.resolve().parent != directory:
+        raise AlertModelError("the model file is outside the suite root")
+    try:
+        content = path.read_bytes()
+    except OSError as error:
+        raise AlertModelError("the model file cannot be read") from error
+    if hashlib.sha256(content).hexdigest() != entry.sha256:
+        raise AlertModelError("the model file does not match the SHA-256 in the model card")
+    if entry.sklearn_version != sklearn.__version__:
+        raise AlertModelError("the model was saved by another scikit-learn version: train again")
+    model = joblib.load(io.BytesIO(content))  # the very bytes that were hashed
+    if not isinstance(model, CalibratedAlertModel) or model.model_version != entry.model_version:
+        raise AlertModelError("the model file does not hold the model of the card")
+    return model, entry

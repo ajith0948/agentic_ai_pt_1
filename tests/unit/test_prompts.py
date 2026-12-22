@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from pathlib import Path
 
 import pytest
 
-from warden.llm.prompts import PromptFormatError, PromptInputError, load_prompt, render
+from warden.llm.prompts import (
+    PromptFormatError,
+    PromptInputError,
+    PromptTemplate,
+    load_prompt,
+    render,
+)
+from warden.models.agents_v2 import Challenge, Judgement, Proposal
 from warden.paths import get_paths
 
 SAMPLE = get_paths().root / "tests" / "fixtures" / "prompts" / "sample.md"
@@ -87,3 +95,84 @@ def test_front_matter_must_declare_every_required_field(tmp_path: Path, missing:
 def test_file_without_front_matter_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(PromptFormatError, match="front-matter"):
         load_prompt(_write(tmp_path, "just a body\n"))
+
+
+# --------------------------------------------------------------- v2 prompts (ARCHITECTURE §17.6)
+
+# prompt -> (schema, the inputs the v2 node must pass, and nothing else)
+V2_PROMPTS = {
+    "proposer": ("Proposal", ("case_id", "canary", "view", "menu", "checklist", "errors")),
+    "challenger": (
+        "Challenge",
+        ("case_id", "canary", "proposed_verdict", "view", "menu", "checklist", "errors"),
+    ),
+    "judge": (
+        "Judgement",
+        (
+            "case_id",
+            "canary",
+            "menu",
+            "proposal",
+            "challenge",
+            "action_catalogue",
+            "extra_query_menu",
+            "errors",
+        ),
+    ),
+}
+_REPLY_MODELS = {"Proposal": Proposal, "Challenge": Challenge, "Judgement": Judgement}
+
+
+def _v2(role: str) -> PromptTemplate:
+    return load_prompt(get_paths().root / "prompts" / f"{role}.md")
+
+
+def _v2_text(role: str) -> str:
+    template = _v2(role)
+    return render(template, {name: f"<<{name}>>" for name in template.inputs})
+
+
+@pytest.mark.parametrize("role", list(V2_PROMPTS))
+def test_v2_prompt_declares_its_schema_version_and_inputs(role: str) -> None:
+    template = _v2(role)
+    schema, inputs = V2_PROMPTS[role]
+    assert (template.role, template.schema, template.version) == (role, schema, "1")
+    assert template.inputs == inputs
+    text = _v2_text(role)
+    assert all(f"<<{name}>>" in text for name in inputs)
+
+
+def test_the_challenger_takes_the_proposed_verdict_and_nothing_else_of_the_proposal() -> None:
+    inputs = _v2("challenger").inputs
+    assert "proposed_verdict" in inputs
+    assert not {"proposal", "answers", "selected", "confidence"} & set(inputs)
+
+
+@pytest.mark.parametrize("role", list(V2_PROMPTS))
+def test_v2_prompt_worked_example_parses_and_uses_placeholder_ids(role: str) -> None:
+    lines = [line for line in _v2_text(role).splitlines() if line.startswith('{"')]
+    assert len(lines) == 1, "exactly one worked example, on one line"
+    _REPLY_MODELS[V2_PROMPTS[role][0]].model_validate_json(lines[0])
+    assert "placeholder" in _v2_text(role).lower()
+
+
+@pytest.mark.parametrize("role", list(V2_PROMPTS))
+def test_v2_prompt_is_short_allows_unknown_and_states_the_closing_burden(role: str) -> None:
+    text = _v2_text(role)
+    assert len(text) <= 2500
+    assert re.search(r"^1\. ", text, re.MULTILINE), "numbered rules"
+    assert '"insufficient_evidence"' in text
+    assert "trusted benign_anchor" in text
+    assert "high_risk_if" in text or role == "judge"
+    if role == "proposer":
+        assert '"unknown"' in text
+
+
+@pytest.mark.parametrize("role", list(V2_PROMPTS))
+def test_v2_prompt_says_nothing_about_how_common_attacks_are(role: str) -> None:
+    leaning = re.compile(
+        r"\b(most|usually|often|rare(ly)?|common(ly)?|likely|unlikely|typical(ly)?|mostly|"
+        r"always benign|false positives?|base rate|majority|frequent(ly)?|err on)\b",
+        re.IGNORECASE,
+    )
+    assert leaning.search(_v2(role).body) is None

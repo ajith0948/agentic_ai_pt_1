@@ -8,5 +8,13 @@ level_weights:
 rule_bonus: 0.10
 tactic_bonus: 0.10
 window_minutes: 30
-# untuned: placeholder until it is tuned on dev for the best balanced accuracy (never on test).
-decision_threshold: 0.50
+# The rule method predicts attack when score >= decision_threshold.
+# Tuned 2026-12-22 on dev only (never calibration or test): best balanced accuracy over the dev
+# alerts of ait_rm and windows pooled, 35 attack and 284 benign. Every distinct dev score was
+# tried as the threshold; neighbour alerts came from the dev split only.
+#   0.20 -> 0.820 pooled (tp 35, fp 102, fn 0, tn 182); ait_rm alone 0.881, windows alone 0.500.
+# Read with care: on windows dev every alert is flagged at 0.20, so there the score separates
+# nothing (its own best is 0.567, at 0.75). The pooled optimum mostly separates the 182
+# informational ait_rm benign alerts (score 0.05) from the rest. Any value in (0.05, 0.20] gives
+# the same result on dev. Windows dev attacks are Sigma samples, which fire by construction.
+decision_threshold: 0.20

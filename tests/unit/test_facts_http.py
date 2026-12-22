@@ -320,3 +320,41 @@ def test_hostile_input_is_fast(group: str) -> None:
         started = time.perf_counter()
         assert http_exchange_facts(event) is not None
         assert time.perf_counter() - started < 5.0, unit
+
+
+def _sql(body: str) -> bool:
+    facts = http_exchange_facts(_event({"http-request-body": body}))
+    assert facts is not None
+    return PayloadClass.sql_injection in facts.payload_classes
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "id=1' or '1'='1",
+        "id=1 or 1=1",
+        "id=1) AND (1=2",
+        "user=admin' or 'a' like 'a",
+        "id=5 and 7=7-- -",
+        'q=" or ""="',
+        "id=1 or name=name",
+        "id=1' or 1=1#",
+    ],
+)
+def test_a_condition_on_constants_is_sql_injection(body: str) -> None:
+    assert _sql(body)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "sql=select name from orders where id='7' and status='open'",
+        "sql=select a from b where id=1 and type=2 or flag = 3",
+        "filter=price > 10 and colour='red'",
+        "sql=select a from b where 1=1 and code='x'",
+        "note=black and white = grey",
+    ],
+)
+def test_an_ordinary_condition_on_a_column_is_not_sql_injection(body: str) -> None:
+    """Applications send plain SQL in requests. Only a condition that tests no column is odd."""
+    assert not _sql(body)

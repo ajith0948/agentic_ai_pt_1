@@ -244,7 +244,7 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** `warden bench ingest|detect --suite windows` complete and the status note has counts by source × label. Target: at least 150 benign alerts from the test machines and at least 150 attack alerts from EVTX-ATTACK-SAMPLES.
 
 ### [ ] V1.7 — Build the real-world suites
-> Status: in progress 2026-12-22. Adapter, vocabulary, tiers and access-log oddities are in and tested; on the real file: 8,322 records, 2,496 attack, 5,826 benign, 241 groups, no unmapped type. The two suite builds are not done.
+> Status: in progress 2026-12-22. `real_alerts` is built: 8,322 alerts, 2,496 attack, 5,826 benign, 241 groups. `real_web`: organisation X in full and one virtual host of Y as a sample; access parse rate 100%, and a loader-only pass over all of Y parsed 7,272,920 of 7,272,925 access lines with every labelled total matching the findings. Open: the full Y ingest (USER RUNS, about 20 GB, 30 minutes or more), after `detect` can handle 4.6 million threshold hits in memory.
 
 - **Model** Sonnet 5.5 · **Req** FR-RWD-02, FR-RWD-03, FR-BEN-02 · **Depends** V1.4
 - **Files** create `src/warden/eval/bench_v2/secalert_adapter.py`, `config/secalert_vocab.yaml`, `tests/unit/test_secalert_adapter.py`; modify `config/bench_v2.yaml`, `config/field_provenance.yaml`, `src/warden/ingest/loaders/apache_loader.py` (only if needed), `src/warden/eval/bench_v2/build.py`
@@ -289,6 +289,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** `uv run pytest tests/unit/test_shadow.py -q` passes.
 
 ### [ ] V1.9 — Splits, freeze, counts, hand check
+> Status: in progress 2026-12-22. `ait_rm`, `ait_santos`, `windows` and `real_alerts` are frozen; `real_alerts` matches all twelve expected split counts. Hand check, done by an AI agent and not by a person: 50 of 50 labels confirmed (5 attack and 15 benign from `ait_rm`, 15 and 15 from `real_alerts` dev). The AIT suites have 5 attack alerts each, not about ten. `windows` calibration has 15 attack alerts, below the 49 that automatic closing needs. Open: freezing `real_web` after the full Y ingest.
+
 - **Model** Opus 5.5 · **Req** FR-BEN-05 to FR-BEN-07, FR-RWD-06 · **Depends** V1.5, V1.6, V1.7 · **Arch** §17.2
 - **Files** create `src/warden/eval/bench_v2/splits.py`, `freeze.py`, `tests/unit/test_bench_splits.py`; modify `src/warden/cli.py`, `docs/bench_v2_counts.md`
 - **Interfaces (produces)**
@@ -338,8 +340,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Map the image base name through a module-level table. Detect each flag with a compiled pattern on the lower-cased command line. `long_command` is 1,000 characters or more. Anything unrecognised is `other`.
 - **Done when** `uv run pytest tests/unit/test_facts_process.py -q` passes.
 
-### [ ] V2.3 — Auth, web and HTTP-exchange facts
-> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). All three parsers and tests are in; the share of `[none]` per label on `real_alerts` dev waits for V1.7.
+### [x] V2.3 — Auth, web and HTTP-exchange facts
+> Status: done 2026-12-22. On `real_alerts` dev, `payload_classes` is `[none]` for 51.1% of attack and 82.9% of benign alerts (findings: 56% and 97%). One over-broad SQL pattern was corrected; see `docs/bench_v2_counts.md`.
 
 - **Model** Sonnet 5.5 · **Req** FR-FCT-01 · **Depends** V2.1 · **Arch** §17.3
 - **Files** create `src/warden/facts/auth.py`, `src/warden/facts/web.py`, `src/warden/facts/http.py`, `tests/unit/test_facts_auth.py`, `tests/unit/test_facts_web.py`, `tests/unit/test_facts_http.py`
@@ -352,8 +354,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Count over the alert's trigger and context events. Decode percent-encoding up to twice before matching. `source_scope` uses the private-address check in `security/ioc.py`.
 - **Done when** both test files pass.
 
-### [ ] V2.4 — Build, flatten and cache facts
-> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). Builder, flatten and `other_share` are in, property test passes with no xfail; the `bench facts` command and its three runs are not done.
+### [x] V2.4 — Build, flatten and cache facts
+> Status: done 2026-12-22. `other` share: `ait_rm` 19.8%, `windows` 15.6%, `real_alerts` 5.9% (limit 40%). Property test passes with no xfail.
 
 - **Model** Sonnet 5.5 · **Req** FR-FCT-04, FR-RWD-08 · **Depends** V2.2, V2.3 · **Arch** §17.3
 - **Files** create `src/warden/facts/build.py`, `tests/unit/test_facts_build.py`; modify `tests/security/test_facts_vocabulary.py` (remove the xfail), `src/warden/cli.py`
@@ -361,8 +363,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Tests first** `flatten` gives ids `X1..Xn` in a stable order and identical output for identical input; an alert with no process, auth or web events still yields `ContextFacts`; `other_share` of a hand-built list is the expected fraction.
 - **Done when** `uv run pytest tests/unit/test_facts_build.py tests/security/test_facts_vocabulary.py -q` passes with no xfail, and `warden bench facts` has run for `ait_rm`, `windows` and `real_alerts`, with each `other` share in the status note.
 
-### [ ] V2.5 — Metrics, result rows, test lock, runner
-> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). Metrics and bootstrap are in; test lock, runner, `MethodResult` and CLI are not.
+### [x] V2.5 — Metrics, result rows, test lock, runner
+> Status: done 2026-12-22. Metrics, bootstrap, test lock, runner and `bench run`. No `test*` split has been run.
 
 - **Model** Sonnet 5.5 · **Req** FR-EV2-01, FR-EV2-02, FR-BEN-08 · **Depends** V1.9 · **Arch** §17.8
 - **Files** create `src/warden/eval/metrics_v2.py`, `src/warden/eval/bench_v2/test_lock.py`, `runner.py`, `tests/unit/test_metrics_v2.py`, `tests/unit/test_test_lock.py`, `tests/unit/test_bench_runner.py`; modify `src/warden/models/bench_v2.py` (`MethodResult`), `src/warden/cli.py`
@@ -384,8 +386,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   - `run_method` skips alerts already in the results file and never resamples a `test*` split except by the seeded `limit`.
 - **Done when** the three test files pass.
 
-### [ ] V2.6 — Rule risk score
-> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). Scoring function and config are in; runner registration, shadow column and tuning of `decision_threshold` on dev are not.
+### [x] V2.6 — Rule risk score
+> Status: done 2026-12-22. Threshold 0.20, tuned on dev for pooled balanced accuracy. Rule-only dev baseline: `windows` balanced accuracy 0.500, F1 0.571 (every one of 75 alerts is flagged, so the rules separate nothing there; the best threshold for `windows` alone gives 0.567); `ait_rm` 5 of 5 attack and 57 of 239 benign alerts flagged.
 
 - **Model** Sonnet 5.5 · **Req** FR-RSK-01 · **Depends** V2.5 · **Arch** §17.4
 - **Files** create `src/warden/detection/risk_score.py`, `config/risk_score.yaml`, `tests/unit/test_risk_score.py`; modify `src/warden/eval/bench_v2/runner.py` (register `rule`), `src/warden/eval/shadow.py` (risk column)
@@ -409,7 +411,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Tests first** the frame has no column in `BANNED_COLUMNS` and no column whose name starts with a banned name; the `text` column holds only `TEXT_FIELDS` of trigger events; column order is identical across calls; an alert with no facts for a group yields zeros, not an error; rule id is not a column.
 - **Done when** `uv run pytest tests/unit/test_alert_features.py -q` passes.
 
-### [ ] V3.2 — Benign-only novelty score
+### [x] V3.2 — Benign-only novelty score
+> Status: done 2026-12-22. Host, time, log format and record size are blanked before fitting and scoring.
+
 - **Model** Sonnet 5.5 · **Req** FR-ML2-02 · **Depends** V3.1 · **Arch** §17.5
 - **Files** create `src/warden/ml/novelty.py`, `tests/unit/test_novelty.py`
 - **Tests first** `train_novelty` raises if any event id is in the label map passed to it; `alert_novelty` returns `(max, mean)` with `max ≥ mean`; the same seed gives the same model scores.
@@ -417,6 +421,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** `uv run pytest tests/unit/test_novelty.py -q` passes.
 
 ### [ ] V3.3 — Train, cross-validate, score
+> Status: in progress 2026-12-22. Pipelines, cross-validation, calibration, probe, scoring and model card are in and tested on generated data; the `bench train` command and the training runs are not done.
+
 - **Model** Sonnet 5.5 · **Req** FR-ML2-01, FR-ML2-03 · **Depends** V3.2 · **Arch** §17.5
 - **Files** create `src/warden/ml/alert_model.py`, `tests/unit/test_alert_model.py`; modify `src/warden/models/ml.py` (`MLAlertScore`), `src/warden/cli.py`
 - **Tests first** (small generated frame with a learnable signal): both kinds train and return probabilities in [0, 1]; `hgb` accepts the text column (through the SVD branch); `cross_validate_grouped` never puts one group in two folds; the model card JSON has the keys listed in ARCHITECTURE §17.5; a frame containing a banned column is refused.
@@ -468,21 +474,27 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Read the bake-off rows. Pick the model with schema-valid rate ≥ 98% and the lowest median time that fits in VRAM; if none reaches 98%, pick the highest rate and say so. Point `proposer`, `challenger`, `judge`, `adjudicator`, `behavioral_analyst`, `field_analyst` and `baseline` at it. This is the working choice; G3 confirms it end to end.
 - **Done when** `docs/bakeoff.md` holds the table and the reasoning, and `test_every_route_is_local` still passes.
 
-### [ ] V4.3 — Privileged view v2 🛡
+### [x] V4.3 — Privileged view v2 🛡
+> Status: done 2026-12-22. The v1 view is byte-identical when nothing new is passed.
+
 - **Model** Opus 5.5 · **Req** FR-FCT-03 · **Depends** V2.4 · **Arch** §17.6, §6.4
 - **Files** modify `src/warden/agents/privileged_view.py`, `tests/unit/test_privileged_view.py`, `tests/security/test_boundary.py`
 - **Tests first** the serialised v2 view for every fixture alert contains no raw T1/T2 value (same check as the v1 boundary test); `facts` holds only `FactItem`s; `ml` and `risk` are `None` in blind mode and present in informed mode; the v1 view is unchanged when no facts are passed.
 - **Do** `build_privileged_view(..., facts: Sequence[FactItem] = (), ml: MLAlertScore | None = None, risk: RuleRisk | None = None)`.
 - **Done when** `uv run pytest tests/unit/test_privileged_view.py tests/security/test_boundary.py -q` passes.
 
-### [ ] V4.4 — Claim menu
+### [x] V4.4 — Claim menu
+> Status: done 2026-12-22. HTTP payload facts stay neutral: on `real_alerts` dev `sql_injection` is far more common in benign alerts.
+
 - **Model** Sonnet 5.5 · **Req** FR-AG2-02, FR-AG2-05 · **Depends** V4.3 · **Arch** §17.6
 - **Files** create `src/warden/agents/claim_menu.py`, `config/fact_polarity.yaml`, `tests/unit/test_claim_menu.py`
 - **Tests first** option ids are `M1..Mn` in a stable order and `menu_sha256` is deterministic; a tool result with zero records produces no option; `kb_chunk_id` is always an id present in `kb_context`; `technique_id` comes only from rule tags, the behaviour map or a retrieved chunk; `trusted` is true only for options resting on T0 evidence, asset context, allowlist or threat intel; the menu is capped at 40 by a fixed priority; `ml_score` and `rule_risk` options exist only when `informed=True`; a fact absent from the polarity file is `neutral`.
 - **Do** Start `fact_polarity.yaml` conservatively: `supports_attack` for the clearly hostile process flags and URI classes, `supports_benign` for nothing, everything else `neutral`. Benign anchors come only from trusted evidence. V4.5 reviews the file.
 - **Done when** `uv run pytest tests/unit/test_claim_menu.py -q` passes.
 
-### [ ] V4.5 — Checklists, prompts, schemas and their guards 🛡
+### [x] V4.5 — Checklists, prompts, schemas and their guards 🛡
+> Status: done 2026-12-22. Eight checklists: the six shipped families, `generic` and `external_alert`.
+
 - **Model** Opus 5.5 · **Req** FR-AG2-02, FR-AG2-03, FR-SEC-07 · **Depends** V4.4 · **Arch** §17.6
 - **Files** create `src/warden/models/agents_v2.py`, `config/checklists/*.yaml` (eight families), `prompts/proposer.md`, `prompts/challenger.md`, `prompts/judge.md`; modify `src/warden/models/config_models.py` (checklist schema), `src/warden/security/output_guard.py`, `tests/security/test_output_guard.py`, `tests/unit/test_models.py`, `config/fact_polarity.yaml`
 - **Interfaces (produces)** `MenuOption`, `ClaimMenu`, `ChecklistAnswer`, `Proposal`, `Challenge`, `Judgement` (ARCHITECTURE §17.6) and
