@@ -216,3 +216,13 @@ def test_a_configured_model_missing_from_the_provider_list_is_warned(project: Pa
     warned = [r for r in results if r.name == "model:openrouter/vendor/made-up-model:free"]
     assert len(warned) == 1
     assert warned[0].status == "warn"
+
+
+def test_a_file_that_vanishes_during_the_secret_scan_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Other programs create and delete temporary files in the project while the scan runs."""
+    (tmp_path / "kept.txt").write_text("nothing here", encoding="utf-8")
+    listing = [(str(tmp_path), [], ["gone.tmp", "kept.txt"])]
+    monkeypatch.setattr("warden.doctor.os.walk", lambda _root: iter(listing))
+    assert scan_for_secrets(tmp_path) == []

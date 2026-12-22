@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import tracemalloc
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
@@ -12,6 +13,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import scipy.sparse as sp
+from sklearn.decomposition import TruncatedSVD
+from threadpoolctl import threadpool_limits
 
 from warden.facts.build import build_alert_facts, flatten
 from warden.ml import alert_model as am
@@ -440,3 +444,172 @@ def test_the_model_card_names_training_suites_only(tmp_path: Path) -> None:
             probe_result=None,
         )
     assert not (tmp_path / "ml" / "alert_model_logreg.joblib").exists()
+
+
+# --- the text SVD: same answer in little memory -------------------------------------------------
+
+
+def test_the_svd_branch_stays_small_in_memory() -> None:
+    # A dense SVD over all 2**18 hashed columns takes about 470 MB per fit, and ran out of memory
+    # once on a loaded machine: all four hgb tests failed together.
+    frame, labels, _ = _data()
+    tracemalloc.start()
+    try:
+        am.train_alert_model(frame, labels, kind="hgb")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 200e6
+
+
+def test_the_compact_svd_equals_the_full_one_and_takes_empty_text() -> None:
+    rng = np.random.default_rng(0)
+    dense = np.zeros((16, 500))
+    used = np.arange(0, 400, 7)
+    dense[:, used] = rng.random((16, len(used)))
+    train, new = sp.csr_matrix(dense[:12]), dense[12:].copy()
+    new[:, 450] = 5.0  # a column no training row has
+    new = sp.csr_matrix(new)
+    small = am._TextSVD(n_components=8, random_state=0)
+    full = TruncatedSVD(n_components=8, random_state=0)
+    a, b = small.fit_transform(train), full.fit_transform(train)
+    np.testing.assert_allclose(a @ a.T, b @ b.T, atol=1e-8)  # signs may differ
+    np.testing.assert_allclose(small.transform(new) @ a.T, full.transform(new) @ b.T, atol=1e-8)
+    empty = am._TextSVD(n_components=8, random_state=0).fit_transform(sp.csr_matrix((12, 500)))
+    assert empty.shape == (12, 8)
+    assert not empty.any()
+
+
+def test_hgb_is_the_same_on_one_thread_and_on_many() -> None:
+    frame, labels, facts = _data()
+    model, calibrated = _models("hgb")
+    with threadpool_limits(limits=1):
+        again = am.train_alert_model(frame, labels, kind="hgb")
+        held, held_labels, _ = _data(100, 30)
+        other = am.calibrate(again, held, held_labels)
+        first = am.score_alerts(other, frame, facts)
+    assert [s.probability for s in first] == pytest.approx(
+        [s.probability for s in am.score_alerts(calibrated, frame, facts)], abs=1e-9
+    )
+    assert again.model_version == model.model_version
+
+
+# --- columns made inside each fold --------------------------------------------------------------
+
+
+def test_cv_takes_the_novelty_of_each_fold_from_its_training_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    frame, labels, _ = _data()
+    groups = _groups()
+    asked: list[list[int]] = []
+    seen: list[set[float]] = []
+    original = am._fit
+
+    def spy(kind: am.ModelKind, x: pd.DataFrame, y: np.ndarray, random_state: int) -> object:
+        seen.append(set(x["novelty_max"]) | set(x["novelty_mean"]))
+        return original(kind, x, y, random_state)
+
+    def novelty(train: np.ndarray) -> np.ndarray:
+        asked.append([int(i) for i in train])
+        return np.full((len(frame), 2), float(len(asked)))
+
+    monkeypatch.setattr(am, "_fit", spy)
+    before = frame.copy()
+    plain = am.cross_validate_grouped(frame, labels, groups, kind="logreg")
+    seen.clear()
+    report = am.cross_validate_grouped(
+        frame, labels, groups, kind="logreg", novelty_for_fold=novelty
+    )
+    assert len(asked) == 5
+    assert all(0 < len(train) < len(frame) for train in asked)
+    assert seen == [{float(n)} for n in range(1, 6)]
+    assert report.data_sha256 == plain.data_sha256  # still the report of this training set
+    pd.testing.assert_frame_equal(frame, before)
+    stratified = am.cross_validate_stratified(
+        frame, labels, kind="logreg", novelty_for_fold=novelty
+    )
+    assert stratified.n_scored == len(frame)
+    assert len(asked) == 10
+    for bad in (np.zeros((3, 2)), np.full((len(frame), 2), np.nan)):
+        with pytest.raises(ValueError, match="novelty"):
+            am.cross_validate_grouped(
+                frame, labels, groups, kind="logreg", novelty_for_fold=lambda _, b=bad: b
+            )
+
+
+# --- reference rows, strongest features, the novelty file ---------------------------------------
+
+
+def test_reference_rows_are_always_attack_and_the_majority_of_the_key() -> None:
+    _, labels, _ = _data()
+    keys = ["x" if y == "attack" else "y" for y in labels]
+    rows = am.reference_rows(labels, keys, _groups())
+    share = labels.count("attack") / len(labels)
+    assert rows["always_attack"]["recall"] == 1.0
+    assert rows["always_attack"]["precision"] == pytest.approx(share)
+    assert rows["always_attack"]["balanced_accuracy"] == pytest.approx(0.5)
+    assert rows["key_majority"]["f1"] == 1.0
+    # A key the training folds never held gets their majority class, here benign.
+    unseen = am.reference_rows(labels, [str(i) for i in range(len(labels))], _groups())
+    assert unseen["key_majority"]["recall"] == 0.0
+    assert am.reference_rows(labels, keys, None)["key_majority"]["f1"] == 1.0
+    with pytest.raises(ValueError, match="length"):
+        am.reference_rows(labels, keys[:-1], _groups())
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_strongest_features_name_columns_and_only_count_text(kind: am.ModelKind) -> None:
+    model, _ = _models(kind)
+    named, text = am.strongest_features(model)
+    assert 0 < len(named) + text <= 30
+    assert text >= 0
+    names = [name for name, _ in named]
+    assert len(set(names)) == len(names)
+    for name in names:
+        column = name if name in model.columns else name.partition("=")[0]
+        assert column in model.columns
+        assert column != "text"
+    weights = [abs(weight) for _, weight in named]
+    assert weights == sorted(weights, reverse=True)
+    assert all(weight != 0 for weight in weights)
+
+
+def test_strongest_features_work_without_rule_metadata() -> None:
+    frame, labels, _ = _data()
+    model = am.train_alert_model(
+        frame.drop(columns=["rule_level", "family"]), labels, kind="logreg"
+    )
+    named, _ = am.strongest_features(model, limit=5)
+    assert named
+    assert not any(name.startswith(("rule_level", "family")) for name, _ in named)
+
+
+def test_metrics_at_a_threshold_use_the_calibrated_scores() -> None:
+    frame, labels, _ = _data()
+    _, calibrated = _models("logreg")
+    report = am.cross_validate_grouped(frame, labels, _groups(), kind="logreg")
+    everything = am.threshold_metrics(calibrated, report, labels, 0.0)
+    assert everything["recall"] == 1.0
+    assert everything["precision"] == pytest.approx(labels.count("attack") / len(labels))
+
+
+def test_novelty_file_round_trip_and_hash_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = am.save_novelty({"stand": "in"}, tmp_path)  # type: ignore[arg-type]
+    assert path == tmp_path.resolve() / "ml" / "novelty.joblib"
+    assert am.load_novelty(tmp_path) == {"stand": "in"}
+    other = am.save_novelty({"p": 1}, tmp_path, variant="portable")  # type: ignore[arg-type]
+    assert other.name == "novelty_portable.joblib"
+    assert am.save_novelty({"f": 1}, tmp_path, variant="full") == path  # type: ignore[arg-type]
+
+    def never(*_: object, **__: object) -> None:
+        raise AssertionError("an unverified file must not be unpickled")
+
+    monkeypatch.setattr(am.joblib, "load", never)
+    path.write_bytes(path.read_bytes() + b"x")
+    with pytest.raises(ValueError, match="SHA-256"):
+        am.load_novelty(tmp_path)
+    with pytest.raises(ValueError, match="novelty"):
+        am.load_novelty(tmp_path / "none")

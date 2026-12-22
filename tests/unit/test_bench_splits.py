@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import get_args
 
 import pytest
+from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from warden.cli import app
@@ -40,6 +41,7 @@ from warden.models.bench_v2 import (
     SourceFile,
     SourceRole,
     Suite,
+    SuiteAlertLabel,
 )
 from warden.models.events import FieldValue, NormalizedEvent, Tier
 from warden.models.facts import AlertFacts
@@ -634,3 +636,36 @@ def test_cli_bench_facts_refuses_a_stale_manifest_and_a_missing_one() -> None:
     manifest_file.unlink()
     assert _run_facts().exit_code == 1
     assert not target.exists()
+
+
+def test_a_suite_alert_label_takes_the_rows_the_real_suites_write() -> None:
+    plain = SuiteAlertLabel.model_validate({"alert_id": "a", "label": "benign", "group": "g"})
+    assert plain.attack_steps == []
+    # A real_alerts row has no attack_steps; writing it back must not add the key.
+    assert plain.model_dump(exclude_unset=True) == {
+        "alert_id": "a",
+        "label": "benign",
+        "group": "g",
+    }
+    for label in ("attack", "ambiguous", "unlabelled"):
+        row = SuiteAlertLabel(alert_id="a", label=label, group="\ud800", attack_steps=["scan"])
+        assert (row.label, row.attack_steps) == (label, ["scan"])
+    for bad in (
+        {"alert_id": "a", "label": "maybe", "group": "g"},
+        {"alert_id": "a", "label": "attack", "group": 7},
+        {"alert_id": "a", "label": "attack"},
+        {"alert_id": 7, "label": "attack", "group": "g"},
+        {"alert_id": "a", "label": "attack", "group": "g", "attack_steps": "scan"},
+    ):
+        with pytest.raises(ValidationError):
+            SuiteAlertLabel.model_validate(bad)
+
+
+def test_real_web_refuses_a_second_row_for_one_alert() -> None:
+    with bench_context("real_web") as ctx:
+        _real_web(ctx)
+        path = ctx.paths.bench_dir / "alert_labels.jsonl"
+        lines = path.read_text(encoding="utf-8").splitlines()
+        _write(path, [*lines, lines[0]])
+        with pytest.raises(FreezeError, match="row already"):
+            build_manifest(ctx, _config())

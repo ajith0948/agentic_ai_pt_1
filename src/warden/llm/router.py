@@ -11,6 +11,10 @@ For each call the router does these steps in order:
 
 A route that is out of quota, has no key, or has no recording in replay mode is skipped. The
 chain then moves to its next route. If every route fails, the router raises :class:`NeedsHuman`.
+
+A caller that passes ``revise`` (the v2 agents, ARCHITECTURE §17.6) gets a new request for each
+retry, built from the failure codes, and never one already sent: that raises
+:class:`IdenticalResend`. Without ``revise`` a retry repeats the request, as in v1.
 """
 
 from __future__ import annotations
@@ -39,6 +43,8 @@ _log = get_logger(__name__)
 
 Invoker = Callable[[ModelRoute, Sequence[Mapping[str, str]], type[BaseModel]], tuple[str, int]]
 Validator = Callable[[str], list[str]]
+# Failure codes of the last reply -> the messages of the next attempt.
+Reviser = Callable[[list[str]], Sequence[Mapping[str, str]]]
 
 
 class ProviderError(Exception):
@@ -60,6 +66,10 @@ class NeedsHuman(RuntimeError):
         super().__init__(f"{role}: {reason}")
         self.role = role
         self.reason = reason
+
+
+class IdenticalResend(NeedsHuman):
+    """A revised retry would repeat a request byte for byte, so it could only fail the same way."""
 
 
 @dataclass(frozen=True)
@@ -135,6 +145,9 @@ class LLMRouter:
         self._invoke = invoke if invoke is not None else default_invoker(keys or {})
         self._wait = wait if wait is not None else wait_exponential(multiplier=0.5, max=8)
 
+    def has_role(self, role: str) -> bool:
+        return bool(self._models.roles.get(role))
+
     def structured(
         self,
         role: str,
@@ -144,6 +157,8 @@ class LLMRouter:
         case_id: str,
         template_sha256: str,
         validate: Validator | None = None,
+        revise: Reviser | None = None,
+        max_attempts: int = MAX_CONTENT_ATTEMPTS,
     ) -> tuple[BaseModel, CallMeta]:
         chain = self._models.roles.get(role, [])
         if not chain:
@@ -159,6 +174,8 @@ class LLMRouter:
                     case_id=case_id,
                     template_sha256=template_sha256,
                     validate=validate,
+                    revise=revise,
+                    max_attempts=max_attempts,
                 )
             except (ProviderError, QuotaExceeded, CassetteMiss, ProviderKeyMissing) as exc:
                 label = f"{route.provider}/{route.model}"
@@ -178,10 +195,11 @@ class LLMRouter:
         case_id: str,
         template_sha256: str,
         validate: Validator | None,
+        revise: Reviser | None,
+        max_attempts: int,
     ) -> tuple[BaseModel, CallMeta]:
         base_request: dict[str, Any] = {
             "role": role,
-            "messages": [dict(message) for message in messages],
             "schema": schema.model_json_schema(),
             "temperature": 0,
             "max_tokens": route.max_tokens,
@@ -190,8 +208,21 @@ class LLMRouter:
         for option in ("think", "num_ctx"):
             if (value := getattr(route, option)) is not None:
                 base_request[option] = value
-        for attempt in range(MAX_CONTENT_ATTEMPTS):
-            request = {**base_request, "attempt": attempt}
+        sent: set[bytes] = set()
+        failures: list[str] = []
+        for attempt in range(max_attempts):
+            if revise is not None:
+                if attempt:
+                    messages = revise(failures)
+                encoded = canonical_json([dict(message) for message in messages])
+                if encoded in sent:
+                    raise IdenticalResend(role, "a retry would resend the same request")
+                sent.add(encoded)
+            request = {
+                **base_request,
+                "messages": [dict(message) for message in messages],
+                "attempt": attempt,
+            }
             text, tokens, cached, latency_ms = self._call_with_provider_retries(
                 route, messages, schema, request
             )
@@ -214,7 +245,7 @@ class LLMRouter:
             if parsed is not None:
                 return parsed, meta
         label = f"{route.provider}/{route.model}"
-        raise NeedsHuman(role, f"{label} output rejected {MAX_CONTENT_ATTEMPTS} times")
+        raise NeedsHuman(role, f"{label} output rejected {max_attempts} times")
 
     def _call_with_provider_retries(
         self,

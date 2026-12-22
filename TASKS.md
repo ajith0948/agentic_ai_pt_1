@@ -244,7 +244,7 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** `warden bench ingest|detect --suite windows` complete and the status note has counts by source × label. Target: at least 150 benign alerts from the test machines and at least 150 attack alerts from EVTX-ATTACK-SAMPLES.
 
 ### [ ] V1.7 — Build the real-world suites
-> Status: in progress 2026-12-22. `real_alerts` is built: 8,322 alerts, 2,496 attack, 5,826 benign, 241 groups. `real_web`: organisation X in full and one virtual host of Y as a sample; access parse rate 100%, and a loader-only pass over all of Y parsed 7,272,920 of 7,272,925 access lines with every labelled total matching the findings. Open: the full Y ingest (USER RUNS, about 20 GB, 30 minutes or more), after `detect` can handle 4.6 million threshold hits in memory.
+> Status: in progress 2026-12-22. `real_alerts` is built: 8,322 alerts, 2,496 attack, 5,826 benign, 241 groups. `real_web`: organisation X in full and one virtual host of Y as a sample; access parse rate 100%, and a loader-only pass over all of Y parsed 7,272,920 of 7,272,925 access lines with every labelled total matching the findings. Open: the full Y ingest (USER RUNS, about 20 GB, 30 minutes or more), and then `label`, `detect` and `freeze`. `detect` is now memory-bounded (100 MB for a million hits, alerts of the other three suites unchanged); `freeze` still loads every alert at once and needs the same change first.
 
 - **Model** Sonnet 5.5 · **Req** FR-RWD-02, FR-RWD-03, FR-BEN-02 · **Depends** V1.4
 - **Files** create `src/warden/eval/bench_v2/secalert_adapter.py`, `config/secalert_vocab.yaml`, `tests/unit/test_secalert_adapter.py`; modify `config/bench_v2.yaml`, `config/field_provenance.yaml`, `src/warden/ingest/loaders/apache_loader.py` (only if needed), `src/warden/eval/bench_v2/build.py`
@@ -420,8 +420,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Reuse `ml.train.train_isolation_forest`. Train on events of benign `dev` alerts only.
 - **Done when** `uv run pytest tests/unit/test_novelty.py -q` passes.
 
-### [ ] V3.3 — Train, cross-validate, score
-> Status: in progress 2026-12-22. Pipelines, cross-validation, calibration, probe, scoring and model card are in and tested on generated data; the `bench train` command and the training runs are not done.
+### [x] V3.3 — Train, cross-validate, score
+> Status: done 2026-12-22. Six models trained. Grouped cross-validation on dev, F1 at p = 0.5: `real_alerts` full 0.806 (logreg) and 0.714 (hgb), portable 0.788 and 0.769; `windows` 0.921 and 0.698. Ungrouped `real_alerts` full: 0.925 and 0.964. Reference rows on `real_alerts`: always-attack 0.366, attack-type majority 0.598. These are dev numbers before the leakage review (V3.4), which has open findings on `windows`.
 
 - **Model** Sonnet 5.5 · **Req** FR-ML2-01, FR-ML2-03 · **Depends** V3.2 · **Arch** §17.5
 - **Files** create `src/warden/ml/alert_model.py`, `tests/unit/test_alert_model.py`; modify `src/warden/models/ml.py` (`MLAlertScore`), `src/warden/cli.py`
@@ -430,6 +430,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** the tests pass and `train` has run for both kinds on `windows` and for both kinds and both variants on `real_alerts`.
 
 ### [ ] V3.4 — Leakage review, shortcut probe, calibration
+> Status: in progress 2026-12-22. Findings so far: (1) on `windows` the strongest features are context counts and neighbour-based risk, which follow the size of the source file; they go, and the model is retrained. (2) `portable` leans on `http.*` facts that access logs never produce; it must use `web.*` facts only, and is retrained. (3) `windows` dev has only two benign groups, so its cross-validation is weak evidence. (4) Shortcut probe on `real_alerts` 0.814 and on `windows` 0.744 for the banned columns, none of which is a feature.
+
 - **Model** Opus 5.5 · **Req** FR-ML2-04, FR-ML2-05 · **Depends** V3.3
 - **Files** modify `src/warden/ml/alert_model.py` (only if a fix is needed), `<suite root>/ml/model_card.json` (generated)
 - **Do**
@@ -510,7 +512,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   3. Review and extend `fact_polarity.yaml`.
 - **Done when** `uv run pytest tests/security/test_output_guard.py tests/unit/test_models.py tests/unit/test_prompts.py -q` passes.
 
-### [ ] V4.6 — Proposer, challenger, judge nodes and the v2 graph path
+### [x] V4.6 — Proposer, challenger, judge nodes and the v2 graph path
+> Status: done 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). No real model has run on this path yet. Neighbour alerts are read from the whole store for every alert; V4.8 must supply them per split.
+
 - **Model** Sonnet 5.5 · **Req** FR-AG2-03, FR-AG2-06, FR-AG2-08 · **Depends** V4.5, V4.2 · **Arch** §17.6
 - **Files** create `src/warden/agents/proposer.py`, `challenger.py`, `judge.py`, `tests/unit/test_agents_v2.py`; modify `src/warden/models/state.py`, `src/warden/graph/build.py`, `routing.py`, `src/warden/llm/router.py`, `tests/security/test_boundary.py`
 - **Interfaces** `TriageState` gains `facts: list[FactItem]`, `claim_menu: ClaimMenu`, `proposal: Proposal`, `challenge: Challenge`, `judgement: Judgement`. `RunConfig` gains `agent_design`, `agent_mode`, `cascade`. Each node is `(TriageState, RunnableConfig) -> dict[str, Any]`.
@@ -525,7 +529,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   - With `agent_design="v1"` the existing graph tests pass unchanged.
 - **Done when** `uv run pytest tests/unit/test_agents_v2.py tests/security/test_boundary.py tests/integration/test_graph_replay.py -q` passes.
 
-### [ ] V4.7 — Closing rule and `to_verdict` 🛡
+### [x] V4.7 — Closing rule and `to_verdict` 🛡
+> Status: done 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). An `unknown` answer blocks `benign` (policy setting, to be measured at G3). `malicious` without a citable technique becomes `suspicious`.
+
 - **Model** Opus 5.5 · **Req** FR-AG2-04, FR-AG2-05, FR-AG2-07, FR-AGT-08 · **Depends** V4.6 · **Arch** §17.6
 - **Files** create `src/warden/agents/closing_rule.py`, `to_verdict.py`, `tests/security/test_closing_rule.py`, `tests/unit/test_to_verdict.py`; modify `src/warden/graph/build.py`
 - **Interfaces (produces)**
@@ -570,6 +576,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** `uv run pytest tests/unit/test_conformal.py -q` passes.
 
 ### [ ] V5.2 — Stacker
+> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). The stacker is in; `bench fit-fusion` and the runs are not.
+
 - **Model** Sonnet 5.5 · **Req** FR-FUS-01 · **Depends** V5.1, G3 · **Arch** §17.7
 - **Files** create `src/warden/fusion/stacker.py`, `tests/unit/test_stacker.py`; modify `src/warden/cli.py`
 - **Interfaces (produces)** `fit_stacker`, `attack_score` (ARCHITECTURE §17.7) and `def cross_fit_scores(rows, labels, groups, *, n_splits: int = 5) -> list[float]` (each score comes from a model that did not see that row's group).
@@ -577,7 +585,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Fusion is fitted for `real_alerts` and for `windows` only, the two suites with a `calibration` split. The log suites reuse the `real_alerts` stacker and thresholds unchanged, with the rule risk score filled in from their own alerts. CLI `warden bench fit-fusion --suite S`: build `FusionRow`s from the `dev` and `calibration` results of `rule` (absent on `real_alerts`: use the missing-value indicator), `ml` and `agents`; fit the stacker on `dev` with cross-fitted scores; fit thresholds on `calibration` scores; write `<suite root>/ml/fusion.json`. **USER RUNS** the agent runs on `dev` and `calibration` that this needs.
 - **Done when** `uv run pytest tests/unit/test_stacker.py -q` passes.
 
-### [ ] V5.3 — Deferral in the policy gate 🛡
+### [x] V5.3 — Deferral in the policy gate 🛡
+> Status: done 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). Checked over 8,748 gate states and every deferral value: never looser than v1.
+
 - **Model** Opus 5.5 · **Req** FR-FUS-03, FR-GOV-02 · **Depends** V5.2 · **Arch** §17.7, §7.3
 - **Files** modify `src/warden/agents/calibration_gate.py`, `src/warden/models/gate.py`, `tests/unit/test_calibration_gate.py`
 - **Tests first** with every v1 auto-close condition met: `deferral="human"` → `needs_human` with reason `uncertain_band`; `deferral="escalate"` → `escalate`; `deferral="auto_close"` → `auto_close`; `deferral=None` → exactly the v1 result for every row of the existing decision table. An action of risk tier 2 or more still gives `request_approval` whatever the deferral says. No case exists where adding a deferral value turns a non-`auto_close` v1 result into `auto_close`.
@@ -619,6 +629,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** every row has a results file and `test_runs.jsonl` shows one unforced run per method, mode and split.
 
 ### [ ] V6.3 — Report generator
+> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). The generator is in and tested on fixtures; the command and the real report wait for V6.2.
+
 - **Model** Sonnet 5.5 · **Req** FR-EV2-01 to FR-EV2-05, FR-RWD-02 · **Depends** V6.2 · **Arch** §17.8
 - **Files** create `src/warden/eval/bench_v2/report.py`, `src/warden/models/measured.py`, `tests/unit/test_bench_report.py`; modify `src/warden/cli.py`
 - **Interfaces (produces)** `MeasuredResults` (suites → methods → `BinaryReport` on decided, strict, intervals; `real_world: bool` per suite; test-run log; config hash) and `def build_report(paths, out_dir: Path) -> MeasuredResults`.

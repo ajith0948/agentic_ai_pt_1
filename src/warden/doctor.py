@@ -122,9 +122,12 @@ def scan_for_secrets(root: Path) -> list[SecretFinding]:
         dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
         for filename in sorted(filenames):
             path = Path(dirpath) / filename
-            if filename in SKIP_FILES or path.stat().st_size > MAX_SCAN_BYTES:
+            try:
+                if filename in SKIP_FILES or path.stat().st_size > MAX_SCAN_BYTES:
+                    continue
+                text = path.read_bytes().decode("utf-8", errors="ignore")
+            except FileNotFoundError:  # a temporary file deleted since the folder was listed
                 continue
-            text = path.read_bytes().decode("utf-8", errors="ignore")
             relative = path.relative_to(root).as_posix()
             for number, line in enumerate(text.splitlines(), start=1):
                 for rule, pattern in SECRET_RULES.items():

@@ -7,14 +7,18 @@ a rule on a field no event has produced yet matches nothing instead of failing.
 
 A rule that cannot be compiled or run is reported with an ``error`` and no hits. It is never
 silently counted as "no match".
+
+A rule can match millions of events, so ``run_rules`` can hand its hits to a ``sink`` one at a time
+instead of listing them.
 """
 
 from __future__ import annotations
 
 import copy
 import sqlite3
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import cast
 
@@ -26,7 +30,7 @@ from sigma.processing.pipeline import ProcessingPipeline
 from sigma.rule import SigmaDetection, SigmaDetectionItem, SigmaRule
 
 from warden.ingest.event_store import EventStore
-from warden.models.detection import RuleResult
+from warden.models.detection import Hit, RuleResult
 
 WHERE_PREFIX = "SELECT * FROM logs WHERE "
 
@@ -93,12 +97,55 @@ def compile_rule(rule: SigmaRule) -> CompiledRule:
     )
 
 
+def _send(
+    store: EventStore,
+    result: RuleResult,
+    where: str,
+    sink: Callable[[Iterable[Hit]], int],
+    keep_ids: bool,
+) -> RuleResult:
+    """Stream one rule's matches into ``sink``. ``result`` carries the rule's metadata."""
+    event_ids: list[str] = []
+    query = (
+        "SELECT event_id, host, source, ts FROM events"
+        f" WHERE event_id IN (SELECT event_id FROM logs WHERE {where})"
+    )
+
+    def hits(rows: sqlite3.Cursor) -> Iterator[Hit]:
+        for event_id, host, source, ts in rows:
+            if keep_ids:
+                event_ids.append(event_id)
+            yield Hit(
+                rule_id=result.rule_id,
+                title=result.title,
+                level=result.level,
+                tags=list(result.tags),
+                family=result.family,
+                event_id=event_id,
+                host=host,
+                source=source,
+                ts=datetime.fromisoformat(ts),
+            )
+
+    with store.connect() as db:
+        count = sink(hits(db.execute(query + (" ORDER BY event_id" if keep_ids else ""))))
+    return result.model_copy(update={"hits": count, "event_ids": event_ids})
+
+
 def run_rules(
     store: EventStore,
     rules: Iterable[SigmaRule],
     *,
     families: Mapping[str, str],
+    sink: Callable[[Iterable[Hit]], int] | None = None,
+    keep_ids: bool = True,
 ) -> list[RuleResult]:
+    """One result per rule.
+
+    With a ``sink``, each rule's hits go to it as they are read, and it returns how many it took.
+    It must take none of them if reading fails part-way. ``keep_ids=False`` then leaves
+    ``event_ids`` empty.
+    """
     results: list[RuleResult] = []
     for rule in rules:
         rule_id = str(rule.id)
@@ -112,6 +159,11 @@ def run_rules(
         try:
             compiled = compile_rule(rule)
             store.ensure_columns(sorted(compiled.fields))
+            if sink is not None:
+                results.append(
+                    _send(store, RuleResult(**base, hits=0), compiled.where, sink, keep_ids)
+                )
+                continue
             with store.connect() as db:
                 rows = db.execute(
                     f"SELECT event_id FROM logs WHERE {compiled.where} ORDER BY event_id"

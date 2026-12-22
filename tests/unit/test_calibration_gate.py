@@ -12,6 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from warden.agents.calibration_gate import (
     _context_match,
     _distinct_supporting,
@@ -20,7 +22,9 @@ from warden.agents.calibration_gate import (
     _kb_grounded_fraction,
     _no_malicious_behaviors,
     _trusted_anchor,
+    apply_deferral,
     decide,
+    evaluate,
     gate,
 )
 from warden.governance.audit_ledger import AuditLedger
@@ -752,3 +756,106 @@ def test_gate_node_loads_the_real_policy_and_produces_a_decision(tmp_path: Path)
         "needs_human",
     }
     assert update["gate"].policy_version
+
+
+# -------------------------------------------------------------- deferral input (V5.3, §17.7)
+
+
+def _auto_close_state() -> TriageState:
+    claim = _claim(stance="supports_benign", kb_refs=[])
+    host_field = _field("$H1", tier=Tier.T0, span=None).model_copy(update={"value": "WS-FIN-07"})
+    evidence = [
+        _evidence(summary={"crown_jewel": False, "criticality": "low"}),
+        _evidence(
+            "EV-002", kind="prior_alerts", summary={"verdict_counts": {"benign": 5, "malicious": 0}}
+        ),
+    ]
+    return _state(
+        verdict=_verdict(outcome="benign", claims=[claim]),
+        evidence=evidence,
+        field_analyses=[],
+        handles={"$H1": host_field},
+    )
+
+
+def _approval_state(action: str) -> TriageState:
+    return _full_malicious_state(
+        action=ActionRequest(action=action, target_handle="$H1", rationale_claim_ids=["C1"])
+    )
+
+
+def test_deferral_auto_close_keeps_auto_close() -> None:
+    state = _auto_close_state()
+    assert decide(state, _policy(), "auto_close") == decide(state, _policy())
+    assert decide(state, _policy(), "auto_close").outcome == "auto_close"
+
+
+def test_deferral_none_is_the_v1_result() -> None:
+    state = _auto_close_state()
+    decision = decide(state, _policy(), None)
+    assert decision == decide(state, _policy())
+    assert decision.outcome == "auto_close"
+    assert decision.reason is None
+
+
+def test_deferral_human_turns_auto_close_into_needs_human_for_the_uncertain_band() -> None:
+    decision = decide(_auto_close_state(), _policy(), "human")
+    assert decision.outcome == "needs_human"
+    assert decision.reason == "uncertain_band"
+    assert any("uncertain_band" in line for line in decision.explanation)
+
+
+def test_deferral_escalate_turns_auto_close_into_escalate() -> None:
+    decision = decide(_auto_close_state(), _policy(), "escalate")
+    assert decision.outcome == "escalate"
+    assert decision.reason is None
+
+
+@pytest.mark.parametrize("action", ["kill_process", "quarantine_file", "isolate_host"])
+@pytest.mark.parametrize("deferral", [None, "auto_close", "escalate", "human"])
+def test_a_tier_two_action_still_requests_approval_under_every_deferral(
+    action: str, deferral: Any
+) -> None:
+    decision = decide(_approval_state(action), _policy(auto_execute_enabled=True), deferral)
+    assert decision.outcome == "request_approval"
+    assert [a.action for a in decision.actions] == [action]
+
+
+def test_deferral_human_replaces_a_low_tier_approval_with_needs_human_and_no_actions() -> None:
+    decision = decide(_approval_state("block_external_ip"), _policy(), "human")
+    assert decision.outcome == "needs_human"
+    assert decision.actions == []
+
+
+@pytest.mark.parametrize(
+    ("deferral", "expected"),
+    [("auto_close", "auto_execute"), ("escalate", "escalate"), ("human", "needs_human")],
+)
+def test_deferral_on_an_auto_execute_result(deferral: Any, expected: str) -> None:
+    state = _approval_state("add_to_watchlist")
+    state["evidence"] = [_evidence(handles=["$H1"], summary={"crown_jewel": False})]
+    policy = _policy(auto_execute_enabled=True)
+    assert decide(state, policy).outcome == "auto_execute"
+    assert decide(state, policy, deferral).outcome == expected
+
+
+def test_deferral_auto_close_cannot_close_a_malicious_case() -> None:
+    state = _state(verdict=_verdict(claims=[_claim()], actions=[]))
+    assert decide(state, _policy(), "auto_close").outcome == "escalate"
+
+
+@pytest.mark.parametrize("unknown", ["", "close", "AUTO_CLOSE", 1, ["auto_close"]])
+def test_an_unknown_deferral_fails_closed_to_needs_human(unknown: Any) -> None:
+    decision = decide(_auto_close_state(), _policy(), unknown)
+    assert decision.outcome == "needs_human"
+    assert decision.reason == "unknown_deferral"
+
+
+@pytest.mark.parametrize("deferral", [None, "auto_close", "escalate", "human", "junk"])
+def test_no_deferral_reopens_a_short_circuited_case(deferral: Any) -> None:
+    error = NodeError(node="adjudicator", error_type="X", message="boom")
+    state = _auto_close_state()
+    state["errors"] = [error]
+    decision = evaluate(state, _policy(), deferral)
+    assert decision.outcome == "needs_human"
+    assert apply_deferral(decision, deferral, _policy()).outcome == "needs_human"

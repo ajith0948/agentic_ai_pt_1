@@ -19,6 +19,11 @@ in informed mode only, the ML score and the rule risk. The two free strings of a
 cut down here: ``top_facts`` to fact ids that are in the view, ``model_version`` to nothing. A
 member that is empty is left out of the serialisation, so a v1 view renders the same bytes as
 before and earlier recordings still replay.
+
+A view with facts is a v2 view and is stricter in two places. A host name can be chosen by whoever
+sends a remote log, so ``alert.host`` and an event's host field pass the safe projection of a T1
+value and are withheld when it refuses. A field analysis loses its IOC values: they are substrings
+of log text, and a v2 agent chooses menu numbers, so it needs none of them.
 """
 
 from __future__ import annotations
@@ -44,6 +49,7 @@ from warden.models.ml import MLAlertScore
 from warden.models.risk import RuleRisk
 from warden.models.security import TaintReport
 from warden.models.state import TriageState
+from warden.security.injection_rules import scan_value
 
 # ARCHITECTURE §6.4, verbatim: a T1 value is projected iff it matches this pattern, has at most
 # six whitespace-separated tokens, carries no sentinel finding, and is not tier T2.
@@ -118,6 +124,32 @@ class PrivilegedView(BaseModel):
             if not data.get(name):
                 data.pop(name, None)
         return data
+
+
+def _host_is_safe(host: str, events: Sequence[NormalizedEvent], taint: TaintReport) -> bool:
+    """Whether a host name may be shown, judged as a T1 value. The sentinel reads event fields and
+    not the alert, so the name is scanned here too."""
+    tainted = bool(scan_value(host).hits) or any(
+        field.value == host and field.handle in taint.tainted_handles
+        for event in events
+        for field in event.fields.values()
+    )
+    return safe_projection(host, tier=Tier.T1, tainted=tainted) is not None
+
+
+def _without_unsafe_hosts(
+    summary: PrivilegedEventSummary,
+    alert_host: str,
+    events: Sequence[NormalizedEvent],
+    taint: TaintReport,
+) -> PrivilegedEventSummary:
+    """A syslog ``host`` field is T0 for a local sensor, but a remote sender writes it."""
+    fields = {
+        path: value
+        for path, value in summary.fields.items()
+        if (path != "host" and value != alert_host) or _host_is_safe(value, events, taint)
+    }
+    return summary.model_copy(update={"fields": fields})
 
 
 def _ml_for_view(ml: MLAlertScore, facts: Sequence[FactItem]) -> MLAlertScore:
@@ -198,9 +230,18 @@ def build_privileged_view(
         raise ValueError("a score passed to the view belongs to another alert")
     ordered = sorted(events, key=lambda e: (e.ts, e.event_id))
     analyses = {analysis.handle: analysis for analysis in field_analyses}
+    summaries = [_event_summary(event) for event in ordered]
+    if facts:  # a v2 view; see the module docstring
+        summaries = [_without_unsafe_hosts(s, alert.host, ordered, taint) for s in summaries]
+        if not _host_is_safe(alert.host, ordered, taint):
+            alert = alert.model_copy(update={"host": ""})
+        analyses = {
+            handle: analysis.model_copy(update={"iocs": []})
+            for handle, analysis in analyses.items()
+        }
     return PrivilegedView(
         alert=alert,
-        events=[_event_summary(event) for event in ordered],
+        events=summaries,
         fields=_fields(ordered, taint, analyses),
         evidence=list(evidence),
         kb_chunks=list(kb_chunks),

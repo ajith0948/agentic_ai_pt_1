@@ -112,6 +112,7 @@ V2_PROMPTS = {
             "case_id",
             "canary",
             "menu",
+            "checklist",
             "proposal",
             "challenge",
             "action_catalogue",

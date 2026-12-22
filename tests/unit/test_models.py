@@ -567,6 +567,13 @@ def test_policy_rejects_unknown_tier() -> None:
         PolicyConfig(**payload)
 
 
+def test_policy_requires_known_answers_for_benign_unless_told_otherwise() -> None:
+    assert _policy().benign_requires_known_answers is True
+    payload: dict[str, Any] = _policy().model_dump()
+    payload["benign_requires_known_answers"] = False
+    assert PolicyConfig(**payload).benign_requires_known_answers is False
+
+
 def test_models_config_requires_every_role() -> None:
     route = ModelRoute(provider="groq", model="m", max_tokens=1, timeout_s=1, rpm=1, rpd=1)
     with pytest.raises(ValidationError, match="missing roles"):

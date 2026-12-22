@@ -11,17 +11,23 @@ that id in the default Wazuh ruleset (v4.3.11; web application rules v4.7.0).
 Their rule ids start with ``WARDEN-CUSTOM-``, and each family is one of ``FAMILY_NAMES``. The
 family sits on the detector rather than in ``alert_families.yaml``, because that file is generated
 from the Sigma curation list.
+
+A detector can match millions of events. It reads them ordered by key and time, and holds only one
+window of one key, so memory follows the busiest window and not the number of matches.
 """
 
 from __future__ import annotations
 
 import logging
-from bisect import bisect_left, bisect_right
-from collections import defaultdict
-from collections.abc import Sequence
+import sqlite3
+from collections import deque
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from datetime import datetime, timedelta
+from heapq import merge
+from itertools import chain, groupby
 
-from warden.ingest.event_store import EventStore, ProjectedEvent
+from warden.ingest.event_store import EventStore, is_column_name
 from warden.models.detection import Hit, RuleResult, ThresholdDetector
 
 _LOG = logging.getLogger(__name__)
@@ -136,74 +142,161 @@ def bursting_events(
     return [ordered[index][0] for index in flagged]
 
 
-def _hit(detector: ThresholdDetector, row: ProjectedEvent) -> Hit:
+@dataclass(slots=True, eq=False)
+class _Row:
+    """One matching event: what a hit needs, and how a sequence rule sees it."""
+
+    key: str | None
+    ts: datetime
+    event_id: str
+    host: str
+    source: str
+    member: bool = False  # counts towards the threshold
+    follow: bool = False  # can complete a sequence
+    sent: bool = False
+
+
+def _order(row: _Row) -> tuple[str, datetime, str]:
+    return (row.key or "", row.ts, row.event_id)
+
+
+def _hit(detector: ThresholdDetector, row: _Row) -> Hit:
     return Hit(
         rule_id=detector.rule_id,
         title=detector.title,
         level=detector.level,
         tags=list(detector.tags),
         family=detector.family,
-        event_id=row.event.event_id,
-        host=row.event.host,
-        source=row.event.source,
-        ts=row.event.ts,
+        event_id=row.event_id,
+        host=row.host,
+        source=row.source,
+        ts=row.ts,
     )
-
-
-def _followed(
-    members: Sequence[ProjectedEvent],
-    follow_ups: Sequence[ProjectedEvent],
-    *,
-    window: timedelta,
-    threshold: int,
-) -> list[ProjectedEvent]:
-    """The events of every sequence: each follow-up with ``threshold`` members in the window before
-    it, and those members."""
-    ordered = sorted(members, key=lambda row: (row.event.ts, row.event.event_id))
-    times = [row.event.ts for row in ordered]
-    found: dict[str, ProjectedEvent] = {}
-    for last in follow_ups:
-        low = bisect_left(times, last.event.ts - window)
-        high = bisect_right(times, last.event.ts)
-        if high - low >= threshold:
-            found.update((row.event.event_id, row) for row in [*ordered[low:high], last])
-    return list(found.values())
 
 
 def _matching(
-    store: EventStore, detector: ThresholdDetector, where: dict[str, list[str]]
-) -> list[ProjectedEvent]:
-    columns = [detector.key, *detector.contains]
-    return store.projected_events(source=detector.source, columns=columns, where=where)
+    db: sqlite3.Connection,
+    detector: ThresholdDetector,
+    where: dict[str, list[str]],
+    contains: dict[str, list[str]],
+) -> Iterator[_Row]:
+    """Matching events ordered by ``(key, ts, event_id)``; those without the key come first."""
+    known = {row[1].lower(): row[1] for row in db.execute("PRAGMA table_info(logs)")}
+
+    def column(name: str) -> str | None:
+        if not is_column_name(name):
+            raise ValueError(f"invalid column name for the logs projection: {name!r}")
+        return f'l."{known[name.lower()]}"' if name.lower() in known else None
+
+    key = column(detector.key) or "NULL"
+    clauses = ["e.source = ?"]
+    params: list[str] = [detector.source]
+    for name, values in where.items():
+        found = column(name)
+        if not values or found is None:  # a column no event has produced cannot match
+            return
+        clauses.append(f"{found} IN ({', '.join('?' for _ in values)})")
+        params.extend(values)
+    searched = "".join(f", {column(name) or 'NULL'}" for name in contains)
+    # Column names are validated and come from the table itself; every value is bound.
+    query = (
+        f"SELECT e.event_id, e.host, e.source, e.ts, {key}{searched}"  # noqa: S608
+        " FROM events e LEFT JOIN logs l ON l.event_id = e.event_id"
+        f" WHERE {' AND '.join(clauses)} ORDER BY {key}, e.ts, e.event_id"
+    )
+    for event_id, host, source, ts, value, *texts in db.execute(query, params):
+        if all(
+            any(part.lower() in (text or "").lower() for part in parts)
+            for text, parts in zip(texts, contains.values(), strict=True)
+        ):
+            yield _Row(value, datetime.fromisoformat(ts), event_id, host, source)
 
 
-def _by_key(
-    rows: Sequence[ProjectedEvent], key: str
-) -> tuple[dict[str, list[ProjectedEvent]], int]:
-    groups: dict[str, list[ProjectedEvent]] = defaultdict(list)
+def _without_key(rows: Iterator[_Row]) -> tuple[int, Iterator[_Row]]:
+    """How many events have no key, and the others."""
     missing = 0
     for row in rows:
-        value = row.values[key]
-        if value is None:
-            missing += 1
-        else:
-            groups[value].append(row)
-    return groups, missing
+        if row.key is not None:
+            return missing, chain([row], rows)
+        missing += 1
+    return missing, iter(())
 
 
-def _contains(row: ProjectedEvent, wanted: dict[str, list[str]]) -> bool:
-    return all(
-        any(part.lower() in (row.values[column] or "").lower() for part in parts)
-        for column, parts in wanted.items()
+def _burst(rows: Iterable[_Row], *, window: timedelta, threshold: int) -> Iterator[_Row]:
+    """``bursting_events`` for one key's rows, already in time order."""
+    inside: deque[datetime] = deque()
+    pending: deque[_Row] = deque()  # the rows of ``inside`` not yet yielded: always its newest
+    for row in rows:
+        inside.append(row.ts)
+        pending.append(row)
+        while row.ts - inside[0] > window:
+            inside.popleft()
+        while len(pending) > len(inside):
+            pending.popleft()
+        if len(inside) >= threshold:
+            while pending:
+                yield pending.popleft()
+
+
+def _followed(rows: Iterable[_Row], *, window: timedelta, threshold: int) -> Iterator[_Row]:
+    """The events of every sequence of one key, each once: each follow-up with ``threshold``
+    members in the window up to it, and those members. ``rows`` are in time order."""
+    inside: deque[datetime] = deque()
+    pending: deque[_Row] = deque()
+    for ts, group in groupby(rows, key=lambda row: row.ts):
+        # An event that is both a member and a follow-up arrives twice: make it one row.
+        same: dict[str, _Row] = {}
+        for row in group:
+            first = same.setdefault(row.event_id, row)
+            first.member |= row.member
+            first.follow |= row.follow
+        for row in same.values():
+            if row.member:
+                inside.append(ts)
+                pending.append(row)
+        while inside and ts - inside[0] > window:
+            inside.popleft()
+        while len(pending) > len(inside):
+            pending.popleft()
+        if len(inside) < threshold:
+            continue
+        for row in same.values():
+            if row.follow:
+                for found in [*pending, row]:
+                    if not found.sent:
+                        found.sent = True
+                        yield found
+                pending.clear()
+
+
+def _flag(rows: Iterable[_Row], attribute: str) -> Iterator[_Row]:
+    for row in rows:
+        setattr(row, attribute, True)
+        yield row
+
+
+def _flagged(db: sqlite3.Connection, detector: ThresholdDetector) -> tuple[int, Iterator[_Row]]:
+    """``(events without the key, the detector's hits)``. The hits are not in time order."""
+    window = timedelta(seconds=detector.window_seconds)
+    missing, rows = _without_key(_matching(db, detector, detector.where, detector.contains))
+    if detector.followed_by:
+        more, follow_ups = _without_key(_matching(db, detector, detector.followed_by, {}))
+        missing += more
+        rows = merge(_flag(rows, "member"), _flag(follow_ups, "follow"), key=_order)
+    find = _followed if detector.followed_by else _burst
+    found = chain.from_iterable(
+        find(members, window=window, threshold=detector.threshold)
+        for _, members in groupby(rows, key=lambda row: row.key)
     )
+    return missing, found
 
 
-def _run_one(store: EventStore, detector: ThresholdDetector) -> tuple[RuleResult, list[Hit]]:
-    rows = [
-        row
-        for row in _matching(store, detector, detector.where)
-        if _contains(row, detector.contains)
-    ]
+def _run_one(
+    store: EventStore,
+    detector: ThresholdDetector,
+    sink: Callable[[Iterable[Hit]], int] | None,
+    keep_ids: bool,
+) -> tuple[RuleResult, list[Hit]]:
     base = {
         "rule_id": detector.rule_id,
         "title": detector.title,
@@ -211,50 +304,53 @@ def _run_one(store: EventStore, detector: ThresholdDetector) -> tuple[RuleResult
         "family": detector.family,
         "tags": list(detector.tags),
     }
-    groups, missing = _by_key(rows, detector.key)
-    follow_ups: dict[str, list[ProjectedEvent]] = {}
-    if detector.followed_by:
-        follow_ups, more = _by_key(_matching(store, detector, detector.followed_by), detector.key)
-        missing += more
-    if missing and not detector.skip_missing_key:
-        # A grouping field that is absent cannot be counted. Report it rather than miscounting.
-        error = f"{missing} matching events have no {detector.key} field"
-        return RuleResult(**base, hits=0, error=error), []
-    if missing:
-        _LOG.warning(
-            "%s: %d matching events have no %s field and were not counted",
-            detector.rule_id,
-            missing,
-            detector.key,
-        )
+    kept: list[tuple[datetime, str]] = []
+    hits: list[Hit] = []
 
-    window = timedelta(seconds=detector.window_seconds)
-    flagged: list[ProjectedEvent] = []
-    for key, members in groups.items():
-        if detector.followed_by:
-            flagged.extend(
-                _followed(
-                    members, follow_ups.get(key, []), window=window, threshold=detector.threshold
-                )
+    def stream(rows: Iterable[_Row]) -> Iterator[Hit]:
+        for row in rows:
+            if keep_ids:
+                kept.append((row.ts, row.event_id))
+            yield _hit(detector, row)
+
+    with store.connect() as db:
+        missing, found = _flagged(db, detector)
+        if missing and not detector.skip_missing_key:
+            # A grouping field that is absent cannot be counted. Report it rather than miscounting.
+            error = f"{missing} matching events have no {detector.key} field"
+            return RuleResult(**base, hits=0, error=error), []
+        if missing:
+            _LOG.warning(
+                "%s: %d matching events have no %s field and were not counted",
+                detector.rule_id,
+                missing,
+                detector.key,
             )
-            continue
-        pairs = [(row.event.event_id, row.event.ts) for row in members]
-        burst = set(bursting_events(pairs, window=window, threshold=detector.threshold))
-        flagged.extend(row for row in members if row.event.event_id in burst)
-    flagged.sort(key=lambda row: (row.event.ts, row.event.event_id))
-    hits = [_hit(detector, row) for row in flagged]
-    result = RuleResult(**base, hits=len(hits), event_ids=[hit.event_id for hit in hits])
-    return result, hits
+        if sink is None:
+            hits = sorted(stream(found), key=lambda hit: (hit.ts, hit.event_id))
+            count = len(hits)
+        else:
+            count = sink(stream(found))
+    event_ids = [event_id for _, event_id in sorted(kept)]
+    return RuleResult(**base, hits=count, event_ids=event_ids), hits
 
 
 def run_threshold_detectors(
-    store: EventStore, detectors: Sequence[ThresholdDetector] = DETECTORS
+    store: EventStore,
+    detectors: Sequence[ThresholdDetector] = DETECTORS,
+    *,
+    sink: Callable[[Iterable[Hit]], int] | None = None,
+    keep_ids: bool = True,
 ) -> tuple[list[RuleResult], list[Hit]]:
-    """Run each threshold detector. A detector that cannot count is reported as an error result."""
+    """Run each threshold detector. A detector that cannot count is reported as an error result.
+
+    With a ``sink``, the hits go to it (in no set order) and it returns how many it took; the
+    returned hit list is then empty, and ``keep_ids=False`` leaves ``event_ids`` empty too.
+    """
     results: list[RuleResult] = []
     hits: list[Hit] = []
     for detector in detectors:
-        result, found = _run_one(store, detector)
+        result, found = _run_one(store, detector, sink, keep_ids)
         results.append(result)
         hits.extend(found)
     return results, hits

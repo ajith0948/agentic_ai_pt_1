@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from warden.detection.custom_detectors import DETECTORS, bursting_events, run_th
 from warden.detection.families import FAMILY_NAMES
 from warden.detection.sigma_runner import load_rules, run_rules
 from warden.ingest.event_store import EventStore
+from warden.models.detection import Hit
 from warden.models.events import FieldValue, NormalizedEvent, Tier
 from warden.paths import get_paths
 
@@ -293,3 +295,26 @@ def test_the_web_rules_fire_on_their_own_requests_only(tmp_path: Path) -> None:
         "Script requested under an uploads path": ["apache:0"],
         "Administration path accessed": ["apache:3", "apache:4"],
     }
+
+
+def test_hits_sent_to_a_sink_are_the_listed_hits(tmp_path: Path) -> None:
+    events = [_ssh(i, i, "203.0.113.9") for i in range(30)]
+    events.append(_ssh(30, 31, "203.0.113.9", result="success"))
+    events += [_web(i + 31, i % 5, "198.51.100.7", 404) for i in range(60)]
+    store = EventStore(tmp_path / "s.sqlite")
+    store.insert_events(events)
+    results, hits = run_threshold_detectors(store)
+    sent: list[Hit] = []
+
+    def sink(found: Iterable[Hit]) -> int:
+        before = len(sent)
+        sent.extend(found)
+        return len(sent) - before
+
+    bounded, held = run_threshold_detectors(store, sink=sink, keep_ids=False)
+    assert held == []
+    assert [(r.rule_id, r.hits, r.event_ids) for r in bounded] == [
+        (r.rule_id, r.hits, []) for r in results
+    ]
+    key = lambda hit: (hit.rule_id, hit.ts, hit.event_id)  # noqa: E731
+    assert sorted(sent, key=key) == sorted(hits, key=key)

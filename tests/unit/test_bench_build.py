@@ -824,3 +824,43 @@ def test_real_web_label_refuses_a_log_that_changed_after_ingest() -> None:
         with pytest.raises(BuildError, match="changed"):
             label_suite(ctx, config)
         assert not (ctx.paths.bench_dir / "event_labels.jsonl").exists()
+
+
+def test_real_web_detect_that_fails_part_way_keeps_the_stored_alerts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Alerts are written while detection runs: a failure must not leave a partial set."""
+    config = _web_config()
+    with bench_context("real_web") as ctx:
+        ingest_suite(ctx, config)
+        label_suite(ctx, config)
+        detect_suite(ctx)
+        store = EventStore(ctx.paths.warden_db)
+        first = store.load_alerts()
+        stale = first[0].model_copy(update={"alert_id": "stale"})
+        store.store_alerts([stale])
+        before = store.load_alerts()
+
+        def fail(*args: object) -> object:
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(build, "label_alert", fail)
+        with pytest.raises(KeyboardInterrupt):
+            detect_suite(ctx)
+        assert store.load_alerts() == before
+        assert not (ctx.paths.bench_dir / "alert_labels.jsonl").exists()
+
+
+def test_alert_labels_rows_keep_the_order_and_form_of_the_alerts() -> None:
+    config = _web_config()
+    with bench_context("real_web") as ctx:
+        ingest_suite(ctx, config)
+        label_suite(ctx, config)
+        run = detect_suite(ctx)
+        lines = (ctx.paths.bench_dir / "alert_labels.jsonl").read_text("utf-8").splitlines()
+        alerts = list(run.alerts)
+    assert alerts == sorted(alerts, key=lambda a: (a.first_seen, a.rule_id, a.host))
+    rows = [json.loads(line) for line in lines]
+    assert [row["alert_id"] for row in rows] == [a.alert_id for a in alerts]
+    assert lines == [json.dumps(row) for row in rows]
+    assert all(list(row) == ["alert_id", "label", "group", "attack_steps"] for row in rows)

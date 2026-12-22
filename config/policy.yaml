@@ -35,6 +35,11 @@ actions:
 
 crown_jewel_roles: [domain_controller, database, payment]
 
+# v2 closing rule: "benign" needs a yes or no to every checklist question. An "unknown" answer, or
+# a question the challenger lists as unanswered, gives insufficient_evidence. A missing answer
+# always does. false lets unknown and unanswered pass, so both settings can be measured on dev.
+benign_requires_known_answers: true
+
 internal_cidrs:
   - "10.0.0.0/8"
   - "172.16.0.0/12"

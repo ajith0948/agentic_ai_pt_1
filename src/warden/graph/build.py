@@ -18,6 +18,11 @@ task. ``build_graph`` takes an optional ``checkpointer``: omitted, it compiles e
 ``StateGraph.compile`` so ``human_review``'s ``interrupt()`` can actually pause and later resume
 (ARCHITECTURE §5.4) -- ``runner.py`` is the only caller that passes one, since only a real run
 needs the graph to survive a process restart.
+
+**v2 agents (ARCHITECTURE §17.6):** ``run_config.agent_design`` picks the path after
+``retrieve_kb``, at run time, so one compiled graph serves both. ``v2`` runs ``build_menu ->
+proposer -> challenger -> judge (-> extra_gather -> judge) -> to_verdict`` and rejoins at
+``citation_verifier``. On that path the Field Analyst's calls count against the alert's budget.
 """
 
 from __future__ import annotations
@@ -25,29 +30,38 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from langchain_core.runnables import RunnableConfig
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
 
 from warden.agents.action_executor import execute
 from warden.agents.adjudicator import adjudicator
-from warden.agents.base import NodeBody
+from warden.agents.base import NodeBody, configured
 from warden.agents.behavioral_analyst import behavioral_analyst
 from warden.agents.calibration_gate import gate
+from warden.agents.challenger import challenger
 from warden.agents.citation_verifier import citation_verifier
 from warden.agents.evidence_gatherer import gather
 from warden.agents.fast_path import fast_path
 from warden.agents.field_analyst import field_analyst
 from warden.agents.human_review import human_review
+from warden.agents.judge import decide, extra_gather, judge
 from warden.agents.kb_retrieval import retrieve_kb
 from warden.agents.load_case import load_case
 from warden.agents.needs_human import needs_human
 from warden.agents.planner import plan
+from warden.agents.proposer import CallBudgetRouter, build_menu, proposer
 from warden.agents.reporter import report
 from warden.agents.sentinel_node import sentinel
 from warden.graph.routing import (
+    is_v2,
     next_or_needs_human,
+    route_challenge,
+    route_extra,
     route_fast_path,
     route_gate,
+    route_judge,
+    route_retrieved,
     route_review,
     route_verification,
 )
@@ -63,6 +77,12 @@ DEFAULT_STAGES: dict[str, NodeBody] = {
     "retrieve_kb": retrieve_kb,
     "behavioral_analyst": behavioral_analyst,
     "adjudicator": adjudicator,
+    "build_menu": build_menu,
+    "proposer": proposer,
+    "challenger": challenger,
+    "judge": judge,
+    "extra_gather": extra_gather,
+    "to_verdict": decide,
     "citation_verifier": citation_verifier,
     "gate": gate,
     "human_review": human_review,
@@ -78,11 +98,29 @@ LINEAR = (
     ("field_analyst", "plan"),
     ("plan", "gather"),
     ("gather", "retrieve_kb"),
-    ("retrieve_kb", "behavioral_analyst"),
     ("behavioral_analyst", "adjudicator"),
     ("adjudicator", "citation_verifier"),
+    ("build_menu", "proposer"),
+    ("proposer", "challenger"),
+    ("to_verdict", "citation_verifier"),
     ("execute", "report"),
 )
+
+
+def _counting_calls(body: NodeBody) -> NodeBody:
+    """On the v2 path, count this stage's LLM calls into ``llm_calls``. v1 is passed through."""
+
+    def run(state: TriageState, config: RunnableConfig) -> dict[str, Any]:
+        if not is_v2(state):
+            return body(state, config)
+        router = CallBudgetRouter(configured(config, "router"))
+        inner: RunnableConfig = {
+            **config,
+            "configurable": {**config["configurable"], "router": router},
+        }
+        return {**body(state, inner), "llm_calls": router.calls}
+
+    return run
 
 
 def build_graph(
@@ -93,6 +131,7 @@ def build_graph(
     """The compiled graph. Typed as ``Any``: LangGraph's generic signatures do not accept a
     TypedDict state with partial keys, and every node is checked by its own tests instead."""
     bodies: dict[str, Any] = {**DEFAULT_STAGES, **(stages or {})}
+    bodies["field_analyst"] = _counting_calls(bodies["field_analyst"])
     builder = StateGraph(TriageState)
     for name, body in bodies.items():
         builder.add_node(name, body)
@@ -102,6 +141,18 @@ def build_graph(
         builder.add_conditional_edges(source, next_or_needs_human(target), [target, "needs_human"])
     builder.add_conditional_edges(
         "fast_path", route_fast_path, ["field_analyst", "report", "needs_human"]
+    )
+    builder.add_conditional_edges(
+        "retrieve_kb", route_retrieved, ["behavioral_analyst", "build_menu", "needs_human"]
+    )
+    builder.add_conditional_edges(
+        "challenger", route_challenge, ["judge", "to_verdict", "needs_human"]
+    )
+    builder.add_conditional_edges(
+        "judge", route_judge, ["extra_gather", "to_verdict", "needs_human"]
+    )
+    builder.add_conditional_edges(
+        "extra_gather", route_extra, ["judge", "to_verdict", "needs_human"]
     )
     builder.add_conditional_edges(
         "citation_verifier", route_verification, ["gate", "adjudicator", "needs_human"]

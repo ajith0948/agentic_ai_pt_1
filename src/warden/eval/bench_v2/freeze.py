@@ -35,6 +35,7 @@ from warden.models.bench_v2 import (
     BenchV2Manifest,
     SourceFile,
     SplitV2,
+    SuiteAlertLabel,
 )
 
 # Fixed, never the clock: the day the source archives were pinned (ARCHITECTURE §17.2).
@@ -135,22 +136,17 @@ def _label_rows(
     with _input(ctx, name).open(encoding="utf-8") as handle:
         for number, line in enumerate(handle, start=1):
             try:
-                row = json.loads(line)
-                alert_id, label, group = row["alert_id"], row["label"], row["group"]
-                steps = row.get("attack_steps", [])
-                if not (
-                    isinstance(alert_id, str)
-                    and isinstance(group, str)
-                    and label in labels
-                    and isinstance(steps, list)
-                    and all(isinstance(step, str) for step in steps)
-                ):
-                    raise TypeError
-            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                # json.loads first: a group may hold a lone surrogate, which the model's own
+                # JSON parser refuses.
+                row = SuiteAlertLabel.model_validate(json.loads(line))
+                if row.label not in labels:
+                    raise ValueError
+            except (ValueError, RecursionError):
                 raise FreezeError(f"{name}:{number}: bad row") from None
-            if alert_id in found:
+            if row.alert_id in found:
                 raise FreezeError(f"{name}:{number}: the alert has a row already")
-            found[alert_id] = (label, group.encode("utf-8", "replace").decode("utf-8"), steps)
+            group = row.group.encode("utf-8", "replace").decode("utf-8")
+            found[row.alert_id] = (row.label, group, row.attack_steps)
     return found
 
 

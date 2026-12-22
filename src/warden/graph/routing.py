@@ -10,7 +10,8 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from warden.models.state import TriageState
+from warden.models.agents_v2 import Challenge, Proposal
+from warden.models.state import MAX_LLM_CALLS, TriageState
 
 # Gate outcome -> next node (ARCHITECTURE §5.2/§7.3). Anything not listed, including
 # "needs_human" itself, ends in needs_human -- an unrecognised outcome is never a benign close.
@@ -30,6 +31,49 @@ def next_or_needs_human(next_node: str) -> Callable[[TriageState], str]:
         return "needs_human" if state.get("errors") else next_node
 
     return route
+
+
+def is_v2(state: TriageState) -> bool:
+    run_config = state.get("run_config")
+    return run_config is not None and run_config.agent_design == "v2"
+
+
+def route_retrieved(state: TriageState) -> str:
+    """The two agent designs part here (ARCHITECTURE §17.6)."""
+    if state.get("errors"):
+        return "needs_human"
+    return "build_menu" if is_v2(state) else "behavioral_analyst"
+
+
+def agreed_threat(proposal: Proposal, challenge: Challenge) -> bool:
+    """Both agents name the same threat verdict, so the judge is skipped. Never for benign, and
+    not when the challenger's flag and its own verdict disagree."""
+    return (
+        challenge.agrees
+        and challenge.verdict == proposal.verdict
+        and proposal.verdict in ("malicious", "suspicious")
+    )
+
+
+def route_challenge(state: TriageState) -> str:
+    if state.get("errors"):
+        return "needs_human"
+    return "to_verdict" if agreed_threat(state["proposal"], state["challenge"]) else "judge"
+
+
+def route_judge(state: TriageState) -> str:
+    """At most one extra gather round, and none once the alert's calls are used up."""
+    if state.get("errors"):
+        return "needs_human"
+    wants_more = state["judgement"].extra_query is not None
+    allowed = not state.get("extra_round") and state.get("llm_calls", 0) < MAX_LLM_CALLS
+    return "extra_gather" if wants_more and allowed else "to_verdict"
+
+
+def route_extra(state: TriageState) -> str:
+    if state.get("errors"):
+        return "needs_human"
+    return "judge" if state.get("rejudge") else "to_verdict"
 
 
 def route_fast_path(state: TriageState) -> str:
@@ -54,6 +98,9 @@ def route_verification(state: TriageState) -> str:
     third branch is reached once ``verify_attempts`` hits the cap, not by a category of error that
     is unfixable on its own; the check is written against the literal rule text so it stays correct
     if that ever changes.
+
+    On the v2 path there is no retry: ``to_verdict`` builds the claims in code, so there is no
+    model reply to send back, and a failure goes to ``needs_human``.
     """
     if state.get("errors"):
         return "needs_human"
@@ -62,6 +109,8 @@ def route_verification(state: TriageState) -> str:
         return "needs_human"
     if verification.ok:
         return "gate"
+    if is_v2(state):
+        return "needs_human"
     if verification.fixable and state.get("verify_attempts", 0) < 2:
         return "adjudicator"
     return "needs_human"

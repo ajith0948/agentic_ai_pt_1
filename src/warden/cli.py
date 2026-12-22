@@ -146,7 +146,9 @@ from warden.kb.retriever import (
 from warden.kb.sigma_loader import SigmaKBError
 from warden.llm.budget import Budget
 from warden.llm.providers import ModelsConfigError, load_models_config
+from warden.ml.alert_model import AlertModelError
 from warden.ml.train import DEFAULT_CONTAMINATION, TrainError, run_training
+from warden.ml.training_data import TrainingDataError, train_suite
 from warden.models.alerts import Alert
 from warden.models.bench_v2 import BenchV2Config, BenchV2Manifest, Method, SplitV2, Suite
 from warden.models.config_models import ROLE_NOT_CONFIGURED
@@ -1354,6 +1356,37 @@ def bench_run(
         raise typer.Exit(code=1) from exc
     typer.echo(format_report(report))
     typer.echo(f"results: {report.results_path}")
+
+
+@bench_app.command("train")
+def bench_train(
+    suite: str = typer.Option(..., "--suite", help="windows or real_alerts."),
+    kind: str = typer.Option(..., "--kind", help="logreg or hgb."),
+    variant: str | None = typer.Option(
+        None, "--variant", help="full (default) or portable; real_alerts only."
+    ),
+) -> None:
+    """Train the alert model on dev, calibrate it, print the report and write <suite root>/ml."""
+    name = _suite(suite)
+    try:
+        with bench_context(name) as ctx:
+            lines = train_suite(ctx, kind=kind, variant=variant)
+    except (
+        TrainingDataError,
+        AlertModelError,
+        TrainError,
+        FreezeError,
+        RiskConfigError,
+        BenchIsolationError,
+    ) as exc:
+        typer.echo(f"bench train: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        # The message can quote a stored value: untrusted text, maybe of a held-out alert.
+        typer.echo(f"bench train: {type(exc).__name__}", err=True)
+        raise typer.Exit(code=1) from exc
+    for line in lines:
+        typer.echo(line)
 
 
 @bench_app.command("bakeoff")

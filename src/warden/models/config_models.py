@@ -52,6 +52,12 @@ GRAPH_NODES: frozenset[str] = frozenset(
         "retrieve_kb",
         "behavioral_analyst",
         "adjudicator",
+        "build_menu",
+        "proposer",
+        "challenger",
+        "judge",
+        "extra_gather",
+        "to_verdict",
         "citation_verifier",
         "gate",
         "human_review",
@@ -109,6 +115,8 @@ class PolicyConfig(BaseModel):
     actions: list[ActionSpec]
     crown_jewel_roles: list[str]
     internal_cidrs: list[str]
+    # The v2 closing rule (ARCHITECTURE §17.6): an "unknown" checklist answer blocks "benign".
+    benign_requires_known_answers: bool = True
 
     @field_validator("internal_cidrs")
     @classmethod

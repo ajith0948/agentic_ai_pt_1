@@ -128,6 +128,18 @@ class AlertLabel(_Model):  # one row of <suite root>/bench/alert_labels.jsonl (w
     split: SplitV2 | None  # None: its events come from more than one split, so leave it out
 
 
+class SuiteAlertLabel(_Model):  # one row of alert_labels.jsonl (real_alerts and real_web)
+    # Unknown keys are ignored: the freeze has always read only these four.
+    model_config = ConfigDict(frozen=True, extra="ignore")
+
+    alert_id: str
+    # "ambiguous" and "unlabelled" only in real_web
+    label: BinaryLabel | Literal["ambiguous", "unlabelled"]
+    # Untrusted text (a rule name from the dataset, or a folder name): only hashed for the split.
+    group: str
+    attack_steps: list[str] = Field(default_factory=list)  # real_alerts rows have none
+
+
 class LabelRule(_Model):  # one rule of a real_web ground-truth file
     id: str = Field(min_length=1)
     ground_truth_label: str = Field(min_length=1)

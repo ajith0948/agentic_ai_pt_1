@@ -15,7 +15,8 @@ from __future__ import annotations
 import hashlib
 import io
 import os
-from collections.abc import Sequence
+from collections import Counter
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -37,8 +38,12 @@ from sklearn.model_selection import StratifiedGroupKFold, StratifiedKFold
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder
 
+# scikit-learn's own handle on the BLAS thread pools: threadpoolctl is not a dependency of ours.
+from sklearn.utils.parallel import _get_threadpool_controller
+
 from warden.facts.build import flatten
 from warden.ml.alert_features import BANNED_COLUMNS, build_alert_frame
+from warden.ml.train import TrainedModel
 from warden.models.facts import AlertFacts
 from warden.models.ml import (
     CalibrationBin,
@@ -65,9 +70,14 @@ __all__ = [
     "cross_validate_stratified",
     "evaluate_dev",
     "load_alert_model",
+    "load_novelty",
+    "reference_rows",
     "save_alert_model",
+    "save_novelty",
     "score_alerts",
     "shortcut_probe",
+    "strongest_features",
+    "threshold_metrics",
     "train_alert_model",
 ]
 
@@ -81,6 +91,8 @@ _TOP_FACTS = 5
 _CARD_NAME = "model_card.json"
 
 Splits = list[tuple[np.ndarray, np.ndarray]]
+# Training row positions -> (rows of the frame, 2): novelty_max and novelty_mean for that fold.
+FoldNovelty = Callable[[np.ndarray], np.ndarray]
 
 
 class AlertModelError(ValueError):
@@ -160,6 +172,29 @@ def _digest(frame: pd.DataFrame, columns: Sequence[str], y: np.ndarray) -> str:
 # --- pipelines ---------------------------------------------------------------------------------
 
 
+class _TextSVD(TruncatedSVD):  # type: ignore[misc]  # sklearn is untyped
+    """``TruncatedSVD`` over the hashed columns that the training rows use.
+
+    An unused column has a zero component anyway, and carrying all 2**18 of them takes hundreds of
+    megabytes per fit. BLAS runs on one thread: where singular values repeat, the basis it picks
+    depends on the thread count, and the trees split on that basis.
+    """
+
+    def fit_transform(self, X: Any, y: Any = None) -> Any:
+        used = np.unique(X.tocsr().indices)
+        missing = self.n_components - len(used)
+        if missing > 0:  # the SVD needs at least as many columns as components
+            first = np.arange(min(X.shape[1], len(used) + self.n_components))
+            used = np.union1d(used, np.setdiff1d(first, used)[:missing])
+        self.used_ = used
+        with _get_threadpool_controller().limit(limits=1, user_api="blas"):
+            return super().fit_transform(X[:, used], y)
+
+    def transform(self, X: Any) -> Any:
+        with _get_threadpool_controller().limit(limits=1, user_api="blas"):
+            return super().transform(X[:, self.used_])
+
+
 def _preprocessor(kind: ModelKind, columns: Sequence[str]) -> ColumnTransformer:
     """Numbers pass through first, so a fact's output position is its place among them."""
     numeric = [name for name in columns if name != "text" and name not in _CATEGORICAL]
@@ -175,7 +210,7 @@ def _preprocessor(kind: ModelKind, columns: Sequence[str]) -> ColumnTransformer:
         ("tfidf", TfidfTransformer()),
     ]
     if not sparse:
-        text.append(("svd", TruncatedSVD(n_components=64, random_state=0)))
+        text.append(("svd", _TextSVD(n_components=64, random_state=0)))
     return ColumnTransformer(
         [
             ("numeric", "passthrough", numeric),
@@ -270,6 +305,7 @@ def _cross_validate(
     *,
     kind: ModelKind,
     n_splits: int,
+    novelty_for_fold: FoldNovelty | None = None,
 ) -> CVReport:
     _check_kind(kind)
     columns = _check_frame(frame)
@@ -297,8 +333,9 @@ def _cross_validate(
         if len(np.unique(y[train])) < 2:
             folds.append(FoldReport(**counts, status="train_one_class"))
             continue
-        preprocessor, classifier = _fit(kind, data.iloc[train], y[train], 0)
-        scores = classifier.decision_function(preprocessor.transform(data.iloc[test]))
+        fold = data if novelty_for_fold is None else _with_novelty(data, novelty_for_fold(train))
+        preprocessor, classifier = _fit(kind, fold.iloc[train], y[train], 0)
+        scores = classifier.decision_function(preprocessor.transform(fold.iloc[test]))
         decisions[test] = scores
         status = "ok" if len(np.unique(y[test])) == 2 else "test_one_class"
         folds.append(FoldReport(**counts, status=status, **_metrics(y[test], scores > 0)))
@@ -324,6 +361,17 @@ def _cross_validate(
     )
 
 
+def _with_novelty(data: pd.DataFrame, values: np.ndarray) -> pd.DataFrame:
+    """A copy of the frame with this fold's novelty columns."""
+    if values.shape != (len(data), 2) or not np.isfinite(values).all():
+        raise AlertModelError("the novelty of a fold must be two finite values per row")
+    fold = data.copy()
+    for index, name in enumerate(("novelty_max", "novelty_mean")):
+        if name in fold.columns:
+            fold[name] = values[:, index]
+    return fold
+
+
 def cross_validate_grouped(
     frame: pd.DataFrame,
     labels: Sequence[str],
@@ -331,16 +379,134 @@ def cross_validate_grouped(
     *,
     kind: ModelKind,
     n_splits: int = 5,
+    novelty_for_fold: FoldNovelty | None = None,
 ) -> CVReport:
-    """Folds never share a group. A fold that cannot be trained or judged is reported as such."""
-    return _cross_validate(frame, labels, groups, kind=kind, n_splits=n_splits)
+    """Folds never share a group. A fold that cannot be trained or judged is reported as such.
+
+    ``novelty_for_fold`` replaces the novelty columns inside each fold: novelty learned once from
+    every benign row would have seen the rows the fold is judged on.
+    """
+    return _cross_validate(
+        frame,
+        labels,
+        groups,
+        kind=kind,
+        n_splits=n_splits,
+        novelty_for_fold=novelty_for_fold,
+    )
 
 
 def cross_validate_stratified(
-    frame: pd.DataFrame, labels: Sequence[str], *, kind: ModelKind, n_splits: int = 5
+    frame: pd.DataFrame,
+    labels: Sequence[str],
+    *,
+    kind: ModelKind,
+    n_splits: int = 5,
+    novelty_for_fold: FoldNovelty | None = None,
 ) -> CVReport:
     """Without grouping: the second `real_alerts` row (alert types seen before)."""
-    return _cross_validate(frame, labels, None, kind=kind, n_splits=n_splits)
+    return _cross_validate(
+        frame,
+        labels,
+        None,
+        kind=kind,
+        n_splits=n_splits,
+        novelty_for_fold=novelty_for_fold,
+    )
+
+
+# --- reference rows ----------------------------------------------------------------------------
+
+
+def _pooled(y: np.ndarray, predicted: np.ndarray) -> dict[str, float | None]:
+    """Precision, recall, F1 and balanced accuracy of boolean predictions."""
+    found = _metrics(y, predicted)
+    balanced = None
+    if found["recall"] is not None:
+        balanced = (found["recall"] + float((~predicted[y == 0]).mean())) / 2
+    return {**found, "balanced_accuracy": balanced}
+
+
+def reference_rows(
+    labels: Sequence[str],
+    keys: Sequence[str],
+    groups: Sequence[str] | None,
+    *,
+    n_splits: int = 5,
+) -> dict[str, dict[str, float | None]]:
+    """What a model must beat (TASKS V3.4), on the folds the model is judged on.
+
+    ``always_attack``, and ``key_majority``: the majority label of the row's key (the attack type)
+    among the training rows of the fold; an unseen key takes the training majority. A tie is
+    attack.
+    """
+    y = _check_labels(labels, len(keys))
+    group_array = None
+    if groups is not None:
+        if len(groups) != len(keys):
+            raise AlertModelError("groups differ in length from the labels")
+        group_array = np.array(groups, dtype=str)
+    _, splits = _folds(y, group_array, n_splits)
+    scored = np.zeros(len(y), dtype=bool)
+    majority = np.zeros(len(y), dtype=bool)
+    for train, test in splits:
+        if len(test) == 0 or len(np.unique(y[train])) < 2:
+            continue  # the model is not scored there either
+        seen: Counter[str] = Counter(keys[i] for i in train)
+        attacks: Counter[str] = Counter(keys[i] for i in train if y[i])
+        overall = 2 * int(y[train].sum()) >= len(train)
+        for i in test:
+            key = keys[i]
+            majority[i] = 2 * attacks[key] >= seen[key] if seen[key] else overall
+        scored[test] = True
+    truth = y[scored]
+    return {
+        "always_attack": _pooled(truth, np.ones(len(truth), dtype=bool)),
+        "key_majority": _pooled(truth, majority[scored]),
+    }
+
+
+# --- what the model reads ----------------------------------------------------------------------
+
+
+def _weights(model: TrainedAlertModel) -> np.ndarray:
+    """One number per column of the classifier's input: coefficient, or share of split gain."""
+    if model.kind == "logreg":
+        return np.asarray(model.classifier.coef_[0], dtype=float)
+    gains = np.zeros(model.classifier.n_features_in_)
+    for stage in model.classifier._predictors:  # no public gain importance for this estimator
+        for tree in stage:
+            inner = tree.nodes[tree.nodes["is_leaf"] == 0]
+            np.add.at(gains, inner["feature_idx"].astype(int), inner["gain"])
+    total = gains.sum()
+    return gains / total if total else gains
+
+
+def strongest_features(
+    model: TrainedAlertModel, limit: int = 30
+) -> tuple[list[tuple[str, float]], int]:
+    """``(named, text)``: of the ``limit`` heaviest inputs, the fact and metadata columns by name
+    and weight, strongest first, and how many are text features (never named: they hold text).
+    """
+    weights = _weights(model)
+    places = model.preprocessor.output_indices_
+    names: dict[int, str] = {}
+    numeric = [c for c in model.columns if c != "text" and c not in _CATEGORICAL]
+    names.update(enumerate(numeric, start=places["numeric"].start))
+    categorical = [c for c in model.columns if c in _CATEGORICAL]
+    if categorical:
+        encoder = model.preprocessor.named_transformers_["categorical"]
+        expanded = [
+            f"{column}={value}"
+            for column, values in zip(categorical, encoder.categories_, strict=True)
+            for value in values
+        ]
+        names.update(enumerate(expanded, start=places["categorical"].start))
+    order = np.argsort(-np.abs(weights), kind="stable")[:limit]
+    heaviest = [int(i) for i in order if weights[i] != 0]
+    in_text = range(places["text"].start, places["text"].stop)
+    named = [(names[i], float(weights[i])) for i in heaviest if i not in in_text]
+    return named, sum(i in in_text for i in heaviest)
 
 
 # --- calibration and the threshold -------------------------------------------------------------
@@ -427,6 +593,17 @@ def evaluate_dev(
         brier_score=float(np.mean((probabilities - y) ** 2)),
         calibration_table=table,
     )
+
+
+def threshold_metrics(
+    model: CalibratedAlertModel, report: CVReport, labels: Sequence[str], threshold: float
+) -> dict[str, float | None]:
+    """The out-of-fold rows at a threshold on the calibrated probability. A threshold chosen on
+    the same rows makes this optimistic."""
+    y = _check_labels(labels, len(report.oof_decisions))
+    decisions = np.array([np.nan if v is None else v for v in report.oof_decisions], dtype=float)
+    scored = np.isfinite(decisions)
+    return _pooled(y[scored], _calibrated(model, decisions[scored]) >= threshold)
 
 
 # --- shortcut probe ----------------------------------------------------------------------------
@@ -631,3 +808,39 @@ def load_alert_model(
     if not isinstance(model, CalibratedAlertModel) or model.model_version != entry.model_version:
         raise AlertModelError("the model file does not hold the model of the card")
     return model, entry
+
+
+def _novelty_path(suite_root: Path, variant: Variant | None) -> Path:
+    if variant is not None and variant not in get_args(ModelVariant):
+        raise AlertModelError("unknown model variant")
+    name = "novelty_portable" if variant == "portable" else "novelty"
+    return suite_root.resolve() / "ml" / f"{name}.joblib"
+
+
+def save_novelty(model: TrainedModel, suite_root: Path, *, variant: Variant | None = None) -> Path:
+    """Write ``<suite root>/ml/novelty[_portable].joblib`` and, beside it, its SHA-256."""
+    path = _novelty_path(suite_root, variant)
+    buffer = io.BytesIO()
+    joblib.dump(model, buffer)
+    content = buffer.getvalue()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _replace(path, content)
+    digest = f"{hashlib.sha256(content).hexdigest()} {sklearn.__version__}"
+    _replace(path.with_suffix(".sha256"), digest.encode("ascii"))
+    return path
+
+
+def load_novelty(suite_root: Path, *, variant: Variant | None = None) -> TrainedModel:
+    """The saved novelty model, unpickled only if its bytes match the recorded SHA-256."""
+    path = _novelty_path(suite_root, variant)
+    try:
+        content = path.read_bytes()
+        recorded = path.with_suffix(".sha256").read_text(encoding="ascii").split()
+    except (OSError, ValueError) as error:
+        raise AlertModelError("the novelty model or its hash cannot be read") from error
+    if recorded != [hashlib.sha256(content).hexdigest(), sklearn.__version__]:
+        raise AlertModelError(
+            "the novelty model does not match its SHA-256 and scikit-learn version"
+        )
+    model: TrainedModel = joblib.load(io.BytesIO(content))
+    return model

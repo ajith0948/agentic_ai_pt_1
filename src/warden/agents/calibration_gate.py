@@ -73,6 +73,21 @@ Decision table (ARCHITECTURE §7.3, first match wins; row numbers match the tabl
    3), documented here as a deliberate extension rather than a literal transcription.
 7. otherwise -> ``request_approval``.
 
+Deferral input (ARCHITECTURE §17.7, FR-FUS-03). ``apply_deferral`` runs *after* the table above and
+can only tighten its result; no row is reordered or relaxed. ``None`` means no fusion result exists
+(plain v1 behaviour). A caller whose fusion step failed must not pass ``None``: it must end the case
+at ``needs_human``.
+
+| table result        | ``auto_close`` | ``escalate`` | ``human``                        |
+|---------------------|----------------|--------------|----------------------------------|
+| ``auto_close``      | same           | ``escalate`` | ``needs_human``                  |
+| ``auto_execute``    | same           | ``escalate`` | ``needs_human``                  |
+| ``escalate``        | same           | same         | ``needs_human``                  |
+| ``request_approval``| same           | same         | ``needs_human``; same if tier >= 2 |
+| ``needs_human``     | same           | same         | same                             |
+
+Any other value gives ``needs_human`` (reason ``unknown_deferral``).
+
 Graph wiring note: wired into ``graph/build.py``'s ``DEFAULT_STAGES`` as ``"gate"`` (T7.8), reached
 from ``citation_verifier`` once ``verification.ok``; ``routing.route_gate`` is this node's own
 outgoing edge (ARCHITECTURE §5.2's ``GATE_NEXT`` table).
@@ -80,7 +95,7 @@ outgoing edge (ARCHITECTURE §5.2's ``GATE_NEXT`` table).
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from langchain_core.runnables import RunnableConfig
 
@@ -95,7 +110,8 @@ from warden.governance.policy_engine import LoadedPolicy, load_policy
 from warden.models.events import NormalizedEvent, Tier
 from warden.models.evidence import EvidenceItem
 from warden.models.field_analysis import BehaviorTag, FieldAnalysis
-from warden.models.gate import GateDecision, SlotResult
+from warden.models.fusion import DeferralDecision
+from warden.models.gate import GateDecision, GateOutcome, GateReason, SlotResult
 from warden.models.state import TriageState
 from warden.models.verdict import ActionRequest, Claim, Verdict
 from warden.paths import get_paths
@@ -324,7 +340,58 @@ def _slot_lines(slots: list[SlotResult]) -> list[str]:
     ]
 
 
-def decide(state: TriageState, policy: LoadedPolicy) -> GateDecision:
+def _needs_signature(decision: GateDecision, policy: LoadedPolicy) -> bool:
+    specs = [policy.action_spec(a.action) for a in decision.actions]
+    return any(spec is not None and spec.tier >= 2 for spec in specs)
+
+
+def _tightened(
+    decision: GateDecision, outcome: GateOutcome, line: str, reason: GateReason | None = None
+) -> GateDecision:
+    """``decision`` raised to ``outcome``. A ``needs_human`` case carries no runnable action."""
+    update: dict[str, Any] = {
+        "outcome": outcome,
+        "reason": reason,
+        "explanation": [*decision.explanation, line],
+    }
+    if outcome == "needs_human":
+        update["actions"] = []
+    return decision.model_copy(update=update)
+
+
+def apply_deferral(
+    decision: GateDecision, deferral: DeferralDecision | None, policy: LoadedPolicy
+) -> GateDecision:
+    """Tighten a gate decision with the fusion layer's deferral (table in the module docstring).
+
+    The result is never looser than ``decision``. The value of an unknown deferral is not echoed.
+    """
+    if deferral is None or decision.outcome == "needs_human":
+        return decision
+    if not isinstance(deferral, str) or deferral not in get_args(DeferralDecision):
+        return _tightened(
+            decision, "needs_human", "unknown_deferral: needs a human", "unknown_deferral"
+        )
+    if deferral == "escalate" and decision.outcome in ("auto_close", "auto_execute"):
+        return _tightened(decision, "escalate", "deferral is escalate -- raised to escalate")
+    if deferral == "human":
+        # A destructive action keeps its signed-approval path; a person decides it either way.
+        if decision.outcome == "request_approval" and _needs_signature(decision, policy):
+            return decision
+        return _tightened(
+            decision, "needs_human", "uncertain_band: needs a human", "uncertain_band"
+        )
+    return decision
+
+
+def decide(
+    state: TriageState, policy: LoadedPolicy, deferral: DeferralDecision | None = None
+) -> GateDecision:
+    """The §7.3 table, then ``apply_deferral`` (§17.7). Same precondition as ``_table_decision``."""
+    return apply_deferral(_table_decision(state, policy), deferral, policy)
+
+
+def _table_decision(state: TriageState, policy: LoadedPolicy) -> GateDecision:
     """ARCHITECTURE §7.3's decision table, given a case already past the §5.1 ``errors``/
     ``verification.ok`` short-circuit ``gate`` applies below. Public so tests can exercise the
     table directly against a hand-built ``LoadedPolicy`` (e.g. ``auto_execute_enabled=True``)
@@ -460,11 +527,18 @@ def gate_short_circuit(state: TriageState, policy: LoadedPolicy) -> GateDecision
     )
 
 
+def evaluate(
+    state: TriageState, policy: LoadedPolicy, deferral: DeferralDecision | None = None
+) -> GateDecision:
+    """The whole gate: the fail-closed short circuit, then the table and the deferral."""
+    short_circuit = gate_short_circuit(state, policy)
+    if short_circuit is not None:
+        return short_circuit
+    return decide(state, policy, deferral)
+
+
 @node("gate")
 def gate(state: TriageState, config: RunnableConfig) -> dict[str, Any]:
     policy = load_policy(get_paths().config / "policy.yaml")
-    short_circuit = gate_short_circuit(state, policy)
-    if short_circuit is not None:
-        return {"gate": short_circuit}
-    decision = decide(state, policy)
-    return {"gate": decision}
+    # TriageState carries no deferral yet, so the graph runs the table alone (V5.4 wires fusion).
+    return {"gate": evaluate(state, policy)}

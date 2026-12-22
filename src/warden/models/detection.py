@@ -7,6 +7,7 @@ hits. That keeps a broken rule from looking like a rule that found nothing.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Literal
 
@@ -76,10 +77,14 @@ class ThresholdDetector(BaseModel):
 
 
 class DetectionRun(BaseModel):
-    """Everything one ``warden detect`` pass produced, before anything is written."""
+    """Everything one ``warden detect`` pass produced, before anything is written.
+
+    A pass that hands its alerts to a sink returns none here, and its results list no event ids.
+    ``bench detect`` then sets ``alerts`` to the sequence that reads them back from the store.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     results: list[RuleResult]
     hits: int = Field(ge=0)
-    alerts: list[Alert]
+    alerts: Sequence[Alert]

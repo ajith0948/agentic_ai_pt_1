@@ -13,6 +13,9 @@ the source rule name, external text used only for splitting.
 pattern rules one log at a time; ``detect`` writes each alert's label. An alert with no labelled
 event is ``unlabelled``, never benign.
 
+``alert_labels.jsonl`` rows of the two real suites are ``SuiteAlertLabel``. ``detect`` never holds
+all hits or alerts: the alerts are staged on disk and replace the stored ones only at the end.
+
 Each step removes its own output before it starts and writes it whole, so a failed or interrupted
 run never leaves a file that looks complete. ``detect`` refuses a store that does not hold exactly
 the events ``ingest`` finished writing. Extracted files are untrusted log data.
@@ -24,13 +27,14 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import zipfile
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from datetime import datetime
-from itertools import groupby
+from itertools import batched, groupby
 from pathlib import Path
 from typing import Literal, TextIO
 
@@ -39,7 +43,7 @@ from sigma.rule import SigmaRule
 
 from warden.canonical import sha256_hex
 from warden.datasets import sha256_of
-from warden.detection.alert_builder import run_detection
+from warden.detection.alert_builder import AlertStaging, run_detection
 from warden.detection.families import load_families
 from warden.detection.sigma_runner import compile_rule, load_rules
 from warden.eval.bench_v2.context import BenchContext, assert_inside_bench
@@ -84,6 +88,7 @@ from warden.models.bench_v2 import (
     MemberRule,
     SourceFile,
     SplitV2,
+    SuiteAlertLabel,
 )
 from warden.models.config_models import ProvenanceConfig
 from warden.models.detection import DetectionRun
@@ -101,6 +106,7 @@ _REAL_WEB_OUTPUTS = (
     "alert_counts.json",
 )
 _ALERT_BATCH = 1000
+_LOOKUP = 500  # bound parameters per query
 _ROLE_LABELS: dict[str, BinaryLabel] = {"attack": "attack", "benign": "benign"}  # never "mixed"
 _CHANNEL = re.compile(r"\bChannel\s*(?:=\s*'([^']*)'|IN\s*\(([^)]*)\))")
 _TECHNIQUE = re.compile(r"attack\.(t\d{4}(?:\.\d{3})?)")
@@ -449,6 +455,11 @@ def _extracted_members(
     return [found[name] for name in sorted(found)]
 
 
+def _suite_row(row: SuiteAlertLabel) -> str:
+    """ASCII JSON: the group is external text and must not be able to break a line."""
+    return json.dumps(row.model_dump(exclude_unset=True))
+
+
 def _ingest_real_alerts(ctx: BenchContext, config: BenchV2Config) -> list[FileParse]:
     labels_file = _output(ctx, "alert_labels.jsonl")
     labels_file.unlink(missing_ok=True)
@@ -478,9 +489,10 @@ def _ingest_real_alerts(ctx: BenchContext, config: BenchV2Config) -> list[FilePa
         event, alert = to_event_and_alert(record, index, vocab, source_sha256=digest)
         events.append(event)
         alerts.append(alert)
-        # ASCII JSON: the group is external text and must not be able to break a line.
-        row = {"alert_id": alert.alert_id, "label": record_label(record)}
-        rows.append(json.dumps(row | {"group": record_group(record)}))
+        row = SuiteAlertLabel(
+            alert_id=alert.alert_id, label=record_label(record), group=record_group(record)
+        )
+        rows.append(_suite_row(row))
         if len(events) == _ALERT_BATCH:
             store.insert_events(events)
             events = []
@@ -681,33 +693,63 @@ def _label_real_web(
     return total
 
 
-def _write_real_web_labels(ctx: BenchContext, alerts: list[Alert]) -> None:
-    """Attack or ambiguous from the event labels; otherwise "unlabelled", never benign."""
-    wanted = {e for a in alerts for e in (*a.trigger_event_ids, *a.context_event_ids)}
-    attack: dict[str, list[str]] = {}
-    with _output(ctx, "event_labels.jsonl").open(encoding="utf-8") as handle:
-        for line in handle:
-            event = EventLabel.model_validate_json(line)
-            if event.event_id in wanted:
-                attack[event.event_id] = event.labels
-    rows: list[str] = []
-    by_rule: Counter[tuple[str, str]] = Counter()
-    by_day: Counter[tuple[str, str]] = Counter()
-    for alert in alerts:
-        found, steps = label_alert(alert, attack)
-        label = "unlabelled" if found == "benign" else found
-        # The split group is the organisation: the top folder of the event's source file.
-        organisation = alert.trigger_event_ids[0].split("/", 1)[0]
-        row = {"alert_id": alert.alert_id, "label": label, "group": organisation}
-        rows.append(json.dumps(row | {"attack_steps": steps}))
-        by_rule[alert.rule_id, label] += 1
-        by_day[alert.first_seen.date().isoformat(), label] += 1
-    _write_rows(_output(ctx, "alert_labels.jsonl"), rows)
-    counts = {
-        name: [[*key, n] for key, n in sorted(table.items())]
-        for name, table in (("rule_label", by_rule), ("day_label", by_day))
-    }
-    _write_rows(_output(ctx, "alert_counts.json"), [json.dumps(counts, indent=1)])
+class _RealWebLabels:
+    """``alert_labels.jsonl`` of real_web, built from alerts a batch at a time.
+
+    Attack or ambiguous from the event labels; otherwise "unlabelled", never benign. The labelled
+    events can be millions, so they are looked up in a temporary database on disk.
+    """
+
+    def __init__(self, ctx: BenchContext) -> None:
+        self._ctx = ctx
+        self._rows: list[tuple[tuple[datetime, str, str], str]] = []  # alert order, line
+        self._by_rule: Counter[tuple[str, str]] = Counter()
+        self._by_day: Counter[tuple[str, str]] = Counter()
+        path = _output(ctx, "event_labels.jsonl")
+        self._db = sqlite3.connect("")  # temporary, deleted on close
+        self._db.execute("CREATE TABLE attack (event_id TEXT PRIMARY KEY, labels TEXT)")
+        with path.open(encoding="utf-8") as handle, self._db:
+            events = map(EventLabel.model_validate_json, handle)
+            self._db.executemany(
+                "INSERT OR REPLACE INTO attack VALUES (?, ?)",
+                ((event.event_id, json.dumps(event.labels)) for event in events),
+            )
+
+    def close(self) -> None:
+        self._db.close()
+
+    def _attack(self, alert: Alert) -> dict[str, list[str]]:
+        found: dict[str, list[str]] = {}
+        wanted = (*alert.trigger_event_ids, *alert.context_event_ids)
+        for chunk in batched(wanted, _LOOKUP):
+            marks = ", ".join("?" for _ in chunk)
+            query = f"SELECT event_id, labels FROM attack WHERE event_id IN ({marks})"  # noqa: S608
+            for event_id, labels in self._db.execute(query, chunk):
+                found[event_id] = json.loads(labels)
+        return found
+
+    def add(self, alerts: Sequence[Alert]) -> None:
+        for alert in alerts:
+            found, steps = label_alert(alert, self._attack(alert))
+            # The split group is the organisation: the top folder of the event's source file.
+            row = SuiteAlertLabel(
+                alert_id=alert.alert_id,
+                label="unlabelled" if found == "benign" else found,
+                group=alert.trigger_event_ids[0].split("/", 1)[0],
+                attack_steps=steps,
+            )
+            order = (alert.first_seen, alert.rule_id, alert.host)
+            self._rows.append((order, _suite_row(row)))
+            self._by_rule[alert.rule_id, row.label] += 1
+            self._by_day[alert.first_seen.date().isoformat(), row.label] += 1
+
+    def write(self) -> None:
+        _write_rows(_output(self._ctx, "alert_labels.jsonl"), (r for _, r in sorted(self._rows)))
+        counts = {
+            name: [[*key, n] for key, n in sorted(table.items())]
+            for name, table in (("rule_label", self._by_rule), ("day_label", self._by_day))
+        }
+        _write_rows(_output(self._ctx, "alert_counts.json"), [json.dumps(counts, indent=1)])
 
 
 def label_alerts(alerts: Iterable[Alert], sources: dict[str, SourceFile]) -> list[AlertLabel]:
@@ -753,8 +795,7 @@ def _source_files(ctx: BenchContext) -> dict[str, SourceFile]:
     return {row.source_file: row for row in rows}
 
 
-def _write_alert_labels(ctx: BenchContext, alerts: list[Alert]) -> None:
-    labels = label_alerts(alerts, _source_files(ctx))
+def _write_alert_labels(ctx: BenchContext, labels: list[AlertLabel]) -> None:
     _write_rows(_output(ctx, "alert_labels.jsonl"), (row.model_dump_json() for row in labels))
     by_source = Counter((a, row.label, str(row.split)) for row in labels for a in row.archives)
     by_rule = Counter((row.rule_id, row.label, str(row.split)) for row in labels)
@@ -884,17 +925,32 @@ def detect_suite(ctx: BenchContext) -> DetectionRun:
     stored = store.count()
     if stored != expected:
         raise BuildError(f"the store holds {stored} events, ingest wrote {expected}")
-    run = run_detection(
-        store,
-        load_rules(ctx.paths.config / "sigma"),
-        families=load_families(ctx.paths.config / "alert_families.yaml"),
-    )
-    # store_alerts only adds and updates, so alerts of a removed or changed rule would stay.
-    with store.connect() as db:
-        db.execute("DELETE FROM alerts")
-    store.store_alerts(run.alerts)
-    if windows:
-        _write_alert_labels(ctx, run.alerts)
-    if real_web:
-        _write_real_web_labels(ctx, run.alerts)
-    return run
+    rules = load_rules(ctx.paths.config / "sigma")
+    families = load_families(ctx.paths.config / "alert_families.yaml")
+    sources = _source_files(ctx) if windows else {}
+    windows_rows: list[tuple[tuple[datetime, str, str], AlertLabel]] = []
+    web = _RealWebLabels(ctx) if real_web else None
+    try:
+        with AlertStaging() as staged:
+
+            def take(batch: list[Alert]) -> None:
+                staged.add(batch)
+                if web is not None:
+                    web.add(batch)
+                if windows:
+                    windows_rows.extend(
+                        ((a.first_seen, a.rule_id, a.host), row)
+                        for a, row in zip(batch, label_alerts(batch, sources), strict=True)
+                    )
+
+            run = run_detection(store, rules, families=families, sink=take)
+            # Replaces every alert, so those of a removed or changed rule do not stay.
+            alerts = staged.replace(store)
+        if windows:
+            _write_alert_labels(ctx, [row for _, row in sorted(windows_rows, key=lambda r: r[0])])
+        if web is not None:
+            web.write()
+    finally:
+        if web is not None:
+            web.close()
+    return run.model_copy(update={"alerts": alerts})

@@ -5,20 +5,39 @@ from __future__ import annotations
 import operator
 from typing import Annotated, Literal, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializeAsAny,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+)
 
 from warden.models.actions import ActionResult, Approval
+from warden.models.agents_v2 import Challenge, ClaimMenu, Judgement, Proposal
 from warden.models.alerts import Alert
 from warden.models.events import FieldValue, NormalizedEvent
 from warden.models.evidence import EvidenceItem, KBChunk
+from warden.models.facts import FactItem
 from warden.models.field_analysis import FieldAnalysis
 from warden.models.gate import GateDecision, VerificationReport
 from warden.models.security import TaintReport
 from warden.models.verdict import BehaviorAssessment, Verdict
 
+# The most LLM calls one alert may cost on the v2 path (ARCHITECTURE §17.6).
+MAX_LLM_CALLS = 5
+
+# Left out of a serialised RunConfig while at their defaults (see RunConfig).
+_V2_DEFAULTS: dict[str, object] = {"agent_design": "v1", "agent_mode": "blind", "cascade": False}
+
 
 class RunConfig(BaseModel):
-    """Which configuration produced a run. Recorded in every ledger entry."""
+    """Which configuration produced a run. Recorded in every ledger entry.
+
+    The v2 settings are left out while at their defaults: node digests hash the run config, so a
+    case recorded before they existed still replays to the same hashes.
+    """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -29,6 +48,17 @@ class RunConfig(BaseModel):
     use_gate: bool = True
     cassette_mode: Literal["live", "record", "replay", "replay_or_live"] = "replay_or_live"
     policy_sha256: str | None = None
+    agent_design: Literal["v1", "v2"] = "v1"
+    agent_mode: Literal["blind", "informed"] = "blind"
+    cascade: bool = False  # recorded only; nothing in the graph reads it yet
+
+    @model_serializer(mode="wrap")
+    def _omit_v2_defaults(self, handler: SerializerFunctionWrapHandler) -> dict[str, object]:
+        data: dict[str, object] = handler(self)
+        for name, default in _V2_DEFAULTS.items():
+            if data.get(name) == default:
+                data.pop(name)
+        return data
 
 
 class NodeError(BaseModel):
@@ -131,4 +161,13 @@ class TriageState(TypedDict, total=False):
     executed_actions: list[ActionResult]
     report_path: str
     errors: Annotated[list[NodeError], operator.add]
+    # The v2 path only. None has a reducer, so a v1 run never holds these keys.
+    facts: list[FactItem]
+    claim_menu: ClaimMenu
+    proposal: Proposal
+    challenge: Challenge
+    judgement: Judgement
+    llm_calls: int  # LLM calls made for this alert so far
+    extra_round: bool  # the one extra gather round has been used
+    rejudge: bool  # that round added options, so the judge runs again
     timings: Annotated[dict[str, float], _merge_timings]

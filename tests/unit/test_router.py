@@ -20,7 +20,7 @@ from warden.governance.audit_ledger import AuditLedger
 from warden.llm.budget import Budget
 from warden.llm.cassette import Cassette, request_key
 from warden.llm.providers import load_models_config
-from warden.llm.router import LLMRouter, NeedsHuman, ProviderError
+from warden.llm.router import IdenticalResend, LLMRouter, NeedsHuman, ProviderError
 from warden.models.config_models import ModelRoute, ModelsConfig
 from warden.models.evidence import EvidenceRef, KBRef
 from warden.models.field_analysis import BehaviorTag
@@ -491,3 +491,78 @@ def test_ollama_connection_failure_on_every_attempt_needs_a_human(tmp_path: Path
             "field_analyst", MESSAGES, RealVerdict, case_id="C-1", template_sha256=TEMPLATE_SHA
         )
     assert invoker.calls == ["ollama/llama3.2:3b-instruct-q4_K_M"] * 3
+
+
+# ------------------------------------------------ retries that revise the request (TASKS V4.6)
+
+
+class _Recorder:
+    """Keeps the messages of every call and plays the replies in order."""
+
+    def __init__(self, *replies: str) -> None:
+        self.replies = list(replies)
+        self.sent: list[list[dict[str, str]]] = []
+
+    def __call__(
+        self, route: ModelRoute, messages: Sequence[Mapping[str, str]], schema: type[BaseModel]
+    ) -> tuple[str, int]:
+        self.sent.append([dict(message) for message in messages])
+        return self.replies.pop(0), 1
+
+
+def _revised_call(router: LLMRouter, **kwargs: Any) -> Any:
+    return router.structured(
+        "field_analyst",
+        MESSAGES,
+        Verdict,
+        case_id="C-1",
+        template_sha256=TEMPLATE_SHA,
+        **kwargs,
+    )
+
+
+def test_a_retry_sends_the_revised_messages_built_from_the_failures(tmp_path: Path) -> None:
+    invoker = _Recorder("not json", MALICIOUS)
+    router = _router(tmp_path, _models([PRIMARY]), invoker)
+    seen: list[list[str]] = []
+
+    def revise(failures: list[str]) -> list[dict[str, str]]:
+        seen.append(failures)
+        return [{"role": "user", "content": "classify this; fix: " + ",".join(failures)}]
+
+    _, meta = _revised_call(router, revise=revise)
+
+    assert meta.attempt == 1
+    assert seen == [["schema"]]
+    assert invoker.sent[0] == list(MESSAGES)
+    assert invoker.sent[1] == [{"role": "user", "content": "classify this; fix: schema"}]
+
+
+def test_a_byte_identical_resend_raises(tmp_path: Path) -> None:
+    invoker = _Recorder("not json", MALICIOUS)
+    router = _router(tmp_path, _models([PRIMARY]), invoker)
+
+    with pytest.raises(IdenticalResend):
+        _revised_call(router, revise=lambda failures: list(MESSAGES))
+    assert len(invoker.sent) == 1
+    assert issubclass(IdenticalResend, NeedsHuman)
+
+
+def test_max_attempts_limits_the_calls(tmp_path: Path) -> None:
+    invoker = _Recorder("not json", MALICIOUS)
+    router = _router(tmp_path, _models([PRIMARY]), invoker)
+
+    with pytest.raises(NeedsHuman, match="rejected 1 times"):
+        _revised_call(router, max_attempts=1)
+    assert len(invoker.sent) == 1
+
+
+def test_has_role_says_whether_a_chain_is_configured(tmp_path: Path) -> None:
+    models = _models([PRIMARY])
+    without = models.model_copy(
+        update={"roles": {k: v for k, v in models.roles.items() if k != "judge"}}
+    )
+    router = _router(tmp_path, without, _Recorder())
+
+    assert router.has_role("field_analyst")
+    assert not router.has_role("judge")

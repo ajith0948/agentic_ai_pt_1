@@ -570,7 +570,16 @@ def test_the_shipped_polarity_file_is_conservative() -> None:
         for name, entries in names.items()
         if Polarity.supports_benign not in entries.values()
     }
-    assert values == {("process", "flags"), ("web", "uri_classes")}
+    assert values == {
+        ("process", "flags"),
+        ("web", "uri_classes"),
+        ("http", "payload_classes"),
+        ("http", "sensitive_content_returned"),
+    }
+    # Applications send plain SQL, serialized data and base64 in requests.
+    assert not {"sql_injection", "serialized_object", "encoded_blob"} & set(
+        table.polarity["http"]["payload_classes"]
+    )
     assert sum(len(names) for names in table.polarity.values()) == len(values)
 
 
