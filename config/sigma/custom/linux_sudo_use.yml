@@ -1,0 +1,17 @@
+# Origin: Wazuh 5402 and 5407 (successful sudo executed).
+title: Sudo command executed
+id: 2b1f6d0e-5c3a-4f7b-9a2e-1d8c4b6a9f03
+status: experimental
+description: Sudo command executed. A routine-activity rule, as a SIEM ships it.
+tags:
+    - attack.privilege-escalation
+    - attack.t1548.003
+logsource:
+    product: linux
+    service: sudo
+detection:
+    selection:
+        session_kind: 'sudo'
+        session_action: 'command'
+    condition: selection
+level: informational

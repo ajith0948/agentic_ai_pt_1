@@ -224,6 +224,18 @@ def test_every_line_parses_through_the_real_loaders(
     assert record_count == sum(len(s.events) for s in bench.scenarios)
 
 
+# V1.5 added rules that fire on routine activity, as a SIEM's do. The scenarios were designed before
+# them, so their alerts are listed here: every alert is still accounted for.
+ROUTINE_ALERTS = {
+    "G09_backup_key_login": ["SSH login succeeded"],
+    "B14_ssh_admin_mistyped_password": ["SSH login succeeded"],
+    "M10_ssh_bruteforce_then_login": [
+        "SSH login succeeded",
+        "SSH login succeeded after 5 or more failures from one source in 4 minutes",
+    ],
+}
+
+
 @pytest.mark.slow
 def test_real_rules_fire_exactly_where_each_scenario_was_designed_to(
     bench: SyntheticBenchmark, detection: tuple[Any, int, int]
@@ -236,9 +248,8 @@ def test_real_rules_fire_exactly_where_each_scenario_was_designed_to(
         assert len(scenario_ids) == 1, (alert.rule_title, scenario_ids)  # no cross-scenario alert
         fired[scenario_ids.pop()][alert.rule_title] += 1
     for scenario in bench.scenarios:
-        assert sorted(fired[scenario.scenario_id]) == sorted(scenario.expected_rules), (
-            scenario.scenario_id
-        )
+        expected = [*scenario.expected_rules, *ROUTINE_ALERTS.get(scenario.scenario_id, [])]
+        assert sorted(fired[scenario.scenario_id]) == sorted(expected), scenario.scenario_id
         # one alert per rule per scenario: (rule, host, bucket) grouping, no accidental splits
         assert set(fired[scenario.scenario_id].values()) <= {1}, scenario.scenario_id
 

@@ -213,7 +213,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   3. Run the three commands for `ait_rm`, then for `ait_santos`. For `ait_santos` look only at counts and parse rates. Do not read its alerts or logs.
 - **Done when** the tests pass; for both suites `ingest` prints the parse table, `detect` reports the alert count, and `label` reports the measured numbers: 7,695 labelled access events for `ait_rm` and 7,794 for `ait_santos`, plus the labelled `auth.log` lines that the loader turns into events (at most 8 and 12). Access-log line totals must be 103,337 and 210,121. Any file under 95% parse rate is named in the status note.
 
-### [ ] V1.5 — Generic detection content for web and auth logs
+### [x] V1.5 — Generic detection content for web and auth logs
+> Status: done 2026-12-22. `tests/unit/test_custom_detectors.py` and `test_sigma_runner.py`: 40 passed. Full suite: 2048 passed and 1 failed on the pinned KB chunk count (1,064, now 1,073); the pin was updated and that file rerun: 13 passed. `ait_rm`: 67 rules, 245 alerts: 5 attack, 239 benign over 6 rules, 1 ambiguous (target: 150 over 5). Every step named in Done when is covered; `webshell_upload` and the `sudo` escalation only by informational rules. Miss: `su` to a non-root user (`attacker_change_user`), recorded, no rule written. Thresholds were fixed before the first count and not changed. 179 of the 239 benign alerts come from admin-path access. 7 of 13 `webserver_generic` rules are keyword rules the SQLite backend cannot run. Details: `docs/bench_v2_counts.md`. Follow-ups: `scripts/report_synthetic_bench.py` compares with `expected_rules` and will list the new routine alerts of G09, B14 and M10; the KB index on disk does not yet hold the 9 new rules (a new build has 1,073 chunks, was 1,064).
+
 - **Model** Opus 5.5 · **Req** FR-BEN-09, FR-DET-01 · **Depends** V1.4
 - **Files** modify `config/sigma/curated.txt`, `config/sigma/rules/**` (through `scripts/curate_sigma.py`), `config/alert_families.yaml`, `src/warden/detection/custom_detectors.py`, `tests/unit/test_custom_detectors.py`, `docs/bench_v2_counts.md` (create)
 - **Do**

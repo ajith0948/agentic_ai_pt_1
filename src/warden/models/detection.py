@@ -49,6 +49,13 @@ class ThresholdDetector(BaseModel):
 
     ``where`` keeps only events whose projection column holds one of the listed values. ``key`` is
     the projection column that groups events, such as the source address.
+
+    ``contains`` also requires each listed column to hold one of the substrings, ignoring case.
+    ``followed_by`` turns the rule into a sequence: at least ``threshold`` ``where`` events, then,
+    within the window, one event of the same key that matches ``followed_by``.
+
+    ``skip_missing_key`` leaves a matching event without ``key`` out of the count and logs how many,
+    so the others are still counted. Without it such an event makes the rule report an error.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -60,6 +67,9 @@ class ThresholdDetector(BaseModel):
     family: str
     source: Literal["evtx", "json", "apache", "ssh"]
     where: dict[str, list[str]]
+    contains: dict[str, list[str]] = Field(default_factory=dict)
+    followed_by: dict[str, list[str]] = Field(default_factory=dict)
+    skip_missing_key: bool = False
     key: str
     threshold: int = Field(ge=1)
     window_seconds: int = Field(gt=0)

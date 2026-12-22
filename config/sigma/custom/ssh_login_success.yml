@@ -1,0 +1,16 @@
+# Origin: Wazuh 5715 (sshd: authentication success).
+title: SSH login succeeded
+id: 2b1f6d0e-5c3a-4f7b-9a2e-1d8c4b6a9f01
+status: experimental
+description: SSH login succeeded. A routine-activity rule, as a SIEM ships it.
+tags:
+    - attack.initial-access
+    - attack.t1078
+logsource:
+    product: linux
+    service: sshd
+detection:
+    selection:
+        auth_result: 'success'
+    condition: selection
+level: informational

@@ -65,9 +65,20 @@ persistence rules/windows/file/file_event/file_event_win_powershell_startup_shor
 web_attack rules/web/webserver_generic/web_path_traversal_exploitation_attempt.yml
 web_attack rules/web/webserver_generic/web_webshell_regeorg.yml
 web_attack rules/web/webserver_generic/web_susp_useragents.yml
+# V1.5: every webserver_generic rule that compiles (the rest are keyword rules). Origin of each
+# SigmaHQ rule is its own id; each custom rule names its origin in its first line.
+web_attack rules/web/webserver_generic/web_f5_tm_utility_bash_api_request.yml
+web_attack rules/web/webserver_generic/web_iis_tilt_shortname_scan.yml
+web_attack rules/web/webserver_generic/web_susp_windows_path_uri.yml
+web_attack custom/web_uploads_script.yml
+web_attack custom/web_admin_path.yml
 
 # --- auth_brute_force (SSH and Windows logon failures) ---
 auth_brute_force custom/ssh_failed_password.yml
+auth_brute_force custom/ssh_login_success.yml
+auth_brute_force custom/linux_su_root.yml
+auth_brute_force custom/linux_sudo_use.yml
+auth_brute_force custom/linux_sudo_shell.yml
 auth_brute_force rules/windows/builtin/security/account_management/win_security_susp_failed_logon_source.yml
 auth_brute_force rules/windows/builtin/security/win_security_susp_failed_logon_reasons.yml
 auth_brute_force rules/windows/process_creation/proc_creation_win_dsacls_password_spray.yml

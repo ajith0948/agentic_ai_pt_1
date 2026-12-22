@@ -1,0 +1,18 @@
+# Origin: Wazuh 5303 (user successfully changed UID to root).
+title: Successful su to root
+id: 2b1f6d0e-5c3a-4f7b-9a2e-1d8c4b6a9f02
+status: experimental
+description: Successful su to root. A routine-activity rule, as a SIEM ships it.
+tags:
+    - attack.privilege-escalation
+    - attack.t1548.003
+logsource:
+    product: linux
+    service: auth
+detection:
+    selection:
+        session_kind: 'su'
+        session_action: 'opened'
+        target_user: 'root'
+    condition: selection
+level: low

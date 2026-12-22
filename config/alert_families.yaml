@@ -53,8 +53,17 @@ families:
   - 7745c2ea-24a5-4290-b680-04359cb84b35
   - 2ea44a60-cfda-11ea-87d0-0242ac130003
   - 19aa4f58-94ca-45ff-bc34-92e533c0994a
+  - 85254a62-22be-4239-b79c-2ec17e566c37
+  - 7cb02516-6d95-4ffc-8eee-162075e111ac
+  - 9f6a34b4-2688-4eb7-a7f5-e39fef573d0e
+  - 2b1f6d0e-5c3a-4f7b-9a2e-1d8c4b6a9f05
+  - 2b1f6d0e-5c3a-4f7b-9a2e-1d8c4b6a9f06
   auth_brute_force:
   - 7f3c2a1e-9b4d-4e8a-8c1f-2d6b5a9e0c31
+  - 2b1f6d0e-5c3a-4f7b-9a2e-1d8c4b6a9f01
+  - 2b1f6d0e-5c3a-4f7b-9a2e-1d8c4b6a9f02
+  - 2b1f6d0e-5c3a-4f7b-9a2e-1d8c4b6a9f03
+  - 2b1f6d0e-5c3a-4f7b-9a2e-1d8c4b6a9f04
   - f88e112a-21aa-44bd-9b01-6ee2a2bbbed1
   - 9eb99343-d336-4020-a3cd-67f3819e68ee
   - bac9fb54-2da7-44e9-988f-11e9a5edbc0c

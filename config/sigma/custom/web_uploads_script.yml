@@ -1,0 +1,27 @@
+# Origin: common practice, no single source (web shell hunting under upload directories).
+title: Script requested under an uploads path
+id: 2b1f6d0e-5c3a-4f7b-9a2e-1d8c4b6a9f05
+status: experimental
+description: Script requested under an uploads path. A routine-activity rule, as a SIEM ships it.
+tags:
+    - attack.persistence
+    - attack.t1505.003
+logsource:
+    category: webserver
+detection:
+    uploads:
+        cs-uri-stem|contains: '/uploads/'
+    script:
+        cs-uri-stem|endswith:
+            - '.php'
+            - '.phtml'
+            - '.phar'
+            - '.asp'
+            - '.aspx'
+            - '.jsp'
+            - '.cgi'
+            - '.pl'
+            - '.py'
+            - '.sh'
+    condition: uploads and script
+level: medium

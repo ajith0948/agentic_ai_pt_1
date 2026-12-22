@@ -1,0 +1,19 @@
+# Origin: common practice, no single source.
+title: Administration path accessed
+id: 2b1f6d0e-5c3a-4f7b-9a2e-1d8c4b6a9f06
+status: experimental
+description: Administration path accessed. A routine-activity rule, as a SIEM ships it.
+tags:
+    - attack.reconnaissance
+    - attack.t1595
+logsource:
+    category: webserver
+detection:
+    selection:
+        cs-uri-stem|contains:
+            - '/admin'
+            - '/wp-admin'
+            - '/phpmyadmin'
+            - '/manager/html'
+    condition: selection
+level: informational

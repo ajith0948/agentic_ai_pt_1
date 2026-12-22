@@ -1,0 +1,37 @@
+# Origin: common practice, no single source.
+title: Sudo to a shell
+id: 2b1f6d0e-5c3a-4f7b-9a2e-1d8c4b6a9f04
+status: experimental
+description: Sudo to a shell. A routine-activity rule, as a SIEM ships it.
+tags:
+    - attack.privilege-escalation
+    - attack.t1548.003
+logsource:
+    product: linux
+    service: sudo
+detection:
+    selection:
+        session_kind: 'sudo'
+        session_action: 'command'
+    bare:
+        sudo_command|endswith:
+            - '/sh'
+            - '/bash'
+            - '/dash'
+            - '/zsh'
+            - '/ksh'
+            - '/csh'
+            - '/fish'
+            - '/bin/su'
+    with_arguments:
+        sudo_command|contains:
+            - '/sh '
+            - '/bash '
+            - '/dash '
+            - '/zsh '
+            - '/ksh '
+            - '/csh '
+            - '/fish '
+            - '/bin/su '
+    condition: selection and (bare or with_arguments)
+level: low
