@@ -1,0 +1,284 @@
+"""Own-environment shadow run (TASKS V1.8, FR-RWD-07)."""
+
+from __future__ import annotations
+
+import csv
+import gzip
+import os
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from typer.testing import CliRunner
+
+from warden.cli import app
+from warden.eval.shadow import (
+    SHEET_COLUMNS,
+    ShadowError,
+    neutralise,
+    run_shadow,
+    score_shadow,
+    stratified_sample,
+)
+from warden.models.alerts import Alert
+from warden.paths import get_paths
+
+SECRET = "zz-raw-marker"
+
+
+def _auth_log(path: Path, *, buckets: int = 4, host: str = "web01") -> None:
+    """Per bucket: 12 failed logins and a success, which gives a medium and a high alert."""
+    lines = []
+    for bucket in range(buckets):
+        start = datetime(2026, 3, 1, 10, 0, 1) + timedelta(minutes=20 * bucket)
+        for i in range(12):
+            ts = (start + timedelta(seconds=i)).strftime("%b %d %H:%M:%S")
+            lines.append(
+                f"{ts} {host} sshd[1]: Failed password for {SECRET} from 203.0.113.9 port 1 ssh2"
+            )
+        ts = (start + timedelta(seconds=30)).strftime("%b %d %H:%M:%S")
+        lines.append(
+            f"{ts} {host} sshd[1]: Accepted password for {SECRET} from 203.0.113.9 port 1 ssh2"
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    stamp = datetime(2025, 6, 1, tzinfo=UTC).timestamp()
+    os.utime(path, (stamp, stamp))
+
+
+@pytest.fixture
+def logs(tmp_path: Path) -> Path:
+    root = tmp_path / "logs"
+    _auth_log(root / "auth.log")
+    return root
+
+
+def _rows(path: Path) -> list[dict[str, str]]:
+    with path.open(encoding="utf-8-sig", newline="") as handle:
+        return list(csv.DictReader(handle))
+
+
+def _filled(source: Path, target: Path, labels: list[str]) -> Path:
+    rows = _rows(source)
+    assert len(rows) == len(labels)
+    for row, label in zip(rows, labels, strict=True):
+        row["reviewer_label"] = label
+    with target.open("w", encoding="utf-8", newline="") as handle:
+        writer = csv.DictWriter(handle, fieldnames=SHEET_COLUMNS)
+        writer.writeheader()
+        writer.writerows(rows)
+    return target
+
+
+def _files(root: Path) -> set[Path]:
+    return {p for p in root.rglob("*") if p.is_file()}
+
+
+# --- run ------------------------------------------------------------------------------------
+
+
+def test_run_writes_a_stratified_sheet_inside_the_run_directory(
+    tmp_data_dir: Path, tmp_path: Path, logs: Path
+) -> None:
+    before = _files(tmp_path)
+    report = run_shadow(logs, sample=4, seed=0)
+
+    run_dir = tmp_data_dir.resolve() / "shadow" / report.run_id
+    assert report.run_dir == run_dir
+    assert report.sheet_path == run_dir / "review_sheet.csv"
+    assert all(path.is_relative_to(run_dir) for path in _files(tmp_path) - before)
+    assert get_paths().data == tmp_data_dir.resolve()
+    assert "WARDEN_DATA_DIR" in os.environ
+
+    rows = _rows(report.sheet_path)
+    assert list(rows[0]) == list(SHEET_COLUMNS)
+    assert len(rows) == 4
+    assert {row["level"] for row in rows} == set(report.alerts_by_level) >= {"medium", "high"}
+    assert [row["alert_id"] for row in rows] == report.sampled_ids
+    assert all(row["reviewer_label"] == "" and row["note"] == "" for row in rows)
+    assert SECRET not in report.sheet_path.read_text(encoding="utf-8-sig")
+    assert "203.0.113.9" not in report.sheet_path.read_text(encoding="utf-8-sig")
+    assert "src_ip" in rows[0]["summary"]
+    assert any("modification date" in note and "2025" in note for note in report.notes)
+    assert rows[0]["first_seen"].startswith("2025-")
+
+
+def test_run_is_deterministic_for_a_seed(tmp_data_dir: Path, logs: Path) -> None:
+    first = run_shadow(logs, sample=3, seed=7)
+    second = run_shadow(logs, sample=3, seed=7)
+    assert first.run_id != second.run_id
+    assert first.sampled_ids == second.sampled_ids
+
+
+def test_unknown_and_unreadable_files_are_listed(tmp_data_dir: Path, logs: Path) -> None:
+    (logs / "notes.txt").write_text("hello", encoding="utf-8")
+    (logs / "broken.evtx").write_bytes(b"")
+    (logs / "web").mkdir()
+    line = '203.0.113.5 - - [03/Oct/2026:12:00:01 +0000] "GET / HTTP/1.1" 200 1 "-" "x"\n'
+    (logs / "web" / "access.log.2.gz").write_bytes(gzip.compress(line.encode()))
+    files = {f.name: f for f in run_shadow(logs).files}
+    assert files["notes.txt"].status == "skipped"
+    assert files["broken.evtx"].status == "failed"
+    assert files["web/access.log.2.gz"].status == "loaded"
+    assert files["web/access.log.2.gz"].records == 1
+    assert files["auth.log"].records == 52
+
+
+def test_links_leading_outside_the_logs_directory_are_not_followed(
+    tmp_data_dir: Path, tmp_path: Path, logs: Path
+) -> None:
+    outside = tmp_path / "outside"
+    _auth_log(outside / "auth.log", host="elsewhere")
+    link = logs / "linked"
+    if sys.platform == "win32":
+        import _winapi
+
+        _winapi.CreateJunction(str(outside), str(link))
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+    report = run_shadow(logs)
+    files = {f.name: f for f in report.files}
+    assert files["linked"].status == "skipped"
+    assert "outside" in str(files["linked"].reason)
+    assert report.events == 52
+
+
+def test_run_refuses_a_bad_input(tmp_data_dir: Path, tmp_path: Path, logs: Path) -> None:
+    with pytest.raises(ShadowError):
+        run_shadow(tmp_path / "missing")
+    with pytest.raises(ShadowError):
+        run_shadow(logs, sample=0)
+    tmp_data_dir.mkdir(exist_ok=True)
+    with pytest.raises(ShadowError):
+        run_shadow(tmp_path)  # holds the shadow root, so a run would read its own output
+
+
+@pytest.mark.parametrize("value", ["=1+1", "+1", "-1", "@SUM(A1)", "\tx", "\rx"])
+def test_formula_cells_are_neutralised(value: str) -> None:
+    assert neutralise(value) == "'" + value
+    assert neutralise("host-1") == "host-1"
+
+
+def test_a_formula_host_name_is_neutralised_in_the_sheet(
+    tmp_data_dir: Path, tmp_path: Path
+) -> None:
+    root = tmp_path / "logs"
+    _auth_log(root / "auth.log", buckets=1, host="=cmd|calc")
+    rows = _rows(run_shadow(root).sheet_path)
+    assert {row["host"] for row in rows} == {"'=cmd|calc"}
+
+
+# --- sampling -------------------------------------------------------------------------------
+
+
+def _alert(index: int, level: str) -> Alert:
+    ts = datetime(2026, 1, 1, tzinfo=UTC) + timedelta(minutes=index)
+    return Alert.model_validate(
+        {
+            "alert_id": f"{level}-{index:03d}",
+            "rule_id": "r",
+            "rule_title": "t",
+            "rule_level": level,
+            "rule_tags": [],
+            "family": "f",
+            "host": "h",
+            "first_seen": ts,
+            "last_seen": ts,
+            "trigger_event_ids": [],
+            "context_event_ids": [],
+        }
+    )
+
+
+def test_a_rare_level_is_never_dropped() -> None:
+    alerts = [_alert(i, "low") for i in range(500)]
+    alerts += [_alert(1, "critical"), _alert(2, "high")]
+    picked = stratified_sample(alerts, sample=10, seed=3)
+    assert len(picked) == 10
+    assert {a.rule_level for a in picked} == {"low", "high", "critical"}
+    assert picked == stratified_sample(list(reversed(alerts)), sample=10, seed=3)
+    assert picked != stratified_sample(alerts, sample=10, seed=4)
+    assert len(stratified_sample(alerts, sample=1000, seed=0)) == 502
+    assert [a.rule_level for a in stratified_sample(alerts, sample=1, seed=0)] == ["critical"]
+
+
+# --- score ----------------------------------------------------------------------------------
+
+
+def test_identical_sheets_give_kappa_one_and_unsure_rows_are_ignored(
+    tmp_data_dir: Path, tmp_path: Path, logs: Path
+) -> None:
+    report = run_shadow(logs, sample=4)
+    labels = ["attack", "benign", "attack", "unsure"]
+    a = _filled(report.sheet_path, tmp_path / "a.csv", labels)
+    score = score_shadow(report.run_id, a, a)
+    assert (score.kappa, score.kappa_reason) == (1.0, None)
+    assert (score.n_rows, score.n_unsure, score.n_compared, score.n_agreed) == (4, 1, 3, 3)
+    [rules] = score.accuracy
+    assert (rules.method, rules.n, rules.correct) == ("rules", 3, 2)
+
+    b = _filled(report.sheet_path, tmp_path / "b.csv", ["benign", "benign", "unsure", "attack"])
+    score = score_shadow(report.run_id, a, b)
+    assert (score.n_unsure, score.n_compared, score.n_agreed) == (2, 2, 1)
+    assert (score.accuracy[0].n, score.accuracy[0].accuracy) == (1, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("attack", "attack"), ("attack", "benign"), ("unsure", "unsure")],
+)
+def test_kappa_is_undefined_with_one_label_each(
+    tmp_data_dir: Path, tmp_path: Path, logs: Path, first: str, second: str
+) -> None:
+    report = run_shadow(logs, sample=3)
+    a = _filled(report.sheet_path, tmp_path / "a.csv", [first] * 3)
+    b = _filled(report.sheet_path, tmp_path / "b.csv", [second] * 3)
+    score = score_shadow(report.run_id, a, b)
+    assert score.kappa is None
+    assert score.kappa_reason
+
+
+def test_score_rejects_bad_sheets(tmp_data_dir: Path, tmp_path: Path, logs: Path) -> None:
+    report = run_shadow(logs, sample=3)
+    good = _filled(report.sheet_path, tmp_path / "good.csv", ["attack", "benign", "attack"])
+    lines = good.read_text(encoding="utf-8").splitlines(keepends=True)
+    bad = {
+        "missing row": "".join(lines[:-1]),
+        "duplicate row": "".join([*lines, lines[-1]]),
+        "foreign id": "".join(lines).replace(report.sampled_ids[0], "f" * 32),
+        "bad label": "".join(lines).replace("benign", "maybe"),
+        "blank label": "".join(lines).replace("benign", ""),
+        "no columns": "a,b\n1,2\n",
+    }
+    for name, text in bad.items():
+        path = tmp_path / "bad.csv"
+        path.write_text(text, encoding="utf-8")
+        with pytest.raises(ShadowError) as caught:
+            score_shadow(report.run_id, good, path)
+        assert str(caught.value), name
+
+
+@pytest.mark.parametrize(
+    "run_id", ["", ".", "..", "../x", "a/b", "a\\b", "C:\\x", "/etc", "a..b", "x\n"]
+)
+def test_score_rejects_an_unsafe_run_id(tmp_data_dir: Path, tmp_path: Path, run_id: str) -> None:
+    with pytest.raises(ShadowError, match="run id"):
+        score_shadow(run_id, tmp_path / "a.csv", tmp_path / "b.csv")
+
+
+def test_cli_run_and_score(tmp_data_dir: Path, tmp_path: Path, logs: Path) -> None:
+    runner = CliRunner()
+    result = runner.invoke(app, ["shadow", "run", "--logs", str(logs), "--sample", "3"])
+    assert result.exit_code == 0, result.output
+    [run_dir] = (tmp_data_dir / "shadow").iterdir()
+    sheet = _filled(run_dir / "review_sheet.csv", tmp_path / "a.csv", ["attack"] * 3)
+    result = runner.invoke(
+        app, ["shadow", "score", "--run", run_dir.name, "--a", str(sheet), "--b", str(sheet)]
+    )
+    assert result.exit_code == 0, result.output
+    assert "kappa: undefined" in result.output
+    result = runner.invoke(
+        app, ["shadow", "score", "--run", "../x", "--a", str(sheet), "--b", str(sheet)]
+    )
+    assert result.exit_code == 1

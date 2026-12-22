@@ -179,6 +179,11 @@ class WardenPaths:
         return self.data / "bench_v2"
 
     @property
+    def shadow_dir(self) -> Path:
+        """Parent of the own-environment shadow runs, private user data (ARCHITECTURE §17.9)."""
+        return self.data / "shadow"
+
+    @property
     def bench_manifest_file(self) -> Path:
         return self.bench_dir / "manifest.json"
 

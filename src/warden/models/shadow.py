@@ -1,0 +1,62 @@
+"""Own-environment shadow run and its two-reviewer score (ARCHITECTURE §17.9, FR-RWD-07)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ShadowFile(BaseModel):
+    """What happened to one entry of the logs directory. ``name`` is relative to it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    name: str
+    status: Literal["loaded", "skipped", "failed"]
+    kind: Literal["apache", "ssh", "evtx"] | None = None
+    reason: str | None = None  # set for skipped and failed
+    records: int = Field(default=0, ge=0)
+    malformed: int = Field(default=0, ge=0)
+    skipped_lines: int = Field(default=0, ge=0)
+
+
+class ShadowReport(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: str
+    run_dir: Path
+    sheet_path: Path
+    seed: int
+    sample: int = Field(ge=1)
+    files: list[ShadowFile]
+    events: int = Field(ge=0)
+    alerts: int = Field(ge=0)
+    alerts_by_level: dict[str, int]
+    sampled_by_level: dict[str, int]
+    sampled_ids: list[str]  # the alert ids in the review sheet, in sheet order
+    rule_errors: list[str]  # rules that could not run, so their silence means nothing
+    notes: list[str]
+
+
+class MethodAccuracy(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    method: str
+    n: int = Field(ge=0)
+    correct: int = Field(ge=0)
+    accuracy: float | None  # None when n is 0
+
+
+class ShadowScore(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    run_id: str
+    n_rows: int = Field(ge=0)
+    n_unsure: int = Field(ge=0)  # rows either reviewer marked unsure, left out of everything
+    n_compared: int = Field(ge=0)
+    n_agreed: int = Field(ge=0)
+    kappa: float | None
+    kappa_reason: str | None  # set exactly when kappa is None
+    accuracy: list[MethodAccuracy]  # against the labels both reviewers agreed on

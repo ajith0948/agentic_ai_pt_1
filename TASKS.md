@@ -227,6 +227,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** `uv run pytest tests/unit/test_custom_detectors.py tests/unit/test_sigma_runner.py -q` passes, and `uv run warden bench detect --suite ait_rm` followed by `label` gives: (a) at least 150 benign alerts spread over at least 5 rules; (b) at least one alert whose trigger events fall inside each of the labelled attack steps `service_scan`, `dirb`, `wpscan`, `webshell_upload`, `webshell_cmd` and the `su`/`sudo` escalation in `auth.log`. Expect roughly ten attack alerts in total, not hundreds: the whole attack lasts three minutes and alerts are one per rule, host and 10-minute bucket (findings §4). Do not change the 10-minute bucket to get more. Write the rule × label counts and the step-coverage table into `docs/bench_v2_counts.md`. A step that no generic rule covers is recorded as a miss, not fixed with a rule written for this dataset. If benign alerts fall short, follow the G1 fallback.
 
 ### [ ] V1.6 — Build the Windows suite
+> Status: in progress 2026-12-22. Code, config and rules are in; the attack archives give 167 test alerts (target 150). The seven benign baselines are not ingested yet: `python-evtx` parses about 125 events per second, so all of them would take about 16 hours and 34 GB. 25 of 45 Sigma sample alerts span two splits and carry `split: null`; V1.9 decides what to do with them.
+
 - **Model** Sonnet 5.5 · **Req** FR-BEN-02, FR-BEN-05 · **Depends** V1.4
 - **Files** modify `config/bench_v2.yaml`, `config/sigma/curated.txt`, `config/alert_families.yaml`, `src/warden/eval/bench_v2/build.py`
 - **Data** Already downloaded and pinned (2026-11-11): `data/raw/evtx-attack-samples-full/EVTX-ATTACK-SAMPLES-4ceed2f4.zip`, 6,114,472 bytes, 278 `.evtx` files in ten tactic folders (findings §5). Extract only `*.evtx`. One file, `UACME_59_Sysmon.evtx`, sits at the repository root with no tactic folder: give it no `attack_steps` value, do not guess one.
@@ -265,7 +267,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   5. Apply the label rules (V1.3) and run detection. `real_web` is test-only: look at counts and parse rates, never at individual alerts.
 - **Done when** the tests pass; `real_alerts` holds 8,322 alerts (2,496 attack, 5,826 benign) across 241 groups; `real_web` reports its parse table (access logs at 99.9% or better for both organisations), the labelled-line counts beside the findings table, the alert count per day, and whether Y was restricted to a date range.
 
-### [ ] V1.8 — Own-environment shadow run
+### [x] V1.8 — Own-environment shadow run
+> Status: done 2026-12-22. `uv run pytest tests/unit/test_shadow.py -q`: 29 passed; the full suite passes. Not yet tried on real exported logs. Follow-up: newer Debian and Ubuntu may write ISO timestamps in `auth.log`, which the SSH loader does not read; the run then says "no events loaded" and the guide gives a `journalctl -o short` export.
+
 - **Model** Sonnet 5.5 · **Req** FR-RWD-07 · **Depends** V1.4 · **Arch** §17.9
 - **Files** create `src/warden/eval/shadow.py`, `tests/unit/test_shadow.py`, `docs/own_environment_capture.md`; modify `src/warden/paths.py` (`shadow_dir`), `src/warden/cli.py`
 - **Interfaces (produces)**

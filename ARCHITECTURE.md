@@ -1571,7 +1571,7 @@ Verified with pySigma 1.5.1 + `pysigma-backend-sqlite` 2.0.0 + `pysigma-pipeline
 - **SQLite `LIKE` is ASCII case-insensitive**, matching Sigma's default case-insensitive semantics; note `|cased` modifiers are not supported — exclude such rules from the curated set.
 - **Non-Sigma detectors** (`detection/custom_detectors.py`): threshold rules SQLite can't express via the backend. Each counts events per key in a sliding window; an event is a hit when some window of `window_seconds` (inclusive at both edges) holds ≥ `threshold` matching events for its key. Shipped: `WARDEN-CUSTOM-SSH-BRUTE-FORCE` (`auth_result` ∈ {failure, invalid_user}, key `src_ip`, ≥ 10 in 300 s, family `auth_brute_force`) and `WARDEN-CUSTOM-WEB-4XX-SCAN` (`sc-status` 400–499, key `c-ip`, ≥ 50 in 60 s, family `web_attack`). Their families are set on the detector in code and checked against `FAMILY_NAMES`, not in `alert_families.yaml`, which is generated from the Sigma curation list. A grouping field that is missing on a matching event is an error result, not a miscount. V1.5 added four more (`where` values are exact, `contains` is a case-insensitive substring; origins are in the code): `WARDEN-CUSTOM-WEB-5XX-BURST` (`sc-status` 500–599, key `c-ip`, ≥ 14 in 120 s, `web_attack`), `WARDEN-CUSTOM-WEB-LOGIN-POST-BURST` (`POST` to a path containing `/wp-login.php`, `/administrator` or `/login`, key `c-ip`, ≥ 8 in 30 s, `web_attack`), `WARDEN-CUSTOM-MAIL-LOGIN-FAILURES` (Dovecot `auth_failure`, key `src_ip`, ≥ 8 in 180 s, `auth_brute_force`) and `WARDEN-CUSTOM-SSH-SUCCESS-AFTER-FAILURES` (a sequence, `followed_by`: ≥ 5 SSH failures then a success from the same `src_ip` within 240 s; the triggers are the failures and the success; `auth_brute_force`). These four set `skip_missing_key`: an event without the key is left out, the rest are counted, and the number left out is logged.
 - **Alert builder** (`detection/alert_builder.py`, FR-DET-02/03): every Sigma hit and threshold hit is grouped by `(rule_id, host, 10-minute bucket)`, where the bucket is the UTC epoch floored to 600 s. Each group becomes one `Alert`. `alert_id` is the first 32 hex characters of SHA-256 over `rule_id|host|bucket`, so re-runs are stable. `trigger_event_ids` are the group's hits in `(ts, event_id)` order. `context_event_ids` are the other events on the same host within ±10 minutes of the trigger span. For an alert whose hits come from Windows (`source = evtx`), context is limited to the trigger's process tree: climb `ParentProcessGuid` to the highest ancestor inside the window, then take every descendant by `ProcessGuid`. Events without a `ProcessGuid` are excluded from Windows context. A hit whose rule has no family or a level outside the `Alert` literal stops the run with `AlertError`; nothing is written. The duplicate count reported by `warden detect` is hits minus alerts.
-- **Curated rule set:** `config/sigma/curated.txt` lists one rule per line as `<family> <path>` (54 SigmaHQ rules plus 7 custom rules, across the 6 alert families). `scripts/curate_sigma.py` copies the SigmaHQ rules from the archive pinned in `config/datasets.yaml` into `config/sigma/rules/` and generates `config/alert_families.yaml` (rule id → family). Rules whose only condition is a bare keyword are excluded, because the SQLite backend cannot run them. Custom rules live in `config/sigma/custom/`, each naming its public origin in its first line; besides the SSH failure rule they cover routine activity (SSH login success, `su` to root, `sudo` use, `sudo` to a shell, admin-path access) and scripts under an uploads path. Linux session rules and authentication rules take the `auth_brute_force` family.
+- **Curated rule set:** `config/sigma/curated.txt` lists one rule per line as `<family> <path>` (177 SigmaHQ rules, of which 123 are threat-hunting rules added by V1.6, plus 7 custom rules, across the 6 alert families). `scripts/curate_sigma.py` copies the SigmaHQ rules from the archive pinned in `config/datasets.yaml` into `config/sigma/rules/` and generates `config/alert_families.yaml` (rule id → family). Rules whose only condition is a bare keyword are excluded, because the SQLite backend cannot run them. Custom rules live in `config/sigma/custom/`, each naming its public origin in its first line; besides the SSH failure rule they cover routine activity (SSH login success, `su` to root, `sudo` use, `sudo` to a shell, admin-path access) and scripts under an uploads path. Linux session rules and authentication rules take the `auth_brute_force` family.
 
 ## 16. Worked example — an injected malicious alert
 
@@ -1609,7 +1609,7 @@ Update this table in the same change that builds a part.
 | Multi-agent v2 | §17.6 | planned | V4.1–V4.8 |
 | Fusion and deferral | §17.7 | planned | V5.1–V5.4 |
 | Evaluation v2, measured dashboard | §17.8 | planned | V2.5, V6.1–V6.5 |
-| Own-environment shadow run | §17.9 | planned | V1.8 |
+| Own-environment shadow run | §17.9 | implemented | V1.8 |
 
 ### 17.1 Layers
 
@@ -1666,6 +1666,8 @@ class MemberRule(BaseModel):
     loader: Loader
     year: int | None = None  # auth logs carry no year
     split: SplitV2 | None = None  # fixed split for this member's alerts (windows suite)
+    dev_share: float | None = None  # instead of split: this share of files (by hash) is dev
+    attack_steps: Literal["sigma_rule_tags", "tactic_folder"] | None = None  # windows attack files
 
 
 class ArchiveSource(BaseModel):
@@ -1705,6 +1707,24 @@ class FileParse(BaseModel):  # how much of one log file became events
     malformed: int
     skipped: int
     parse_rate: float | None  # records / lines; None for an empty file
+
+
+class SourceFile(BaseModel):  # one row of bench/source_files.jsonl (windows)
+    source_file: str  # <archive name>/<path in the archive>
+    archive: str
+    label: BinaryLabel  # the archive's role
+    attack_steps: list[str]
+    split: SplitV2
+    events: int
+
+
+class AlertLabel(BaseModel):  # one row of bench/alert_labels.jsonl (windows)
+    alert_id: str
+    rule_id: str
+    label: BinaryLabel | Literal["ambiguous"]
+    attack_steps: list[str]
+    archives: list[str]
+    split: SplitV2 | None  # None: its events come from more than one split
 
 
 class LabelRule(BaseModel):  # one rule of a real_web ground-truth file
@@ -1757,13 +1777,15 @@ class BenchV2Manifest(BaseModel):
 
 URLs: AIT `https://zenodo.org/api/records/5789064/files/<name>.zip/content` (CC BY-NC-SA 4.0); evtx-baseline `https://github.com/NextronSystems/evtx-baseline/releases/download/v0.8.5/<name>.tgz` (Apache-2.0); Web Server Log Dataset `https://zenodo.org/api/records/20001206/files/<name>/content` (MIT; both files match Zenodo's MD5); SecAlertBench `https://github.com/Dxsssu/SecAlertBench/archive/42a84889fda912ca432c994924a1ccd4b9df6274.zip` (no licence stated: local evaluation only); EVTX-ATTACK-SAMPLES `https://github.com/sbousseaden/EVTX-ATTACK-SAMPLES/archive/4ceed2f4706daf601c212a8f91c113dd85349a2c.zip` (GPL-3.0).
 
-**Members selected by `config/bench_v2.yaml`** (measured from each archive's listing, V1.1): `russellmitchell` 53 (30 access logs, 20 `auth.log`, 2 label files, `dataset.yaml`), `santos` 48 (25, 20, 2, 1); evtx-baseline `win10-client` 352, `win11-client` 355, `win11-client-2023` 381, `win2022-0-20348-azure` 355, `win2022-ad` 337, `win2022-evtx` 330, `win7-x86` 129; EVTX-ATTACK-SAMPLES 278; organisation X 23 (ground truth, 17 access logs under `log/apache2/`, 5 `auth.log`; error logs are skipped); organisation Y 168 (ground truth, 160 virtual-host access logs, CyberPanel and LiteSpeed `access.log`, 5 `auth.log`); SecAlertBench 1. Label files, ground-truth files and `dataset.yaml` have `loader: side`: they are extracted but never ingested as events.
+**Members selected by `config/bench_v2.yaml`** (measured from each archive's listing, V1.1): `russellmitchell` 53 (30 access logs, 20 `auth.log`, 2 label files, `dataset.yaml`), `santos` 48 (25, 20, 2, 1); evtx-baseline `win10-client` 352, `win11-client` 355, `win11-client-2023` 381, `win2022-0-20348-azure` 355, `win2022-ad` 337, `win2022-evtx` 330, `win7-x86` 129; Sigma `regression_data` 197 (`sigma/sigma-r2026-07-01.zip`, 10,829,140 bytes); EVTX-ATTACK-SAMPLES 278; organisation X 23 (ground truth, 17 access logs under `log/apache2/`, 5 `auth.log`; error logs are skipped); organisation Y 168 (ground truth, 160 virtual-host access logs, CyberPanel and LiteSpeed `access.log`, 5 `auth.log`); SecAlertBench 1. Label files, ground-truth files and `dataset.yaml` have `loader: side`: they are extracted but never ingested as events.
 
 **AIT layout** (confirmed by listing both archives): no top-level folder; `gather/<host>/logs/...` holds the logs; `labels/<host>/logs/...` holds one label file per labelled log at the same relative path, each line a JSON object `{"line": <1-based line>, "labels": [...], "rules": {...}}`; `dataset.yaml` holds the simulation start and end. Members to extract: `gather/*/logs/apache2/*access.log*`, `gather/*/logs/auth.log*`, `labels/intranet_server/logs/apache2/*-access.log*`, `labels/intranet_server/logs/auth.log`, `dataset.yaml`. Only `intranet_server` has labels for these two log types. The year for `auth.log` comes from `dataset.yaml` (2022).
 
 **Label join** (`eval/bench_v2/labels.py`). Loaders return the 1-based source line of every record (§17.9). For AIT, an event is an attack event when its `(source_file, line_no)` appears in the label file. For `real_web`, the dataset's YAML rules were written against log2timeline output, so they are applied through a stated approximation: lower-case both sides, strip a leading and trailing `%` from each pattern, and a rule matches when every pattern is a substring of the match text. The match text for an access-log line is `http_request: <request line> from: <client> code: <status> referer: <referer> user_agent: <agent>`; for any other line it is the raw line. A line that matches no rule is **unlabelled**, which is not the same as known benign. The join writes `bench/event_labels.jsonl`.
 
 **Build, AIT suites** (`eval/bench_v2/build.py`; `warden bench ingest|label|detect --suite S`). `ingest` loads every file matching a non-`side` member rule in batches, sets `source_file` to the path relative to the extraction root *before* the event id (`<source_file>:<index>`) is derived, so equal file names under two hosts cannot collide, and sets `host` to the `gather/` folder name. The `auth.log` year comes from `dataset.yaml`; a scenario spanning two years is refused. `label` requires both label files (an access log and `auth.log`). `detect` refuses to run unless the store holds exactly as many events as `event_lines.jsonl` has rows. `ingest` and `label` remove their own old output first and write it through a `.partial` file, so an interrupted run leaves no file that looks complete (`ingest` also removes `event_labels.jsonl`). A second run replaces events and alerts by id.
+
+**Build, windows suite.** `extract` writes each archive to `extracted/<archive name>/`. `ingest` requires every selected member to be on disk (a quarantined file is an error), keeps only records of channels named by the compiled Windows rules (others count as skipped), opens only the benign files named after those channels, rebuilds the suite store, and writes `bench/source_files.jsonl`. The label is the archive's `role`; `mixed` or missing is an error, never benign. Sigma samples take the technique ids of their rule's tags and are split by `int(sha256(f"{seed}:{source_file}")[:8], 16) / 2**32 < dev_share`; EVTX-ATTACK-SAMPLES take the tactic folder name (none for a root file). `detect` writes `bench/alert_labels.jsonl` and `bench/alert_counts.json`: attack if a trigger event is from an attack file, benign only if no trigger or context event is, else ambiguous; `split` is null when its events span splits. `label` is for the AIT suites only.
 
 The joins fail closed. `join_ait` finds each log as the sibling `gather/` of `labels/`, and raises on a label file whose log has no event lines, a label or event line past the end of the file, a bad or empty label row, or a duplicate event. A labelled line that produced no event is counted per file and returned through `no_event` (in `ait_rm`, 2 of the 8 labelled `auth.log` lines). An unknown rule filter form raises. `label_alert` raises on an alert with no trigger events. `event_labels.jsonl` is written atomically, and an empty one is an error on write and on read.
 
@@ -2413,7 +2435,7 @@ Commands (group `warden bench`, each takes `--suite`):
   - Tiers (`config/field_provenance.yaml`): `session_kind` and `session_action` T0; `actor_user`, `target_user` T1; `user` and `sudo_command` T2. All three user fields get `$U` handles, so one account is one entity.
   - `sshd` PAM session lines and unknown programs or messages are counted as skipped.
 - **Parse report.** Per file: lines, records, malformed, skipped, parse rate. Under 95% is flagged in the benchmark report.
-- **Shadow run** (`warden shadow run --logs <dir>`): ingests a user-supplied folder into `data/shadow/<run_id>/` (its own root), runs rules, facts and ML, takes no action, calls no agent unless `--agents` is given, and writes `review_sheet.csv` with a stratified sample of alerts for two reviewers. `warden shadow score` reads the two filled sheets and reports κ and accuracy against agreed labels.
+- **Shadow run** (`warden shadow run --logs <dir> [--sample 60] [--seed 0]`): loads a user-supplied folder into `data/shadow/<run_id>/` (its own data directory), runs the detection rules, takes no action, calls no model and writes `review_sheet.csv` (a sample stratified by rule level, every level kept while rows remain; formula cells neutralised; summaries hold rule title, counts and field names only) and `shadow_report.json`. Unknown files are listed as skipped, links leading outside the folder are not followed, and the `auth.log` year comes from the file's modification date. Only the classic syslog timestamp is read; ISO timestamps are skipped and reported. Facts, the risk score and ML probabilities are added by V2.6 and V3.5. `warden shadow score` needs two sheets that label exactly the run's alerts, leaves out rows either reviewer marked `unsure`, and reports kappa (undefined when each reviewer used one label only) and each method's accuracy on the agreed labels.
 
 ### 17.10 Security invariants for v2
 

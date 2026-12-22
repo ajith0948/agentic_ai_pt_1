@@ -84,6 +84,7 @@ from warden.eval.report import (
     write_report_json,
 )
 from warden.eval.review_evidence import ReviewEvidenceError, run_export_evidence
+from warden.eval.shadow import ShadowError, run_shadow, score_shadow
 from warden.governance.approvals import create_approver_keys
 from warden.governance.audit_ledger import AuditLedger
 from warden.governance.detection_history import DetectionHistoryStore, record_detection_run
@@ -156,6 +157,9 @@ bench_app = typer.Typer(help="WARDEN-Bench v2 suites.", no_args_is_help=True)
 bench_sources_app = typer.Typer(help="Pinned benchmark archives.", no_args_is_help=True)
 bench_app.add_typer(bench_sources_app, name="sources")
 app.add_typer(bench_app, name="bench")
+
+shadow_app = typer.Typer(help="Shadow run over your own logs.", no_args_is_help=True)
+app.add_typer(shadow_app, name="shadow")
 
 
 @app.command()
@@ -1190,6 +1194,56 @@ def bench_detect(suite: str = typer.Option(..., "--suite", help="Benchmark suite
 
 def main() -> None:
     app()
+
+
+@shadow_app.command("run")
+def shadow_run(
+    logs: Path = typer.Option(..., "--logs", help="Folder with your exported logs."),  # noqa: B008
+    sample: int = typer.Option(60, "--sample", help="Most alerts to put in the review sheet."),
+    seed: int = typer.Option(0, "--seed", help="Sampling seed."),
+) -> None:
+    """Run the detection rules over your own logs and write a review sheet. No model, no action."""
+    try:
+        report = run_shadow(logs, sample=sample, seed=seed)
+    except (ShadowError, RuleError, FamilyError, AlertError, ProvenanceError, OSError) as exc:
+        typer.echo(f"shadow run: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"run id: {report.run_id}")
+    for file in report.files:
+        detail = file.reason or (
+            f"{file.records} events, {file.malformed} malformed, {file.skipped_lines} skipped lines"
+        )
+        typer.echo(f"  {file.status} {file.name}: {detail}")
+    typer.echo(f"events: {report.events}  alerts: {report.alerts}")
+    typer.echo(f"sampled {len(report.sampled_ids)}: {report.sampled_by_level}")
+    for note in report.notes:
+        typer.echo(f"note: {note}")
+    for error in report.rule_errors:
+        typer.echo(f"rule error: {error}", err=True)
+    typer.echo(f"review sheet: {report.sheet_path}")
+    if not report.events:
+        raise typer.Exit(code=1)
+
+
+@shadow_app.command("score")
+def shadow_score(
+    run: str = typer.Option(..., "--run", help="Run id printed by shadow run."),
+    a: Path = typer.Option(..., "--a", help="First reviewer's filled sheet."),  # noqa: B008
+    b: Path = typer.Option(..., "--b", help="Second reviewer's filled sheet."),  # noqa: B008
+) -> None:
+    """Compare two filled review sheets."""
+    try:
+        score = score_shadow(run, a, b)
+    except ShadowError as exc:
+        typer.echo(f"shadow score: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"rows: {score.n_rows}  unsure: {score.n_unsure}  compared: {score.n_compared}")
+    typer.echo(f"agreed: {score.n_agreed}")
+    kappa = f"undefined ({score.kappa_reason})" if score.kappa is None else f"{score.kappa:.3f}"
+    typer.echo(f"kappa: {kappa}")
+    for row in score.accuracy:
+        value = "n/a" if row.accuracy is None else f"{row.accuracy:.3f}"
+        typer.echo(f"accuracy {row.method}: {value} ({row.correct}/{row.n})")
 
 
 if __name__ == "__main__":
