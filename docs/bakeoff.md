@@ -133,3 +133,24 @@ no failures:
 
 The reader as a second signature halves the closing to save one attack. Its most useful answer, the effect of the
 response, is mostly the status code, which needs no model.
+
+**All 966 alerts ML is unsure about** (ML score from 0.1495 up to 0.6364; 544 attack, 80 types). The question was fixed
+before most of the answers existed (85 of 9B's and 176 of 4B's came from earlier runs): does the reader's probability of
+an attack, added to ML and the plain status code, raise the AUC in grouped cross-validation, with the interval above zero?
+
+| | `qwen3.5:9b` | `qwen3.5:4b` |
+|---|---|---|
+| Attacks caught / benign right | 49% / 68% | 45% / 73% |
+| Reader alone, AUC (ML alone: 0.706) | 0.671 | 0.714 |
+| **Fixed test:** 0.675 without the reader, with it | 0.635 | 0.684 |
+| **Gain** | **-0.040 [-0.099, +0.045]** | **+0.008 [-0.082, +0.121]** |
+| Seen afterwards, not a test: plain average with ML, gain over ML | +0.023 [-0.078, +0.144] | +0.048 [-0.038, +0.152] |
+| Says benign although it answered yes to an attack question | 16 of 564 | 219 of 604 |
+| Calls a 4xx response refused | 484 of 484 | 484 of 484 |
+
+Neither passes. On 233 alerts 9B had looked better (69% / 89%); that did not hold. One alert type has 225 of the 966
+alerts, so the intervals are wide: a small benefit is not ruled out, but none is shown.
+
+**Decision (2026-12-23).** The reader has no say in closing, escalating or the fused score. If a model describes a
+request to a person, 9B is the candidate, because its answers contradict each other far less often. Whether such a
+description is correct and useful has not been measured.
