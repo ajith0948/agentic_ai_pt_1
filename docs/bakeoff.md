@@ -61,3 +61,27 @@ The verdict columns show the agents' own opinion before the closing rule and the
   Ollama refused the eighth one's prompt as too long, so no agent gave a verdict. Reading and prompt size are now bounded (ARCHITECTURE §17.6), and a case with
   unread text can never be closed.
 - **Speed.** Building the view compared every event with every other one: 41 minutes for one `windows` alert.
+
+## G3, first dev run (not passed)
+
+`bench run --suite real_alerts --method agents --mode blind --split dev --limit 200 --sample-seed 0` with `qwen3.5:4b`,
+2026-12-23. The run was stopped after 78 of 200 alerts (16 attack, 62 benign) because the PC ran short of memory. It
+was not resumed: with 10 of 78 decided, coverage could reach at most 66% (132 of 200) even if every other alert were
+decided. The 78 results are saved, and the same command would continue from them.
+
+| Measure | Result | Gate |
+|---|---|---|
+| Coverage (final decision) | **12.8%** (10 of 78) | at least 70% |
+| F1 on decided alerts | 0.824 (7 attacks right, 3 benign wrong, no benign decision) | at least 0.75 |
+| Median time per alert | 34 s | at most 90 s |
+| Schema-valid | every agent gave a usable reply on all 78 alerts | at least 98% |
+
+- **The F1 rests on 10 alerts, all decided "attack".** It says little.
+- **The agents' own opinion does not separate the classes.** Before the closing rule they called 14 of 16 attacks and
+  56 of 62 benign alerts an attack: F1 0.326. Calling everything an attack would give 0.340 on the same alerts.
+- **68 of 78 alerts ended with no verdict,** because no selected option supports an attack and none is a trusted sign
+  of a benign cause. In the cases read, `real_alerts` gave no asset, history or reputation record, which is what
+  a benign verdict needs, so it probably cannot be reached there at all.
+- For comparison, the machine learning model reaches F1 0.7996 on the same `dev` split (cross-validated, all alerts).
+
+Not run yet: `windows`, the `ait_rm` rehearsal, informed mode, and the fallbacks of IMPLEMENTATION_PLAN §1.2.

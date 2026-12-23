@@ -562,6 +562,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** the tests pass with a scripted model.
 
 ### [ ] G3 — Gate: dev run, prompt iteration, final model
+> Status: not passed, 2026-12-23. First blind run on `real_alerts` stopped at 78 of 200 alerts: coverage 12.8%, and 70% was out of reach. The agents' own opinion is no better than calling everything an attack (docs/bakeoff.md). `windows`, `ait_rm`, informed mode and the fallbacks have not run.
+
 - **Model** Opus 5.5 · **Depends** V4.1–V4.8
 - **Do**
   1. **USER RUNS**, for the working model and the runner-up: `uv run warden bench run --suite real_alerts --method agents --mode blind --split dev --limit 200 --sample-seed 0`, then `--suite windows --limit 100`. Then, as a rehearsal of the full log-to-decision path, the same command on every `ait_rm` attack alert and 50 benign `ait_rm` alerts (counts only).
