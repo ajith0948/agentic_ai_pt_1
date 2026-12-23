@@ -19,6 +19,7 @@ from langchain_core.runnables import RunnableConfig
 from warden.agents.base import configured, node
 from warden.agents.closing_rule import apply_closing_rule
 from warden.agents.evidence_gatherer import evidence_for, ioc_index
+from warden.agents.field_analyst import fields_to_read
 from warden.agents.kb_retrieval import rule_tag_queries
 from warden.agents.proposer import (
     ask,
@@ -220,12 +221,14 @@ def decide(state: TriageState, config: RunnableConfig) -> dict[str, Any]:
     alert = state["alert"]
     menu = state["claim_menu"]
     policy = load_policy(get_paths().config / "policy.yaml").config
+    _, unread = fields_to_read(state.get("events", []), alert, state.get("taint"))
     judged = apply_closing_rule(
         state["judgement"],
         menu=menu,
         answers=state["proposal"].answers,
         checklist=family_checklist(alert.family),
         unanswered=state["challenge"].unanswered,
+        unread_fields=unread,
         policy=policy,
         alert_id=alert.alert_id,
     )

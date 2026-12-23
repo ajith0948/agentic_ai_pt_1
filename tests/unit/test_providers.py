@@ -58,10 +58,15 @@ def test_field_analyst_behavioral_analyst_and_adjudicator_are_ollama_only() -> N
     cloud fallback at all -- a provider outage must fail closed to needs_human, never silently
     fall back to Gemini/Groq/OpenRouter (TECH_DECISIONS ADR-019's superseding decision)."""
     config = load_models_config(SHIPPED)
-    for role in ("field_analyst", "behavioral_analyst", "adjudicator"):
+    models = {
+        "field_analyst": "qwen3.5:4b",
+        "behavioral_analyst": "llama3.2:3b-instruct-q4_K_M",
+        "adjudicator": "llama3.2:3b-instruct-q4_K_M",
+    }
+    for role, model in models.items():
         (route,) = config.roles[role]
         assert route.provider == "ollama"
-        assert route.model == "llama3.2:3b-instruct-q4_K_M"
+        assert route.model == model  # docs/bakeoff.md
 
 
 def test_every_route_is_local() -> None:
@@ -202,10 +207,14 @@ def test_duplicate_candidate_names_fail_validation(tmp_path: Path) -> None:
         load_models_config(broken)
 
 
-def test_the_v2_agent_roles_share_the_adjudicator_route() -> None:
-    roles = load_models_config(SHIPPED).roles
-    for role in ("proposer", "challenger", "judge"):
-        assert roles[role] == roles["adjudicator"], role
+def test_the_v2_agent_roles_share_one_bake_off_candidate() -> None:
+    config = load_models_config(SHIPPED)
+    (route,) = config.roles["proposer"]
+    for role in ("challenger", "judge"):
+        assert config.roles[role] == [route], role
+    (chosen,) = [c for c in config.candidates if c.model == route.model]
+    # the settings it was measured with; a thinking model breaks the JSON reply
+    assert (route.think, route.num_ctx) == (chosen.think, chosen.num_ctx) == (False, 8192)
 
 
 def test_missing_key_fails_closed_instead_of_calling_anonymously() -> None:

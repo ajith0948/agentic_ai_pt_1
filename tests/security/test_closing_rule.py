@@ -90,6 +90,7 @@ def _apply(
     *,
     unanswered: list[str] | None = None,
     known: bool = True,
+    unread: int = 0,
     menu: ClaimMenu = MENU,
     alert_id: str = ALERT_ID,
 ) -> Judgement:
@@ -99,6 +100,7 @@ def _apply(
         answers=SAFE if answers is None else answers,
         checklist=CHECKLIST,
         unanswered=unanswered or [],
+        unread_fields=unread,
         policy=_policy(benign_requires_known_answers=known),
         alert_id=alert_id,
     )
@@ -193,6 +195,13 @@ def test_an_item_the_challenger_lists_as_unanswered_is_treated_as_unknown() -> N
     judgement = _judgement(ANCHOR)
     assert _apply(judgement, unanswered=["Q2"]).verdict == "insufficient_evidence"
     assert _apply(judgement, unanswered=["Q2"], known=False).verdict == "benign"
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_benign_never_stands_while_a_field_is_unread(known: bool) -> None:
+    result = _apply(_judgement(ANCHOR), unread=1, known=known)
+    assert result.verdict == "insufficient_evidence"
+    assert _apply(_judgement(verdict="malicious"), unread=1).verdict == "malicious"
 
 
 def test_the_shipped_policy_requires_known_answers() -> None:

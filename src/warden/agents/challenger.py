@@ -19,6 +19,7 @@ from warden.agents.proposer import (
     render_checklist,
     render_menu,
     v2_view,
+    view_text,
 )
 from warden.graph.routing import agreed_threat
 from warden.models.agents_v2 import MAX_SELECTED, Challenge, Judgement
@@ -38,7 +39,7 @@ def challenger(state: TriageState, config: RunnableConfig) -> dict[str, Any]:
         "challenger",
         {
             "proposed_verdict": proposal.verdict,
-            "view": view.model_dump_json(),
+            "view": view_text(state, view),
             "menu": render_menu(menu, view),
             "checklist": render_checklist(checklist),
         },

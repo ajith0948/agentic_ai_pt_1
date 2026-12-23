@@ -7,7 +7,9 @@ so the time and the rate belong to the model alone. Before them each model gets 
 that is left out of every number, so that loading it is not counted; its time is reported apart.
 What the two earlier LLM stages would supply is built by code and is the same for every candidate:
 the knowledge chunks and the assessment's techniques come from the alert's own rule tags. Only
-``dev`` items are ever probed.
+``dev`` items are ever probed, and only alerts whose prompt fits the smallest context of the
+candidates: Ollama refuses a longer one, so it would measure the prompt and not the model. The
+number of alerts left out for that reason is printed.
 """
 
 from __future__ import annotations
@@ -44,6 +46,9 @@ from warden.security.injection_sentinel import inspect_events
 _TECHNIQUE_TAG = re.compile(r"attack\.(t\d{4}(?:\.\d{3})?)", re.IGNORECASE)
 _MAX_TECHNIQUES = 5  # BehaviorAssessment.techniques
 _PROBE_TIMEOUT_S = 3.0
+# A cautious estimate for JSON prompts: 3.0 to 3.1 characters per token were measured.
+_CHARS_PER_TOKEN = 2.8
+_REPLY_TOKENS = 1024  # room kept for the reply; measured verdicts took about 700
 
 
 class BakeoffError(RuntimeError):
@@ -112,6 +117,16 @@ class _ProbeRouter:
         return parsed, None
 
 
+class _LengthRouter:
+    """Records how long the adjudicator's prompt is. No model is called."""
+
+    chars: int | None = None
+
+    def structured(self, role: str, messages: Sequence[dict[str, str]], *_: Any, **__: Any) -> Any:
+        self.chars = sum(len(message["content"]) for message in messages)
+        raise NeedsHuman(role, "length only")
+
+
 class _NoLedger:
     """A probe is not a triage run, so it writes nothing to the audit ledger."""
 
@@ -153,10 +168,28 @@ def _case_state(store: EventStore, alert: Alert, chunks: dict[str, KBChunk]) -> 
     }
 
 
-def _case_states(ctx: BenchContext, items: Sequence[BenchV2Item], limit: int) -> list[TriageState]:
+def _prompt_chars(state: TriageState) -> int:
+    router = _LengthRouter()
+    config: RunnableConfig = {"configurable": {"router": router, "ledger": _NoLedger()}}
+    update = adjudicator(state, config)
+    if router.chars is None:  # the node failed before it reached the model
+        raise BakeoffError(f"{state['case_id']}: {update['errors'][0].message}")
+    return router.chars
+
+
+def _max_prompt_chars(candidates: Sequence[CandidateRoute]) -> float:
+    """The longest prompt that every candidate can read and still answer."""
+    contexts = [c.num_ctx for c in candidates if c.num_ctx is not None]
+    return (min(contexts) - _REPLY_TOKENS) * _CHARS_PER_TOKEN if contexts else math.inf
+
+
+def _case_states(
+    ctx: BenchContext, items: Sequence[BenchV2Item], limit: int, max_chars: float
+) -> tuple[list[TriageState], int]:
+    """The first ``limit`` dev cases that fit, and how many were passed over as too long."""
     if limit <= 0:
         raise BakeoffError(f"limit must be positive, got {limit}")
-    chosen = [item for item in items if item.split == "dev"][:limit]
+    chosen = [item for item in items if item.split == "dev"]
     if not chosen:
         raise BakeoffError("no dev items to probe")
     assert_inside_bench(ctx.paths.warden_db, ctx)
@@ -167,13 +200,22 @@ def _case_states(ctx: BenchContext, items: Sequence[BenchV2Item], limit: int) ->
         raise BakeoffError(f"no KB chunks at {chunks_file}: run `warden bench init` first")
     chunks = load_chunk_index(chunks_file)
     store = EventStore(ctx.paths.warden_db)
-    states = []
+    states: list[TriageState] = []
+    too_long = 0
     for item in chosen:
+        if len(states) == limit:
+            break
         alert = store.get_alert(item.alert_id)
         if alert is None:
             raise BakeoffError(f"alert {item.alert_id} is not in the suite store")
-        states.append(_case_state(store, alert, chunks))
-    return states
+        state = _case_state(store, alert, chunks)
+        if _prompt_chars(state) > max_chars:
+            too_long += 1
+        else:
+            states.append(state)
+    if not states:
+        raise BakeoffError("no dev alert has a prompt that fits the candidates' context")
+    return states, too_long
 
 
 def _print_warmup(warmup: BakeoffWarmup) -> None:
@@ -201,8 +243,10 @@ def run_bakeoff(
     clock: Callable[[], float] = time.perf_counter,
     on_warmup: Callable[[BakeoffWarmup], None] = _print_warmup,
 ) -> list[BakeoffRow]:
-    """One row per candidate over the first ``limit`` dev items, in the given order."""
-    states = _case_states(ctx, items, limit)
+    """One row per candidate over the first ``limit`` dev items that fit, in the given order."""
+    states, too_long = _case_states(ctx, items, limit, _max_prompt_chars(candidates))
+    if too_long:
+        print(f"left out {too_long} dev alerts: their prompt does not fit the context", flush=True)
     call = invoke if invoke is not None else default_invoker({})
     rows = []
     for candidate in candidates:

@@ -1,13 +1,15 @@
 """The closing burden (ARCHITECTURE §17.6, FR-AG2-04): when a ``benign`` judgement may stand.
 Code only; it can turn ``benign`` into ``insufficient_evidence`` and nothing else.
 
-``benign`` stands only if both hold:
+``benign`` stands only if all hold:
 
 - A selected option is a ``benign_anchor`` with ``trusted`` set.
 - Every checklist item is settled. It has an answer, and an answer equal to ``high_risk_if`` is
   explained: the answer names a selected option that is trusted and does not itself support
   attack. With ``benign_requires_known_answers``, neither an ``unknown`` answer nor an item the
   challenger lists as unanswered is settled.
+- The Field Analyst was given every untrusted field of the case. Whoever writes the log chooses how
+  much of it there is, so text that nobody read must not help to close an alert.
 """
 
 from __future__ import annotations
@@ -64,11 +66,13 @@ def apply_closing_rule(
     answers: Sequence[ChecklistAnswer],
     checklist: Checklist,
     unanswered: Collection[str],
+    unread_fields: int,
     policy: PolicyConfig,
     alert_id: str,
 ) -> Judgement:
     """``j``, or ``j`` as ``insufficient_evidence`` when it is ``benign`` without meeting the
-    burden. ``answers`` are the proposer's, ``unanswered`` the challenger's."""
+    burden. ``answers`` are the proposer's, ``unanswered`` the challenger's,
+    ``unread_fields`` the count from ``fields_to_read``."""
     named = (option_id for answer in answers for option_id in answer.option_ids)
     options = options_by_id(menu, alert_id=alert_id, option_ids=[*j.selected, *named])
     if j.verdict != "benign":
@@ -82,6 +86,6 @@ def apply_closing_rule(
         _is_settled(item, answers, explains, unanswered, policy.benign_requires_known_answers)
         for item in checklist.items
     )
-    if anchored and settled:
+    if anchored and settled and unread_fields == 0:
         return j
     return j.model_copy(update={"verdict": "insufficient_evidence"})

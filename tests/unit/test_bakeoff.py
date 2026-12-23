@@ -248,6 +248,35 @@ def test_only_dev_items_are_probed_and_limit_applies(ctx: BenchContext) -> None:
     assert rows[0].schema_valid_rate == 1.0
 
 
+def test_alerts_whose_prompt_does_not_fit_are_left_out_and_counted(
+    ctx: BenchContext, capsys: pytest.CaptureFixture[str]
+) -> None:
+    store = EventStore(ctx.paths.warden_db)
+    many = [f"long-{n}" for n in range(200)]
+    store.insert_events([_event(event_id) for event_id in many])
+    store.store_alerts([_alert("long").model_copy(update={"trigger_event_ids": many})])
+    model = _Scripted({"small:test": [_verdict()] * 3, "large:test": [_verdict()] * 3})
+    candidates = [
+        _candidate("small").model_copy(update={"num_ctx": 8192}),
+        _candidate("large").model_copy(update={"num_ctx": 1_000_000}),
+    ]
+    rows = run_bakeoff(
+        ctx,
+        [_item("long"), _item("a1"), _item("a2"), _item("a3")],
+        candidates,
+        limit=2,
+        invoke=model,
+        vram_probe=lambda _: None,
+    )
+    # the smallest context decides for all, so every candidate gets the same alerts
+    assert [row.schema_valid_rate for row in rows] == [1.0, 1.0]
+    assert len(model.prompts) == 6
+    assert max(map(len, model.prompts)) < 21_000
+    assert "left out 1 dev alerts" in capsys.readouterr().out
+    with pytest.raises(BakeoffError, match="fits"):
+        run_bakeoff(ctx, [_item("long")], candidates, invoke=_Scripted({}))
+
+
 @pytest.mark.parametrize(
     ("items", "limit", "match"),
     [

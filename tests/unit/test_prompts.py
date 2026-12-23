@@ -137,7 +137,7 @@ def _v2_text(role: str) -> str:
 def test_v2_prompt_declares_its_schema_version_and_inputs(role: str) -> None:
     template = _v2(role)
     schema, inputs = V2_PROMPTS[role]
-    assert (template.role, template.schema, template.version) == (role, schema, "1")
+    assert (template.role, template.schema, template.version) == (role, schema, "2")
     assert template.inputs == inputs
     text = _v2_text(role)
     assert all(f"<<{name}>>" in text for name in inputs)
@@ -150,20 +150,27 @@ def test_the_challenger_takes_the_proposed_verdict_and_nothing_else_of_the_propo
 
 
 @pytest.mark.parametrize("role", list(V2_PROMPTS))
-def test_v2_prompt_worked_example_parses_and_uses_placeholder_ids(role: str) -> None:
+def test_v2_prompt_examples_parse_and_lean_to_no_verdict(role: str) -> None:
     lines = [line for line in _v2_text(role).splitlines() if line.startswith('{"')]
-    assert len(lines) == 1, "exactly one worked example, on one line"
-    _REPLY_MODELS[V2_PROMPTS[role][0]].model_validate_json(lines[0])
+    model = _REPLY_MODELS[V2_PROMPTS[role][0]]
+    # A small model copies the example: one of each side, and never "insufficient_evidence".
+    verdicts = [model.model_validate_json(line).model_dump()["verdict"] for line in lines]
+    assert sorted(verdicts) == ["benign", "suspicious"]
+    if role == "proposer":  # one answer in the example gave one answer in the reply
+        assert all(len(Proposal.model_validate_json(line).answers) > 1 for line in lines)
+        assert "one entry for every id" in _v2_text(role)
     assert "placeholder" in _v2_text(role).lower()
 
 
 @pytest.mark.parametrize("role", list(V2_PROMPTS))
-def test_v2_prompt_is_short_allows_unknown_and_states_the_closing_burden(role: str) -> None:
+def test_v2_prompt_is_short_allows_unknown_and_says_a_verdict_closes_nothing(role: str) -> None:
     text = _v2_text(role)
-    assert len(text) <= 2500
+    assert len(text) <= 3200
     assert re.search(r"^1\. ", text, re.MULTILINE), "numbered rules"
     assert '"insufficient_evidence"' in text
-    assert "trusted benign_anchor" in text
+    # The closing burden itself is code: tests/security/test_closing_rule.py.
+    assert "It closes nothing" in text
+    assert "the detector's claim" in text
     assert "high_risk_if" in text or role == "judge"
     if role == "proposer":
         assert '"unknown"' in text

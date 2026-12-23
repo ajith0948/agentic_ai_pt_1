@@ -2,7 +2,8 @@
 #
 # Every route is local (Ollama). There is no hosted route and no fallback: a failed route fails
 # closed to needs_human. Needs the local `ollama serve` daemon with the named models already pulled
-# (`ollama pull llama3.2:3b-instruct-q4_K_M`, `ollama pull nomic-embed-text`). The rpm/rpd values
+# (`ollama pull qwen3.5:4b`, `ollama pull llama3.2:3b-instruct-q4_K_M`,
+# `ollama pull nomic-embed-text`). The rpm/rpd values
 # are a self-imposed soft cap on this one process, not a measured limit.
 # Python code must never name a model (tested).
 #
@@ -11,9 +12,11 @@
 roles:
   field_analyst:
     - provider: ollama
-      model: llama3.2:3b-instruct-q4_K_M
+      model: qwen3.5:4b
       structured_method: json_schema
       max_tokens: 2048
+      num_ctx: 8192
+      think: false
       timeout_s: 120
       rpm: 30
       rpd: 5000
@@ -36,30 +39,36 @@ roles:
       rpm: 30
       rpd: 5000
 
-  # The v2 agents (ARCHITECTURE §17.6): the adjudicator's route until the bake-off chooses (V4.2).
+  # The v2 agents (ARCHITECTURE §17.6). Chosen by the bake-off (docs/bakeoff.md, V4.2).
   proposer:
     - provider: ollama
-      model: llama3.2:3b-instruct-q4_K_M
+      model: qwen3.5:4b
       structured_method: json_schema
       max_tokens: 4096
+      num_ctx: 8192
+      think: false
       timeout_s: 120
       rpm: 30
       rpd: 5000
 
   challenger:
     - provider: ollama
-      model: llama3.2:3b-instruct-q4_K_M
+      model: qwen3.5:4b
       structured_method: json_schema
       max_tokens: 4096
+      num_ctx: 8192
+      think: false
       timeout_s: 120
       rpm: 30
       rpd: 5000
 
   judge:
     - provider: ollama
-      model: llama3.2:3b-instruct-q4_K_M
+      model: qwen3.5:4b
       structured_method: json_schema
       max_tokens: 4096
+      num_ctx: 8192
+      think: false
       timeout_s: 120
       rpm: 30
       rpd: 5000

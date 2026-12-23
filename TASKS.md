@@ -464,8 +464,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 
 ## Phase V4 — Multi-agent v2
 
-### [ ] V4.1 — Route options, candidates, reliability probe
-> Status: in progress 2026-12-22. Built ahead of its gate on the user's request (2026-12-22). Code and tests are in. The bake-off (USER RUNS) needs the frozen `ait_rm` manifest from V1.9.
+### [x] V4.1 — Route options, candidates, reliability probe
+> Status: done 2026-12-23. Built ahead of its gate on the user's request (2026-12-22). Two of five candidates measured: the three 8B and 9B models do not fit beside the user's open applications (docs/bakeoff.md). The probe now leaves out alerts whose prompt no candidate can read.
 
 - **Model** Sonnet 5.5 · **Req** FR-AG2-01 · **Depends** G2a · **Arch** §17.6
 - **Files** create `src/warden/eval/bench_v2/bakeoff.py`, `tests/unit/test_bakeoff.py`; modify `src/warden/models/config_models.py` (`ModelRoute.think`, `ModelRoute.num_ctx`, `ModelsConfig.candidates`), `src/warden/llm/providers.py`, `config/models.yaml`, `config/provider_policy.yaml`, `src/warden/models/provider_policy.py`, `src/warden/cli.py`
@@ -478,7 +478,9 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Add roles `proposer`, `challenger`, `judge` (same route as `adjudicator` for now) and a `candidates:` list holding the models V0.4 pulled. The probe runs the existing v1 adjudicator call on each alert: it measures whether a model returns bounded, schema-valid output and how fast. CLI `warden bench bakeoff --suite ait_rm --limit 40`.
 - **Done when** the tests pass. **USER RUNS** `uv run warden bench bakeoff --suite ait_rm --limit 40`.
 
-### [ ] V4.2 — Choose the working model
+### [x] V4.2 — Choose the working model
+> Status: done 2026-12-23, with a departure from the rule below: the v2 roles and `field_analyst` use `qwen3.5:4b`, the v1 roles stay on `llama3.2:3b`. Each does better on its own kind of call; no candidate reached 98% on the v1 call (docs/bakeoff.md).
+
 - **Model** Opus 5.5 · **Req** FR-AG2-01 · **Depends** V4.1
 - **Files** create `docs/bakeoff.md`; modify `config/models.yaml`
 - **Do** Read the bake-off rows. Pick the model with schema-valid rate ≥ 98% and the lowest median time that fits in VRAM; if none reaches 98%, pick the highest rate and say so. Point `proposer`, `challenger`, `judge`, `adjudicator`, `behavioral_analyst`, `field_analyst` and `baseline` at it. This is the working choice; G3 confirms it end to end.

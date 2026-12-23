@@ -19,7 +19,9 @@ from pydantic import BaseModel
 
 from warden.agents.base import configured, node
 from warden.agents.claim_menu import build_claim_menu
+from warden.agents.field_analyst import fields_to_read
 from warden.agents.privileged_view import PrivilegedView, build_privileged_view
+from warden.agents.prompt_view import render_view
 from warden.facts.build import build_alert_facts, flatten
 from warden.kb.retriever import load_behavior_map
 from warden.llm.prompts import load_prompt, render
@@ -107,6 +109,12 @@ def v2_view(state: TriageState, config: RunnableConfig) -> PrivilegedView:
         risk=risk,
         mode=mode,
     )
+
+
+def view_text(state: TriageState, view: PrivilegedView) -> str:
+    """The view as a v2 prompt shows it."""
+    read, _ = fields_to_read(state.get("events", []), state["alert"], state.get("taint"))
+    return render_view(view, read)
 
 
 def menu_for(state: TriageState, config: RunnableConfig) -> ClaimMenu:
@@ -227,7 +235,7 @@ def proposer(state: TriageState, config: RunnableConfig) -> dict[str, Any]:
         config,
         "proposer",
         {
-            "view": view.model_dump_json(),
+            "view": view_text(state, view),
             "menu": render_menu(menu, view),
             "checklist": render_checklist(checklist),
         },

@@ -181,7 +181,8 @@ Each task in `TASKS.md` Part V carries a **Model** line. That line is the rule; 
 # Windows PowerShell or bash — requires Python 3.12, uv and Ollama
 uv sync --locked                          # install pinned dependencies
 copy .env.example .env                    # (cp on Linux/macOS); no API key is needed
-ollama pull llama3.2:3b-instruct-q4_K_M   # current triage model (v2 picks a new one in task V4.2)
+ollama pull qwen3.5:4b                    # field analyst and the v2 agents (docs/bakeoff.md)
+ollama pull llama3.2:3b-instruct-q4_K_M   # the v1 triage agents
 ollama pull nomic-embed-text              # local embeddings
 uv run warden doctor                      # environment checks
 uv run warden data download --minimal     # small public dataset slice

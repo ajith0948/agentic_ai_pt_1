@@ -29,7 +29,8 @@ of log text, and a v2 agent chooses menu numbers, so it needs none of them.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from functools import cache
 from typing import Any, Literal
 
 from pydantic import (
@@ -126,28 +127,35 @@ class PrivilegedView(BaseModel):
         return data
 
 
-def _host_is_safe(host: str, events: Sequence[NormalizedEvent], taint: TaintReport) -> bool:
+def _host_check(events: Sequence[NormalizedEvent], taint: TaintReport) -> Callable[[str], bool]:
     """Whether a host name may be shown, judged as a T1 value. The sentinel reads event fields and
-    not the alert, so the name is scanned here too."""
-    tainted = bool(scan_value(host).hits) or any(
-        field.value == host and field.handle in taint.tainted_handles
+    not the alert, so the name is scanned here too. The events are read once and each name is
+    judged once: a case can hold tens of thousands of events."""
+    tainted_values = {
+        field.value
         for event in events
         for field in event.fields.values()
-    )
-    return safe_projection(host, tier=Tier.T1, tainted=tainted) is not None
+        if field.handle in taint.tainted_handles
+    }
+
+    @cache
+    def is_safe(host: str) -> bool:
+        tainted = host in tainted_values or bool(scan_value(host).hits)
+        return safe_projection(host, tier=Tier.T1, tainted=tainted) is not None
+
+    return is_safe
 
 
 def _without_unsafe_hosts(
     summary: PrivilegedEventSummary,
     alert_host: str,
-    events: Sequence[NormalizedEvent],
-    taint: TaintReport,
+    is_safe: Callable[[str], bool],
 ) -> PrivilegedEventSummary:
     """A syslog ``host`` field is T0 for a local sensor, but a remote sender writes it."""
     fields = {
         path: value
         for path, value in summary.fields.items()
-        if (path != "host" and value != alert_host) or _host_is_safe(value, events, taint)
+        if (path != "host" and value != alert_host) or is_safe(value)
     }
     return summary.model_copy(update={"fields": fields})
 
@@ -232,8 +240,9 @@ def build_privileged_view(
     analyses = {analysis.handle: analysis for analysis in field_analyses}
     summaries = [_event_summary(event) for event in ordered]
     if facts:  # a v2 view; see the module docstring
-        summaries = [_without_unsafe_hosts(s, alert.host, ordered, taint) for s in summaries]
-        if not _host_is_safe(alert.host, ordered, taint):
+        is_safe = _host_check(ordered, taint)
+        summaries = [_without_unsafe_hosts(s, alert.host, is_safe) for s in summaries]
+        if not is_safe(alert.host):
             alert = alert.model_copy(update={"host": ""})
         analyses = {
             handle: analysis.model_copy(update={"iocs": []})
