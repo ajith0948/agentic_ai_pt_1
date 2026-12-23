@@ -231,6 +231,19 @@ person sees unsure alerts, never closing or skipping one. It passes if the share
 minus the share among all 236, is above zero with its 95% interval (resampled over types). Reported beside it, without
 deciding: the same for the code facts, and the alerts only 9B flags. Whatever comes out is recorded here.
 
+**Result (2026-12-24): not passed.** All 236 alerts were read, each with an answer (`reports/reader_calibration/`; the
+run was paused once at 104 and resumed, unread). 24.2% of them are attacks.
+
+| Says "runs code" | Alerts | Of them attacks | Minus the share among all 236 | Types |
+|---|---|---|---|---|
+| **9B (the test)** | 31 | 11 (35.5%) | +0.113 [-0.174, +0.825] | 7 |
+| Code facts | 25 | 4 (16.0%) | -0.082 [-0.364, +0.814] | 2 |
+| 9B, where the code facts say no | 7 | 7 (100%) | +0.758 [+0.483, +0.862] | 5 |
+
+The interval of the test includes zero, so the answer does not set the order in which a person sees alerts. The third row
+was reported "without deciding" and rests on 7 alerts: it is a lead for new data, not a result. For the record, the
+reader's verdict here caught 37% of the attacks and called 88% of the benign alerts benign.
+
 **Decision (2026-12-23).** The reader has no say in closing, escalating or the fused score. If a model describes a
 request to a person, 9B is the candidate, because its answers contradict each other far less often. Whether such a
 description is correct and useful has not been measured.
