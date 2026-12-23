@@ -106,7 +106,21 @@ coverage could be at most 35.5%.
 
 **What follows.** Fallback 2 of IMPLEMENTATION_PLAN §1.2 (the next model) was tried on 20 alerts and did not help, see
 above. Fallback 1 (proposer and judge only) and fallback 3 (V7.1, fine-tuning) were not tried. The plan lets V5 proceed
-with the measured numbers. Not run yet: `windows`, blind and informed, and the `ait_rm` rehearsal.
+with the measured numbers.
+
+### G3 on `windows`, blind (not passed)
+
+All 75 `dev` alerts (30 attack, 45 benign from two machines), `qwen3.5:4b`, 2026-12-23, 1.35 hours, median 48 s and
+at most 474 s per alert.
+
+| Measure | Value |
+|---|---|
+| Coverage | 54.7% (41 of 75) |
+| Final decisions | all 41 "attack": 16 right, 25 wrong; F1 0.561, balanced accuracy 0.500 |
+| Own opinion: attacks called attack / benign called benign | 25 of 30 / 1 of 45 |
+| Without a decision, to a person | 34: no verdict from the evidence 24, a model step without an accepted result (`NeedsHuman`) 7, empty menu 3 |
+
+As on `real_alerts`, the agents call nearly everything an attack. Not run yet: the `ait_rm` rehearsal.
 
 ## Does reading the raw request help? (the request reader)
 
@@ -151,6 +165,39 @@ an attack, added to ML and the plain status code, raise the AUC in grouped cross
 Neither passes. On 233 alerts 9B had looked better (69% / 89%); that did not hold. One alert type has 225 of the 966
 alerts, so the intervals are wide: a small benefit is not ruled out, but none is shown.
 
-**Decision (2026-12-23).** The reader has no say in closing, escalating or the fused score. If a model describes a
+**Why it fails: what a blind reading showed** (`dev`, exploratory, all of it after the fixed test)
+
+Forty unsure alerts, at most one per type, were read by the directing AI model (not by a person) without label or model
+answer, then compared. All 20 "attack" labels were matched. Of the 20 "benign" ones, 11 read as clear attack attempts,
+8 as benign, 1 was left open. Two causes follow.
+
+1. **Labels that contradict the request.** 141 `dev` alerts labelled benign carry unmistakable attack content (JNDI
+   lookups, Next.js and Spring code execution, nmap probes, `/etc/passwd`), against 404 labelled attack. One group stands
+   out: all 151 alerts that use `python-requests/2.23.0` or name `10.31.124.240` are labelled benign. An approved scanner
+   would explain it; the dataset does not say so, and defines benign as legitimate traffic. No request-only reader can
+   get these right. In the unsure group they are 123 of 422 benign alerts; among ML's 512 false alarms, 188.
+2. **Bare probes.** 181 of the 279 attacks 9B missed are one alert type: plain requests for paths of products that are
+   not there (`/core/vendor/README.txt`, `/install/data/data_en_us.sql`), with no payload. Where the content is clearly an
+   attack, 9B says so in 205 of 215 cases.
+
+| 9B on the unsure alerts | n | Reader AUC | ML AUC | Plain average |
+|---|---|---|---|---|
+| All, as fixed | 966 | 0.671 | 0.706 | 0.729 |
+| Without the 123 disputed benign alerts | 843 | 0.816 | 0.771 | 0.867 |
+| Without the largest type | 741 | 0.758 | 0.678 | 0.769 |
+| Without both | 618 | 0.897 | 0.742 | 0.894 |
+
+These rows are **not evidence that the reader works**: the groups were taken out after the answers were seen, and the
+first one is made of alerts the reader is bound to get wrong. They say where to look. No label was changed and every
+reported score keeps the dataset's labels.
+
+As explanations, against the 40 blind readings (rule fixed before: at least 85% agreement and 5 points above the
+commonest answer), 9B passes on one question only, whether the request runs code or a command (39 of 39). It wrongly
+calls the query structure altered in 16 of 38 cases where it is not. 4B passes on none.
+
+**Next.** Prompt version 2 names bare probes, written from `dev`; then one test on the unsure alerts of `calibration`,
+which no reader has seen, with the dataset's labels.
+
+**Decision (2026-12-23).** Until that test is passed the reader has no say in closing, escalating or the fused score. If a model describes a
 request to a person, 9B is the candidate, because its answers contradict each other far less often. Whether such a
 description is correct and useful has not been measured.
