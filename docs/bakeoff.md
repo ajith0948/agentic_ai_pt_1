@@ -247,3 +247,30 @@ reader's verdict here caught 37% of the attacks and called 88% of the benign ale
 **Decision (2026-12-23).** The reader has no say in closing, escalating or the fused score. If a model describes a
 request to a person, 9B is the candidate, because its answers contradict each other far less often. Whether such a
 description is correct and useful has not been measured.
+
+## What each agent part adds (`dev`, 2026-12-24)
+
+Final outcomes, after the closing rule and the gate. The agents never answered "benign". "Right" is the share of attacks
+among their "attack" answers. Intervals are resampled over alert types.
+
+| Suite | Agents | Answered | Right | All alerts that are attacks |
+|---|---|---|---|---|
+| `real_alerts`, 200 | blind, all roles | 23 (11.5%) | 17 (73.9%) | 20.5% |
+| `real_alerts`, 200 | blind, no challenger | 23 (11.5%) | 17 (73.9%) | 20.5% |
+| `real_alerts`, 153 | informed | 24 (15.7%) | 16 (66.7%) | 19.0% |
+| `real_alerts`, 153 | the same, no ML evidence | 19 (12.4%) | 15 (78.9%) | 19.0% |
+| `windows`, 75 | blind, all roles | 41 (54.7%) | 16 (39.0%) | 40.0% |
+| `windows`, 75 | blind, no challenger | 33 (44.0%) | 7 (21.2%) | 40.0% |
+| `windows`, 75 | informed | 30 (40.0%) | 9 (30.0%) | 40.0% |
+
+- **Few answers, but on `real_alerts` not random ones.** An "attack" there is right far more often than an average alert is
+  an attack: +0.534 [+0.151, +0.747] blind. On `windows` it is not.
+- **They do not add to ML there.** Among the alerts ML is unsure about (score 0.075 to 0.636) the agents say "attack" on 13
+  and are right on 11 (blind), 12 and 10 (informed). The same number of alerts with the highest ML score are right on 10 and
+  8. This was found by exploring small numbers; the frozen test asks the same question once, as fixed in
+  `reports/final/bench_v2/freeze.json`.
+- **The challenger changes no final outcome** on `real_alerts`. It changed the agents' own opinion on 24 of 200 alerts. The
+  ledger shows that without it no challenger call and 26 judge calls were made, instead of 199 of each. On `windows` it matters: 14 outcomes change, and without it 7 of 30 attacks are caught instead of 16 (coverage -0.107 [-0.368, +0.010]).
+- **First G3 fallback (proposer and judge only): followed, no gain.** The rule written before its run was to drop the
+  challenger only if more `real_alerts` alerts were answered. None were, so the design stays. The third fallback, training a small model (V7.1), needs new packages and its own decision and was not
+  started.
