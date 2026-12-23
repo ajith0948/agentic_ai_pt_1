@@ -195,9 +195,19 @@ As explanations, against the 40 blind readings (rule fixed before: at least 85% 
 commonest answer), 9B passes on one question only, whether the request runs code or a command (39 of 39). It wrongly
 calls the query structure altered in 16 of 38 cases where it is not. 4B passes on none.
 
-**Next.** Prompt version 2 names bare probes, written from `dev`; then one test on the unsure alerts of `calibration`,
-which no reader has seen, with the dataset's labels.
+**A second prompt did not help.** It names bare probes and defines an altered query. On 201 unsure `dev` alerts of all
+80 types (at most 3 per type), 9B:
 
-**Decision (2026-12-23).** Until that test is passed the reader has no say in closing, escalating or the fused score. If a model describes a
+| | Attacks caught | Benign right | Reader AUC | Mean with ML, gain over ML |
+|---|---|---|---|---|
+| Prompt 1 | 74% | 64% | 0.751 | +0.078 [-0.017, +0.174] |
+| Prompt 2 | 80% | 58% | 0.741 | +0.074 [-0.017, +0.172] |
+
+It moves the balance towards "attack" and sorts no better (-0.010 [-0.056, +0.033]). It does answer the query question as
+the blind reading does (18 of 18, before 8 of 18), but it was written after that reading was known. The rule set before
+the run was to go on to all 966 alerts and then to `calibration` only if it was better, so neither was run, and no
+reader has seen a `calibration` alert. Prompt 1 stays.
+
+**Decision (2026-12-23).** The reader has no say in closing, escalating or the fused score. If a model describes a
 request to a person, 9B is the candidate, because its answers contradict each other far less often. Whether such a
 description is correct and useful has not been measured.
