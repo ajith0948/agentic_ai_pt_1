@@ -120,7 +120,11 @@ at most 474 s per alert.
 | Own opinion: attacks called attack / benign called benign | 25 of 30 / 1 of 45 |
 | Without a decision, to a person | 34: no verdict from the evidence 24, a model step without an accepted result (`NeedsHuman`) 7, empty menu 3 |
 
-As on `real_alerts`, the agents call nearly everything an attack. Not run yet: the `ait_rm` rehearsal.
+As on `real_alerts`, the agents call nearly everything an attack.
+
+**Informed**, the same 75 alerts with the ML score and the rule risk shown (finished 2026-12-23): coverage 40.0%, all 30
+decisions "attack", 9 right and 21 wrong, F1 0.462. Own opinion: 24 of 30 attacks called attack, 1 of 45 benign called
+benign. Seeing the scores did not help here either. Not run yet: the `ait_rm` rehearsal.
 
 ## Does reading the raw request help? (the request reader)
 
@@ -207,6 +211,25 @@ It moves the balance towards "attack" and sorts no better (-0.010 [-0.056, +0.03
 the blind reading does (18 of 18, before 8 of 18), but it was written after that reading was known. The rule set before
 the run was to go on to all 966 alerts and then to `calibration` only if it was better, so neither was run, and no
 reader has seen a `calibration` alert. Prompt 1 stays.
+
+### One answer that may be useful: does the request run code?
+
+On the 39 blind readings with an answer, 9B agrees 39 times and the code facts (`command_injection`, `code_injection`,
+`jndi_lookup`, `serialized_object`) 30 times. On the 966 unsure `dev` alerts, found by exploring:
+
+| Says "runs code" | Alerts | Of them attacks (all unsure alerts: 56%) | Types |
+|---|---|---|---|
+| 9B | 225 | 74.7% [56, 97] | 45 |
+| Code facts | 146 | 61.6% [42, 98] | 27 |
+| 9B, where the code facts say no | 106 | 79.2% [53, 100] | 24 |
+
+Of the 57 benign alerts 9B flags, 52 are among those with a disputed label.
+
+**Test fixed before it is run** (2026-12-23), once, on the 236 unsure alerts of `calibration` (57 attack, 21 types), which
+no reader has seen: 9B, prompt 1, one alert at a time, the dataset's labels. The use would be the order in which a
+person sees unsure alerts, never closing or skipping one. It passes if the share of attacks among the alerts 9B flags,
+minus the share among all 236, is above zero with its 95% interval (resampled over types). Reported beside it, without
+deciding: the same for the code facts, and the alerts only 9B flags. Whatever comes out is recorded here.
 
 **Decision (2026-12-23).** The reader has no say in closing, escalating or the fused score. If a model describes a
 request to a person, 9B is the candidate, because its answers contradict each other far less often. Whether such a

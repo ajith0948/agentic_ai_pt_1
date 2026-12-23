@@ -562,7 +562,7 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** the tests pass with a scripted model.
 
 ### [ ] G3 — Gate: dev run, prompt iteration, final model
-> Status: not passed, 2026-12-23. `real_alerts`: coverage 11.5% blind (200 alerts) and 15.7% informed (153 of 200, stopped; 70% was out of reach). The agents' own opinion is no better than calling everything an attack. Two larger models did no better on 20 alerts (docs/bakeoff.md). A quarantined reader of the raw request, measured on all 966 alerts ML is unsure about, showed no gain over ML either (4B +0.008 AUC, 9B -0.040, both intervals include zero), so it decides nothing. `windows`, `ait_rm` and the other fallbacks have not run.
+> Status: not passed, 2026-12-23. `real_alerts`: coverage 11.5% blind (200 alerts) and 15.7% informed (153 of 200, stopped; 70% was out of reach). The agents' own opinion is no better than calling everything an attack. Two larger models did no better on 20 alerts (docs/bakeoff.md). A quarantined reader of the raw request, measured on all 966 alerts ML is unsure about, showed no gain over ML either (4B +0.008 AUC, 9B -0.040, both intervals include zero), so it decides nothing. `windows` (75 alerts): coverage 54.7% blind and 40.0% informed, every decision "attack", F1 0.561 and 0.462. `ait_rm` and the other fallbacks have not run.
 
 - **Model** Opus 5.5 · **Depends** V4.1–V4.8
 - **Do**
