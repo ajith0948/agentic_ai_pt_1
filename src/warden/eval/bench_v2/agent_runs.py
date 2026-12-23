@@ -10,6 +10,10 @@ Each result holds the final outcome (``prediction``, after the closing rule and 
 the agents judged before them (``opinion``, for measurement only). An alert for which the model or
 the knowledge search gave no answer at all is stored only once a later alert gets one, so a service
 that is down stops the run instead of filling it with abstentions.
+
+``without_challenger`` is the ablation arm (FR-EV2-04), on `dev` only. It keeps its own ledger and
+case files and takes saved replies from the cassette, so only requests the full agents never made
+reach the model.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ from warden.eval.bench_v2.freeze import load_manifest
 from warden.governance.audit_ledger import AuditLedger
 from warden.governance.policy_engine import LoadedPolicy, load_policy
 from warden.graph.build import build_graph
+from warden.graph.routing import agreed_threat
 from warden.ingest.event_store import EventStore
 from warden.kb.catalog import load_chunk_index
 from warden.llm.budget import Budget
@@ -41,6 +46,7 @@ from warden.llm.providers import load_models_config
 from warden.llm.router import CallMeta, Invoker, LLMRouter, NeedsHuman, default_invoker
 from warden.ml import alert_model as am
 from warden.ml import training_data as td
+from warden.models.agents_v2 import MAX_SELECTED, Challenge, Judgement
 from warden.models.alerts import Alert
 from warden.models.bench_v2 import BenchV2Item, BinaryLabel, MethodResult
 from warden.models.config_models import ModelRoute, ModelsConfig, ToolPolicyConfig
@@ -96,6 +102,23 @@ def _no_action(state: TriageState, config: RunnableConfig) -> dict[str, Any]:
 @node("human_review")
 def _no_review(state: TriageState, config: RunnableConfig) -> dict[str, Any]:
     return {"approvals": []}  # nobody is asked and nothing is approved
+
+
+@node("challenger")
+def _no_challenge(state: TriageState, config: RunnableConfig) -> dict[str, Any]:
+    """Nobody tests the proposal: a stand-in that agrees with it and adds nothing. As with a real
+    agreement, a threat stands as proposed and anything else goes to the judge."""
+    proposal = state["proposal"]
+    reply = Challenge(agrees=True, counter_selected=[], unanswered=[], verdict=proposal.verdict)
+    update: dict[str, Any] = {"challenge": reply}
+    if agreed_threat(proposal, reply):
+        update["judgement"] = Judgement(
+            verdict=proposal.verdict,
+            selected=proposal.selected[:MAX_SELECTED],
+            actions=[],
+            extra_query=None,
+        )
+    return update
 
 
 _STAGES: dict[str, NodeBody] = {"execute": _no_action, "human_review": _no_review}
@@ -217,10 +240,18 @@ class AgentsMethod:
         *,
         invoke: Invoker | None = None,
         transport: TransportFactory = local_transport,
+        challenger: bool = True,
     ) -> None:
         self.scores = scores
         self._invoke = invoke
         self._transport = transport
+        self._challenger = challenger
+
+    def without_challenger(self) -> AgentsMethod:
+        """The same agents without the challenger, for the `dev` ablation."""
+        return AgentsMethod(
+            self.scores, invoke=self._invoke, transport=self._transport, challenger=False
+        )
 
     def prepare(self, ctx: BenchContext, mode: str | None) -> None:
         """Every check that needs no alert, before the test lock is taken."""
@@ -239,6 +270,8 @@ class AgentsMethod:
     def __call__(
         self, ctx: BenchContext, items: Sequence[BenchV2Item], mode: str | None
     ) -> Iterator[MethodResult]:
+        if not self._challenger and any(item.split != "dev" for item in items):
+            raise AgentRunError("the agents run without a challenger on the dev split only")
         self.prepare(ctx, mode)
         assert mode is not None  # checked by prepare
         session = self._open(ctx, items, _MODES[mode])
@@ -268,6 +301,13 @@ class AgentsMethod:
             "limit in config/models.yaml, then run the same command again to resume"
         )
 
+    @property
+    def _cassette_mode(self) -> Literal["record", "replay_or_live"]:
+        return "record" if self._challenger else "replay_or_live"
+
+    def _name(self, mode: AgentMode) -> str:
+        return mode if self._challenger else f"{mode}-no-challenger"
+
     def _open(self, ctx: BenchContext, items: Sequence[BenchV2Item], mode: AgentMode) -> _Session:
         config = _load_config(ctx)
         for path in (ctx.paths.warden_db, ctx.paths.llm_db, ctx.paths.data / "agent_runs"):
@@ -294,9 +334,11 @@ class AgentsMethod:
             alerts=alerts,
             neighbours=neighbours,
             scores=self.scores(ctx, items) if mode == "informed" else {},
-            cassette=Cassette(ctx.paths.llm_db, mode="record"),
+            cassette=Cassette(ctx.paths.llm_db, mode=self._cassette_mode),
             budget=Budget(ctx.paths.llm_db),
-            graph=build_graph(stages=_STAGES),
+            graph=build_graph(
+                stages=_STAGES if self._challenger else {**_STAGES, "challenger": _no_challenge}
+            ),
         )
 
     def _triage(self, session: _Session, item: BenchV2Item) -> tuple[MethodResult, bool]:
@@ -348,7 +390,7 @@ class AgentsMethod:
         or the knowledge search gave no answer."""
         ctx, config, alert_id = session.ctx, session.config, item.alert_id
         alert = session.alerts[alert_id]
-        folder = ctx.paths.data / "agent_runs" / session.mode / item.split
+        folder = ctx.paths.data / "agent_runs" / self._name(session.mode) / item.split
         ledger = AuditLedger(folder / "ledger" / f"{alert_id}.jsonl")
         router = _Watched(
             LLMRouter(
@@ -369,10 +411,10 @@ class AgentsMethod:
         initial: TriageState = {
             "case_id": alert_id,
             "run_config": RunConfig(
-                config_name=f"bench-agents-{session.mode}",
+                config_name=f"bench-agents-{self._name(session.mode)}",
                 agent_design="v2",
                 agent_mode=session.mode,
-                cassette_mode="record",
+                cassette_mode=self._cassette_mode,
                 policy_sha256=config.policy.sha256,
             ),
         }

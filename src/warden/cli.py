@@ -38,6 +38,11 @@ from warden.eval.bench_builder import (
     resolve_missing_label_ids,
     run_build_bench,
 )
+from warden.eval.bench_v2.ablation_runs import (
+    AblationError,
+    run_agent_ablation,
+    run_no_typed_facts,
+)
 from warden.eval.bench_v2.bakeoff import BakeoffError, run_bakeoff
 from warden.eval.bench_v2.build import BuildError, detect_suite, ingest_suite, label_suite
 from warden.eval.bench_v2.context import (
@@ -1374,6 +1379,26 @@ def bench_run(
         raise typer.Exit(code=1) from exc
     typer.echo(format_report(report))
     typer.echo(f"results: {report.results_path}")
+
+
+@bench_app.command("ablate")
+def bench_ablate(
+    suite: str = typer.Option(..., "--suite", help="real_alerts or windows."),
+    name: str = typer.Option(
+        ..., "--name", help="'no typed facts', 'no challenger' or 'no ML evidence'."
+    ),
+    mode: str = typer.Option("blind", "--mode", help="Of 'no challenger': blind or informed."),
+) -> None:
+    """Measure one part of the system on dev by leaving it out."""
+    try:
+        if name == "no typed facts":
+            written = run_no_typed_facts(suite)
+        else:
+            written = run_agent_ablation(suite, name, mode=mode)
+    except AblationError as exc:
+        typer.echo(f"bench ablate: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"wrote {written}")
 
 
 @bench_app.command("fit-fusion")

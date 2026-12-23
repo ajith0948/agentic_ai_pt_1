@@ -1,10 +1,11 @@
-"""The ``dev`` ablations of the v2 report (FR-EV2-04): their files, and the one that needs no
-language model.
+"""The ``dev`` ablations of the v2 report (FR-EV2-04): their files, and how each is made.
 
 One file per suite, ablation and method, holding each ``dev`` alert's answer with and without the
 part (``models.measured.AblationRun``). Only ``dev`` is ever read or written: an alert of another
-split is refused on the way in and on the way out. ``no challenger``, ``no ML evidence`` and
-``no typed facts`` of the agents need an agent run, which writes its file with ``write_ablation``.
+split is refused on the way in and on the way out. ``run_no_typed_facts`` is of the alert model and
+calls no language model. The two of the agents compare with their stored results: ``no challenger``
+runs the agents again without it, and ``no ML evidence`` sets the blind answers beside the informed
+ones.
 """
 
 from __future__ import annotations
@@ -18,19 +19,28 @@ from typing import cast, get_args
 import numpy as np
 
 from warden.detection.risk_score import RiskConfigError
+from warden.eval.bench_v2.agent_runs import AgentRunError, AgentsMethod
 from warden.eval.bench_v2.context import BenchContext, BenchIsolationError, bench_context
 from warden.eval.bench_v2.freeze import FreezeError, load_manifest
+from warden.eval.bench_v2.runner import (
+    METHODS,
+    RunError,
+    _agent_results,
+    _read_results,
+    _write_results,
+)
 from warden.ml import alert_model as am
 from warden.ml import training_data as td
 from warden.ml.novelty import train_novelty
 from warden.ml.train import MIN_TRAINING_EVENTS, TrainError
-from warden.models.bench_v2 import BinaryLabel
+from warden.models.bench_v2 import BenchV2Manifest, BinaryLabel
 from warden.models.measured import (
     AblationMethod,
     AblationName,
     AblationPrediction,
     AblationRun,
     AblationSuite,
+    Mode,
 )
 from warden.models.ml import ModelVariant
 from warden.paths import WardenPaths, get_paths
@@ -91,6 +101,103 @@ def read_ablations(paths: WardenPaths) -> list[AblationRun]:
                 _check_dev(paths, run)
                 runs.append(run)
     return runs
+
+
+# --- the agents ------------------------------------------------------------------------------
+
+
+def _training_suite(ctx: BenchContext, manifest: BenchV2Manifest) -> AblationSuite:
+    if ctx.suite not in get_args(AblationSuite) or manifest.suite != ctx.suite:
+        raise AblationError(f"not a training suite: choose {' or '.join(get_args(AblationSuite))}")
+    return cast(AblationSuite, ctx.suite)
+
+
+def ablate_challenger(
+    ctx: BenchContext, manifest: BenchV2Manifest, paths: WardenPaths, *, mode: Mode
+) -> Path:
+    """Run the agents without the challenger on the ``dev`` alerts that the full agents answered,
+    and write the ablation file. Each result is kept at once beside it, so a stopped run resumes.
+    ``paths`` are the project's own, as for ``write_ablation``."""
+    suite = _training_suite(ctx, manifest)
+    full = _agent_results(ctx, mode, "dev")
+    items = [i for i in manifest.items if i.split == "dev" and i.alert_id in full]
+    if not items:
+        raise AblationError(f"{suite}: no {mode} agents results on dev to compare with")
+    kept = ablation_path(paths, suite, "no challenger", "agents").with_name("results.parquet")
+    done = _read_results(kept, (suite, "dev", "agents", mode))
+    pending = [item for item in items if item.alert_id not in done]
+    agents = METHODS["agents"]
+    assert isinstance(agents, AgentsMethod)
+    if pending:
+        try:
+            for result in agents.without_challenger()(ctx, pending, mode):
+                done[result.alert_id] = result
+                _write_results(kept, done)
+        except AgentRunError as exc:
+            raise AblationError(str(exc)) from exc
+    rows = [
+        AblationPrediction(
+            alert_id=item.alert_id,
+            full=full[item.alert_id].prediction,
+            ablated=done[item.alert_id].prediction,
+        )
+        for item in items
+    ]
+    return write_ablation(
+        paths,
+        AblationRun(
+            name="no challenger", suite=suite, method="agents", mode=mode, split="dev", rows=rows
+        ),
+    )
+
+
+def ablate_ml_evidence(ctx: BenchContext, manifest: BenchV2Manifest, paths: WardenPaths) -> Path:
+    """The informed answers beside the blind ones, on the ``dev`` alerts with both."""
+    suite = _training_suite(ctx, manifest)
+    informed, blind = (_agent_results(ctx, mode, "dev") for mode in ("informed", "blind"))
+    shared = sorted(
+        i.alert_id
+        for i in manifest.items
+        if i.split == "dev" and i.alert_id in informed and i.alert_id in blind
+    )
+    if not shared:
+        raise AblationError(f"{suite}: no dev alert has both an informed and a blind result")
+    rows = [
+        AblationPrediction(alert_id=i, full=informed[i].prediction, ablated=blind[i].prediction)
+        for i in shared
+    ]
+    return write_ablation(
+        paths,
+        AblationRun(
+            name="no ML evidence",
+            suite=suite,
+            method="agents",
+            mode="informed",
+            split="dev",
+            rows=rows,
+        ),
+    )
+
+
+def run_agent_ablation(suite: str, name: str, *, mode: str = "blind") -> Path:
+    """One of the agents' ablations, by its name in the report."""
+    if suite not in get_args(AblationSuite):
+        raise AblationError(f"not a training suite: choose {' or '.join(get_args(AblationSuite))}")
+    if mode not in get_args(Mode):
+        raise AblationError(f"unknown mode: {mode!r}")
+    outer = get_paths()  # as in run_no_typed_facts
+    try:
+        with bench_context(cast(AblationSuite, suite)) as ctx:
+            manifest = load_manifest(ctx.paths.bench_manifest_file)
+            if name == "no challenger":
+                return ablate_challenger(ctx, manifest, outer, mode=cast(Mode, mode))
+            if name == "no ML evidence":
+                return ablate_ml_evidence(ctx, manifest, outer)
+    except (RunError, FreezeError, BenchIsolationError) as exc:
+        raise AblationError(f"{suite}: {exc}") from exc  # messages made by the code
+    except (ValueError, OSError, sqlite3.Error) as exc:
+        raise AblationError(f"{suite}: {type(exc).__name__}") from exc
+    raise AblationError("an agent ablation is 'no challenger' or 'no ML evidence'")
 
 
 # --- no typed facts, for the alert model -----------------------------------------------------

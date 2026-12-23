@@ -436,3 +436,29 @@ gate; the thresholds were fitted on the same alerts, so this is not an independe
 
 On `windows` nothing can be closed: 15 calibration attacks are too few. Without agents `hybrid`
 closes nothing on any suite, so "close" here is only what the deferral would allow.
+
+## Gate G4: the trade-off and the operating point (2026-12-24)
+
+G4 did not pass (TASKS.md), so its fallback applies: report the trade-off and pick the point that keeps
+the missed-attack bound. `real_alerts`, the ML layer alone: limits fitted on `calibration`, applied to
+the out-of-fold scores of the 5,861 `dev` alerts; 95% intervals resampled over alert types.
+
+| Allowed miss rate in the fit | Looks harmless below | Handled without a person | Right when handled | Attacks called harmless |
+|---|---|---|---|---|
+| 0.3% to 1% | 0.0750 | 70.3% [34.1, 84.3] | 96.6% [84.5, 99.0] | 0.6% [0.1, 1.5] |
+| 1.5% to 5% | 0.1495 | 74.4% [40.5, 87.1] | 96.4% [85.9, 98.7] | 2.0% [1.0, 3.6] |
+
+The scores are steps, so there are only these two points. Above 0.6364 an alert counts as an attack in
+both.
+
+**Chosen: 0.0750** (allowed miss rate 1%). It is the only point whose whole interval stays under the 2%
+bound, for 4 points less automation. The other two G4 limits hold on the point values, but the intervals
+over alert types are wide and reach below both.
+
+What this decides, and what it does not:
+
+- It is how the ML scores of the frozen test will be read as three groups, fixed before that test runs.
+- It closes nothing in the product. The gate still needs a trusted citation to close an alert, and
+  letting ML close alone would be a change of policy for the user to approve.
+- `fusion.json` keeps its 2% limits. `hybrid` closes nothing on `real_alerts` with either point.
+- On `windows` nothing can be closed: 15 calibration attacks, 49 needed.
