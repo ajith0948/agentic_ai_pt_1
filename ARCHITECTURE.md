@@ -709,6 +709,7 @@ Action catalogue (policy):
 |---|---|---|---|
 | `field_analyst` | local Ollama `qwen3.5:4b`, thinking off | none | Local-only, 2026-10-24 directive (ADR-019's superseding decision) — no cloud fallback on purpose. Chosen by the bake-off (`docs/bakeoff.md`) |
 | `proposer`, `challenger`, `judge` | local Ollama `qwen3.5:4b`, thinking off | none | The v2 agents (§17.6). Chosen by the bake-off |
+| `request_reader` | local Ollama `qwen3.5:4b`, thinking off | none | Reads one web request raw and answers in enums (§17.6). Measured, not connected to any decision |
 | `behavioral_analyst` | local Ollama `llama3.2:3b-instruct-q4_K_M` | none | Local-only, same decision |
 | `adjudicator` | local Ollama `llama3.2:3b-instruct-q4_K_M` | none | Local-only, same decision |
 | `baseline` | local Ollama `llama3.2:3b-instruct-q4_K_M` | none | Eval-only (B0/B1); the same route as `adjudicator`, so the comparison is fair |
@@ -2403,6 +2404,14 @@ A reply holds no free text: every string is an enum or an id with a pattern and 
 - Extra round: code chooses the arguments (`siem.search_events` 60 minutes, `siem.logon_history` 120 minutes, handles from the case). Options resting only on the new evidence are added at the end, so earlier numbers keep their meaning (a full menu drops its lowest unnamed option). The judge runs again only if an option was added, and a second `extra_query` is ignored. A refused query is `needs_human`.
 - `to_verdict` node: closing rule, then `to_verdict`. Action targets are the case's handles for `isolate_host`, `disable_account` and `kill_process`; other actions are dropped. A failed citation check on v2 goes to `needs_human`, never to `adjudicator`.
 - A v2 role missing from `models.yaml`, a missing or malformed checklist (a family without its own uses `generic`), an empty menu, informed mode without both `configurable['ml_score']` and `configurable['rule_risk']`, a guard failure after the retry, no verdict from `to_verdict` and any node error all end in `needs_human`.
+
+**Request reader** (`agents/request_reader.py`, `models/request_reading.py`, `prompts/request_reader.md`; built and measured, **not connected** to the graph, the fusion or any decision). The agents above judge from facts and handles, so what a web request says is lost to them. This quarantined role reads one request and its response raw and spotlighted, and answers in enums only.
+
+- `read_request(router, event, *, claim, case_id) -> RequestReading`. `claim` is the attack type the detector named, one plain word (`[a-z0-9_]{1,64}`). `RequestAnswers` has eight `Literal` fields: request kind, role of the suspicious text, asks for a forbidden file or path, runs code or a command, query structure altered, fits the claim, response effect, verdict. No field holds free text and no tool is available.
+- `exchange_parts` fixes what is shown and how much of it (request: method 20 characters, path 600, query 1,200, headers 900, parameters 800, body 1,500; response: status 10, headers 300, body 1,000). Address lines are taken out of the headers. Addresses, ports, the forwarded-for value and the outside detector's rule name are never shown. An event without a request raises `UnreadableRequest`.
+- A reply that repeats the spotlight boundary is refused (`boundary_leak`).
+- Whoever writes the request can steer the answer, so a reading is never a reason to close. `allows_closing(reading, taint)` can only object: no reading, an unscanned case, any injection finding, request text past the limits, or a verdict of attack. At these limits 40.2% of benign and 6.6% of attack `dev` alerts of `real_alerts` have unread request text.
+- Role `request_reader` in `config/models.yaml` (optional), stage `request_reader: [ollama]` in `config/provider_policy.yaml`. Measurements: `docs/bakeoff.md`.
 
 `RunConfig` gains `agent_design: Literal["v1", "v2"] = "v1"`, `agent_mode: Literal["blind", "informed"] = "blind"` and `cascade: bool = False`. The three are left out of the serialised `RunConfig` while at their defaults, so v1 node digests are unchanged. `agent_design` picks the path after `retrieve_kb` at run time; one compiled graph serves both. Prompts: `prompts/proposer.md`, `prompts/challenger.md`, `prompts/judge.md`.
 

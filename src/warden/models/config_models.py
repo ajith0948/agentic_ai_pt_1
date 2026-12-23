@@ -26,13 +26,14 @@ REQUIRED_ROLES = frozenset(
         "baseline",
     }
 )
-# Accepted but not required. The first two are hosted-only and not shipped (ADR-022). The last three
-# belong to the v2 graph (ARCHITECTURE §17.6); the v1 graph runs without them.
+# Accepted but not required. The first two are hosted-only and not shipped (ADR-022). The last four
+# belong to v2 (ARCHITECTURE §17.6); the v1 graph runs without them.
 OPTIONAL_ROLES = frozenset(
     {
         "injection_classifier",
         "embeddings",
         "embeddings_local",
+        "request_reader",
         "proposer",
         "challenger",
         "judge",
@@ -198,6 +199,7 @@ POLICY_STAGES: frozenset[str] = frozenset(
         "field_analyst",
         "behavioral_analyst",
         "adjudicator",
+        "request_reader",
         "proposer",
         "challenger",
         "judge",

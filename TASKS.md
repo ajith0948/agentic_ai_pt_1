@@ -616,6 +616,7 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** the tests pass.
 
 ### [ ] G4 — Gate
+> Status: **not passed**, measured 2026-12-23 without agents: thresholds from `calibration`, applied to out-of-fold `dev` scores. `real_alerts`, ML thresholds: 74.4% automated [40.5, 87.1], accuracy 96.4% [85.9, 98.7], missed attacks 1.98% [1.0, 3.6]; all three limits are met, by a narrow margin (all three hold in 41% of resamples over alert types). `real_alerts`, stacker thresholds: 82.8%, 92.8%, but 3.9% missed: not met. `windows`: 45.3% automated, accuracy 73.5%, nothing closed (15 calibration attacks, 49 needed): not met. These count a low ML score as "closed"; the policy gate itself closes nothing without a trusted citation.
 - **Model** Opus 5.5 · **Depends** V5.1–V5.4
 - **Done when** IMPLEMENTATION_PLAN §1.2 G4 holds on cross-fitted `dev` and `calibration` scores.
 

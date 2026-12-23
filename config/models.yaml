@@ -39,6 +39,18 @@ roles:
       rpm: 30
       rpd: 5000
 
+  # Reads one raw web request and answers in a fixed vocabulary (ARCHITECTURE §17.6).
+  request_reader:
+    - provider: ollama
+      model: qwen3.5:4b
+      structured_method: json_schema
+      max_tokens: 300
+      num_ctx: 8192
+      think: false
+      timeout_s: 60
+      rpm: 60
+      rpd: 10000
+
   # The v2 agents (ARCHITECTURE §17.6). Chosen by the bake-off (docs/bakeoff.md, V4.2).
   proposer:
     - provider: ollama

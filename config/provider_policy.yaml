@@ -16,7 +16,8 @@ stages:
   field_analyst: [ollama]
   behavioral_analyst: [ollama]
   adjudicator: [ollama]
-  # The v2 agents (ARCHITECTURE §17.6).
+  # The v2 agents (ARCHITECTURE §17.6). The request reader is shown raw untrusted text.
+  request_reader: [ollama]
   proposer: [ollama]
   challenger: [ollama]
   judge: [ollama]

@@ -107,3 +107,29 @@ coverage could be at most 35.5%.
 **What follows.** Fallback 2 of IMPLEMENTATION_PLAN §1.2 (the next model) was tried on 20 alerts and did not help, see
 above. Fallback 1 (proposer and judge only) and fallback 3 (V7.1, fine-tuning) were not tried. The plan lets V5 proceed
 with the measured numbers. Not run yet: `windows`, blind and informed, and the `ait_rm` rehearsal.
+
+## Does reading the raw request help? (the request reader)
+
+The agents above see facts, not the request. A quarantined role (ARCHITECTURE §17.6) was built to read it and answer in
+enums. All checks use `real_alerts` `dev`, 2026-12-23. Intervals are 95%, resampled over alert types.
+
+**Settings, checked first**
+
+- **Two alerts at a time or one.** On 160 alerts two at a time took 211 s against 296 s, but six alerts got different
+  answers and all four changed verdicts went from right to wrong. One at a time is kept.
+- **Repeat penalty.** Balanced accuracy 0.663 with the model's own `presence_penalty` of 1.5 and 0.669 without it,
+  difference inside [-0.030, +0.013]. The default is kept.
+
+**500 alerts picked at random** (106 attack, 394 benign, 60 types, none used before), `qwen3.5:4b`, 2.0 s per alert,
+no failures:
+
+| Measure | Value |
+|---|---|
+| Reader's verdict: attacks caught / benign right | 56% / 52% (balanced accuracy 0.538) |
+| ML alone, AUC | 0.936 |
+| ML with the reader's answers, AUC | 0.948, gain +0.011 [-0.005, +0.043] |
+| Closing by ML alone | 339 of 394 benign, 1 of 106 attacks missed |
+| Closing when the reader also says benign | 172 of 394 benign, 0 of 106 missed |
+
+The reader as a second signature halves the closing to save one attack. Its most useful answer, the effect of the
+response, is mostly the status code, which needs no model.
