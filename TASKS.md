@@ -465,7 +465,7 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 ## Phase V4 — Multi-agent v2
 
 ### [x] V4.1 — Route options, candidates, reliability probe
-> Status: done 2026-12-23. Built ahead of its gate on the user's request (2026-12-22). Two of five candidates measured: the three 8B and 9B models do not fit beside the user's open applications (docs/bakeoff.md). The probe now leaves out alerts whose prompt no candidate can read.
+> Status: done 2026-12-23. Built ahead of its gate on the user's request (2026-12-22). All five candidates measured; the three 8B and 9B models need the other applications closed (docs/bakeoff.md). The probe now leaves out alerts whose prompt no candidate can read.
 
 - **Model** Sonnet 5.5 · **Req** FR-AG2-01 · **Depends** G2a · **Arch** §17.6
 - **Files** create `src/warden/eval/bench_v2/bakeoff.py`, `tests/unit/test_bakeoff.py`; modify `src/warden/models/config_models.py` (`ModelRoute.think`, `ModelRoute.num_ctx`, `ModelsConfig.candidates`), `src/warden/llm/providers.py`, `config/models.yaml`, `config/provider_policy.yaml`, `src/warden/models/provider_policy.py`, `src/warden/cli.py`
@@ -562,7 +562,7 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Done when** the tests pass with a scripted model.
 
 ### [ ] G3 — Gate: dev run, prompt iteration, final model
-> Status: not passed, 2026-12-23. First blind run on `real_alerts` stopped at 78 of 200 alerts: coverage 12.8%, and 70% was out of reach. The agents' own opinion is no better than calling everything an attack (docs/bakeoff.md). `windows`, `ait_rm`, informed mode and the fallbacks have not run.
+> Status: not passed, 2026-12-23. `real_alerts`: coverage 11.5% blind (200 alerts) and 15.7% informed (153 of 200, stopped; 70% was out of reach). The agents' own opinion is no better than calling everything an attack. Two larger models did no better on 20 alerts (docs/bakeoff.md). `windows`, `ait_rm` and the other fallbacks have not run.
 
 - **Model** Opus 5.5 · **Depends** V4.1–V4.8
 - **Do**

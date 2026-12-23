@@ -19,15 +19,14 @@ better on its own kind of call. This is the working choice; G3 confirms or repla
 
 | Model | Schema-valid | Median | p95 | VRAM | Failed calls |
 |---|---|---|---|---|---|
-| `llama3.2-3b` | **57.5%** | 8.4 s | 9.6 s | 2,962 MB | 0 |
+| `qwen3-8b` | **65.0%** | 18.5 s | 26.4 s | 5,899 MB | 0 |
+| `llama3.2-3b` | 57.5% | 8.4 s | 9.6 s | 2,962 MB | 0 |
+| `qwen3.5-9b` | 55.0% | 21.0 s | 31.5 s | 5,190 MB | 0 |
 | `qwen3.5-4b` | 32.5% | 14.6 s | 19.8 s | 3,199 MB | 0 |
-| `qwen3-8b` | not measured | | | | |
-| `qwen3.5-9b` | not measured | | | | |
-| `foundation-sec-1.1-8b` | not measured | | | | |
+| `foundation-sec-1.1-8b` | 0.0% | 11.7 s | 14.1 s | 5,543 MB | 0 |
 
-- **The three larger models were not measured.** With 8,192 tokens of context they need about 6.2 GB of VRAM, which
-  the open applications do not leave. The rest goes to RAM, and runs were stopped when the PC ran short of it. They
-  could be measured with the other applications closed.
+- **The three larger models need the other applications closed.** They were measured on 2026-12-23 from 12:55 to 13:33
+  with the applications closed. During the night a run with `qwen3-8b` was stopped because the PC ran short of memory.
 - **The first measurement was wrong and was replaced.** It gave Qwen 7.5% and Llama 67.5%. For Qwen, 26 of 40 calls
   were refused by Ollama because the prompt was longer than the context (up to 420,000 characters). That measures the
   prompt and not the model. The probe now leaves such alerts out and prints how many: 98 here.
@@ -53,6 +52,22 @@ The verdict columns show the agents' own opinion before the closing rule and the
 - Qwen leans to "attack" and Llama to "benign". Llama called 4 of 6 attacks benign, which is the worse mistake here.
 - Neither model separates the classes well from the facts alone. G3 measures that on 200 and 100 alerts.
 
+### Would a larger model judge better?
+
+The same 20 `real_alerts` alerts (10 attack, 10 benign), final prompts, 2026-12-23 from 13:33 to 14:23. Every one of
+the 300 calls was schema-valid.
+
+| Model | Attacks called attack | Benign called attack | Final decisions (right / wrong) | Median per alert |
+|---|---|---|---|---|
+| `qwen3.5-4b` | 9 of 10 | 9 of 10 | 7 / 1 | 32 s |
+| `qwen3-8b` | 8 of 10 | 8 of 10 | 2 / 1 | 45 s |
+| `qwen3.5-9b` | 7 of 10 | 9 of 10 | 7 / 1 | 65 s |
+
+No. Twenty alerts are few, but none of the three separates the classes, so the limit is more likely what the agents are
+shown than the size of the model. `qwen3.5:4b` stays: it is the fastest and it fits beside other applications.
+`qwen3-8b` now has the highest rate on the v1 call, but 65.0% against 57.5% is 3 alerts of 40, and it needs the other
+applications closed, so the v1 roles stay on `llama3.2:3b` too.
+
 ## What these checks changed
 
 - **Prompts, version 2.** Version 1 made the closing burden part of the question, and the model answered
@@ -62,26 +77,33 @@ The verdict columns show the agents' own opinion before the closing rule and the
   unread text can never be closed.
 - **Speed.** Building the view compared every event with every other one: 41 minutes for one `windows` alert.
 
-## G3, first dev run (not passed)
+## G3 on `real_alerts` (not passed)
 
-`bench run --suite real_alerts --method agents --mode blind --split dev --limit 200 --sample-seed 0` with `qwen3.5:4b`,
-2026-12-23. The run was stopped after 78 of 200 alerts (16 attack, 62 benign) because the PC ran short of memory. It
-was not resumed: with 10 of 78 decided, coverage could reach at most 66% (132 of 200) even if every other alert were
-decided. The 78 results are saved, and the same command would continue from them.
+`bench run --suite real_alerts --method agents --split dev --limit 200 --sample-seed 0` with `qwen3.5:4b`, 2026-12-23.
+The blind run is complete. The informed run, which shows the agents the machine learning score and the rule risk, was
+stopped at 153 of 200 alerts because the PC ran short of memory. It cannot reach the gate: with 24 of 153 decided,
+coverage could be at most 35.5%.
 
-| Measure | Result | Gate |
-|---|---|---|
-| Coverage (final decision) | **12.8%** (10 of 78) | at least 70% |
-| F1 on decided alerts | 0.824 (7 attacks right, 3 benign wrong, no benign decision) | at least 0.75 |
-| Median time per alert | 34 s | at most 90 s |
-| Schema-valid | every agent gave a usable reply on all 78 alerts | at least 98% |
+| Measure | Blind, 200 alerts | Informed, 153 alerts | Gate |
+|---|---|---|---|
+| Attack / benign alerts | 41 / 159 | 29 / 124 | |
+| Coverage (final decision) | **11.5%** (23) | **15.7%** (24) | at least 70% |
+| F1 on decided alerts | 0.850 (17 right, 6 wrong) | 0.800 (16 right, 8 wrong) | at least 0.75 |
+| Own opinion: attacks called attack | 31 of 41 | 26 of 29 | |
+| Own opinion: benign called benign | 32 of 158 | 16 of 124 | |
+| Own opinion: F1 | 0.313 | 0.319 | |
+| Median time per alert | about 34 s | 30 s | at most 90 s |
 
-- **The F1 rests on 10 alerts, all decided "attack".** It says little.
-- **The agents' own opinion does not separate the classes.** Before the closing rule they called 14 of 16 attacks and
-  56 of 62 benign alerts an attack: F1 0.326. Calling everything an attack would give 0.340 on the same alerts.
-- **68 of 78 alerts ended with no verdict,** because no selected option supports an attack and none is a trusted sign
-  of a benign cause. In the cases read, `real_alerts` gave no asset, history or reputation record, which is what
-  a benign verdict needs, so it probably cannot be reached there at all.
+- **Every final decision was "attack",** so the F1 on decided alerts says little. No alert was closed as benign.
+- **The agents' own opinion does not separate the classes.** Calling everything an attack would give F1 0.340 (blind
+  sample) and 0.319 (informed sample). The balanced accuracy of the blind run is 0.479, where 0.5 is chance.
+- **Seeing the machine learning score did not help.** The two samples differ in size, so compare each with its own
+  "everything is an attack" value.
+- **Most alerts end with no verdict,** because no selected option supports an attack and none is a trusted sign of a
+  benign cause. In the cases read, `real_alerts` gave no asset, history or reputation record, which is what a benign
+  verdict needs, so it probably cannot be reached there at all.
 - For comparison, the machine learning model reaches F1 0.7996 on the same `dev` split (cross-validated, all alerts).
 
-Not run yet: `windows`, the `ait_rm` rehearsal, informed mode, and the fallbacks of IMPLEMENTATION_PLAN §1.2.
+**What follows.** Fallback 2 of IMPLEMENTATION_PLAN §1.2 (the next model) was tried on 20 alerts and did not help, see
+above. Fallback 1 (proposer and judge only) and fallback 3 (V7.1, fine-tuning) were not tried. The plan lets V5 proceed
+with the measured numbers. Not run yet: `windows`, blind and informed, and the `ait_rm` rehearsal.
