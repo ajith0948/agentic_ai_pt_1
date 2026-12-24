@@ -97,13 +97,6 @@ class RunReport:
     notes: tuple[str, ...] = ()  # what the method says about its own answers
 
 
-def _neighbour_view(alert: Alert) -> Alert:
-    """``alert`` without what ``score_alert`` never reads and what is large: its event ids."""
-    return alert.model_copy(
-        update={"trigger_event_ids": [], "context_event_ids": [], "rule_title": "", "family": ""}
-    )
-
-
 def _rule_risks(
     ctx: BenchContext, items: Sequence[BenchV2Item]
 ) -> tuple[dict[str, RuleRisk], dict[str, float]]:
@@ -127,7 +120,7 @@ def _rule_risks(
             split = items[0].split if one_split else None
         if split not in splits:
             continue
-        slim = _neighbour_view(alert)
+        slim = td.neighbour_view(alert)
         pools[split, alert.host].append(slim)
         item = wanted.get(alert.alert_id)
         if item is not None and alert_sha256(alert) == item.sha256:
@@ -224,12 +217,15 @@ def _answers(
 
 def _scorable(
     ctx: BenchContext, manifest: BenchV2Manifest, items: Sequence[BenchV2Item]
-) -> td.AlertInputs:
-    """The inputs of the whole split (neighbours come from it), checked against ``items``."""
+) -> Iterator[td.AlertInputs]:
+    """The inputs of ``items``, checked against the manifest, in batches. Neighbours come from the
+    whole split."""
     stored = {item.alert_id: item for item in manifest.items if item.split == items[0].split}
     if any(stored.get(item.alert_id) != item for item in items):
         raise RunError("the manifest on disk and the one of this run differ")
-    return td.split_inputs(ctx, list(stored.values())).scorable()
+    wanted = {item.alert_id for item in items}
+    for inputs in td.input_batches(ctx, list(stored.values()), wanted):
+        yield inputs.scorable()
 
 
 @dataclass(frozen=True)
@@ -258,21 +254,21 @@ def _alert_model_scores(ctx: BenchContext, items: Sequence[BenchV2Item]) -> _Sco
             scores = td.dev_probabilities(ctx, manifest, source, model, entry)
             missing = _NO_FOLD
         else:
-            inputs = _scorable(ctx, manifest, items)
-            readable = inputs.readable(source.variant)
-            kept = {alert.alert_id for alert in readable.alerts}
-            reasons = {
-                alert.alert_id: td.NO_WEB_REQUEST
-                for alert in inputs.alerts
-                if alert.alert_id not in kept
-            }
             novel = am.load_novelty(source.root, variant=source.variant)
-            if readable.alerts:
-                frame = td.scoring_frame(
-                    readable, novel, model_suite=source.suite, variant=source.variant
+            for inputs in _scorable(ctx, manifest, items):
+                readable = inputs.readable(source.variant)
+                kept = {alert.alert_id for alert in readable.alerts}
+                reasons.update(
+                    (alert.alert_id, td.NO_WEB_REQUEST)
+                    for alert in inputs.alerts
+                    if alert.alert_id not in kept
                 )
-                facts = [readable.facts[alert.alert_id] for alert in readable.alerts]
-                final = {s.alert_id: s for s in am.score_alerts(model, frame, facts)}
+                if readable.alerts:
+                    frame = td.scoring_frame(
+                        readable, novel, model_suite=source.suite, variant=source.variant
+                    )
+                    facts = [readable.facts[alert.alert_id] for alert in readable.alerts]
+                    final.update((s.alert_id, s) for s in am.score_alerts(model, frame, facts))
             scores = dict.fromkeys(reasons)
             scores.update({alert_id: score.probability for alert_id, score in final.items()})
             missing = _NO_TRIGGER
@@ -405,13 +401,14 @@ def _novelty(
         if dev is not None and items[0].split == "dev":
             scores, missing = dev.scores, _NO_FOLD
         else:
-            inputs = _scorable(ctx, manifest, items)
             novel = am.load_novelty(source.root, variant=source.variant)
-            values = td.score_novelty(novel, inputs, source.variant)[:, 0]
-            scores = {
-                alert.alert_id: float(value)
-                for alert, value in zip(inputs.alerts, values, strict=True)
-            }
+            scores = {}
+            for inputs in _scorable(ctx, manifest, items):
+                values = td.score_novelty(novel, inputs, source.variant)[:, 0]
+                scores.update(
+                    (alert.alert_id, float(value))
+                    for alert, value in zip(inputs.alerts, values, strict=True)
+                )
             missing = _NO_TRIGGER
     except (td.TrainingDataError, am.AlertModelError) as exc:
         raise RunError(str(exc)) from exc

@@ -19,7 +19,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter, defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast, get_args
@@ -76,22 +76,24 @@ __all__ = [
     "dev_novelty",
     "dev_probabilities",
     "for_novelty",
+    "input_batches",
     "inputs_from_store",
     "load_split",
     "model_frame",
     "model_source",
+    "neighbour_view",
     "novelty_matrix",
     "novelty_sha256",
     "read_only_ml_dir",
     "rule_metadata_leaks",
     "score_novelty",
     "scoring_frame",
-    "split_inputs",
     "train_suite",
     "transfer_check",
 ]
 
 _SPLITS: tuple[TrainingSplit, ...] = ("dev", "calibration")
+BATCH_EVENTS = 20_000  # trigger events held at once while a run is scored
 
 # What an access log holds (ARCHITECTURE §17.5): the only fields the `portable` novelty reads,
 # and the only fact columns its model gets (an access log has no `http.*` facts).
@@ -186,18 +188,17 @@ def _store(ctx: BenchContext) -> EventStore:
     return EventStore(ctx.paths.warden_db)
 
 
+def _stored_alert(store: EventStore, item: BenchV2Item) -> Alert:
+    alert = store.get_alert(item.alert_id)
+    if alert is None or alert_sha256(alert) != item.sha256:
+        raise TrainingDataError("the stored alerts and the manifest differ: freeze the suite again")
+    return alert
+
+
 def _stored_alerts(ctx: BenchContext, items: Sequence[BenchV2Item]) -> list[Alert]:
     """The alerts of exactly these manifest items, each checked against its hash."""
     store = _store(ctx)
-    alerts: list[Alert] = []
-    for item in items:
-        alert = store.get_alert(item.alert_id)
-        if alert is None or alert_sha256(alert) != item.sha256:
-            raise TrainingDataError(
-                "the stored alerts and the manifest differ: freeze the suite again"
-            )
-        alerts.append(alert)
-    return alerts
+    return [_stored_alert(store, item) for item in items]
 
 
 def build_inputs(ctx: BenchContext, alerts: Sequence[Alert]) -> AlertInputs:
@@ -233,11 +234,36 @@ def inputs_from_store(
     return AlertInputs(alerts=list(alerts), events=events, facts=facts, risk=risk)
 
 
-def split_inputs(ctx: BenchContext, items: Sequence[BenchV2Item]) -> AlertInputs:
-    """``build_inputs`` of the stored alerts of these items, in alert id order. Pass the items of
-    one split."""
+def neighbour_view(alert: Alert) -> Alert:
+    """``alert`` without what is never read from a neighbour and what is large: its event ids."""
+    return alert.model_copy(
+        update={"trigger_event_ids": [], "context_event_ids": [], "rule_title": "", "family": ""}
+    )
+
+
+def input_batches(
+    ctx: BenchContext, items: Sequence[BenchV2Item], wanted: Collection[str]
+) -> Iterator[AlertInputs]:
+    """The inputs of the ``wanted`` alerts, in alert id order and about ``BATCH_EVENTS`` trigger
+    events at a time: the alerts of `real_web` name millions of events. No row depends on another,
+    and the neighbours come from all of ``items``, which are the items of one split."""
+    weights = load_weights(ctx.paths.config / "risk_score.yaml")
+    store = _store(ctx)
     ordered = sorted(items, key=lambda item: item.alert_id)
-    return build_inputs(ctx, _stored_alerts(ctx, ordered))
+    pool = [neighbour_view(_stored_alert(store, item)) for item in ordered]
+    batch: list[Alert] = []
+    size = 0
+    for item in ordered:
+        if item.alert_id not in wanted:
+            continue
+        alert = _stored_alert(store, item)
+        if batch and size + len(alert.trigger_event_ids) > BATCH_EVENTS:
+            yield inputs_from_store(store, weights, batch, pool=pool)
+            batch, size = [], 0
+        batch.append(alert)
+        size += len(alert.trigger_event_ids)
+    if batch:
+        yield inputs_from_store(store, weights, batch, pool=pool)
 
 
 def _attack_event_ids(ctx: BenchContext, data: SplitData) -> set[str]:

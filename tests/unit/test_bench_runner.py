@@ -753,6 +753,52 @@ def test_a_log_suite_reads_the_real_alerts_model_and_writes_nothing_there(
     assert "precision" not in text
 
 
+@pytest.mark.parametrize("method", ["ml", "novelty"])
+def test_a_big_split_is_scored_in_batches_with_the_same_answers(
+    tmp_data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    trained_real_alerts(tmp_data_dir)
+    _ait(tmp_data_dir.resolve())
+    run_on(context_of(tmp_data_dir, tmp_path, "real_alerts"), "novelty")
+    ctx = context_of(tmp_data_dir, tmp_path, "ait_rm")
+    whole = [(r.alert_id, r.score, r.prediction, r.errors) for r in run_on(ctx, method).results]
+    loads: list[int] = []
+    build = td.inputs_from_store
+
+    def spy(store: Any, weights: Any, alerts: Any, **more: Any) -> Any:
+        loads.append(len(alerts))
+        return build(store, weights, alerts, **more)
+
+    monkeypatch.setattr(td, "inputs_from_store", spy)
+    monkeypatch.setattr(td, "BATCH_EVENTS", 1)
+    again = run_on(ctx, method, force_rerun=True).results
+
+    assert [(r.alert_id, r.score, r.prediction, r.errors) for r in again] == whole
+    assert loads == [1] * len(whole)
+
+
+def test_a_sample_reads_its_own_alerts_only_and_scores_them_as_the_whole_split_does(
+    tmp_data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    trained_real_alerts(tmp_data_dir)
+    _ait(tmp_data_dir.resolve())
+    ctx = context_of(tmp_data_dir, tmp_path, "ait_rm")
+    manifest = load_manifest(ctx.paths.bench_manifest_file)
+    whole = runner._informed_scores(ctx, manifest.items)
+    picked = manifest.items[1:3]
+    read: list[str] = []
+    build = td.inputs_from_store
+
+    def spy(store: Any, weights: Any, alerts: Any, **more: Any) -> Any:
+        read.extend(alert.alert_id for alert in alerts)
+        assert len(more["pool"]) == len(manifest.items)  # neighbours come from the whole split
+        return build(store, weights, alerts, **more)
+
+    monkeypatch.setattr(td, "inputs_from_store", spy)
+    assert runner._informed_scores(ctx, picked) == {i.alert_id: whole[i.alert_id] for i in picked}
+    assert sorted(read) == sorted(i.alert_id for i in picked)
+
+
 def test_a_log_suite_refuses_a_linked_model_directory(tmp_data_dir: Path, tmp_path: Path) -> None:
     source = trained_real_alerts(tmp_data_dir)
     _ait(tmp_data_dir.resolve())
