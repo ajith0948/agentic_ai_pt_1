@@ -60,6 +60,8 @@ _LLM_STAGES: Final[tuple[tuple[str, str], ...]] = (
     ("behavioral_analyst", "Behavioral analyst"),
     ("adjudicator", "Adjudicator"),
     ("request_reader", "Request reader"),
+    ("host_reader", "Host-log reader"),
+    ("triage_judge", "Triage judge"),
     ("proposer", "Proposer"),
     ("challenger", "Challenger"),
     ("judge", "Judge"),

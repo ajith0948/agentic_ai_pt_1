@@ -16,6 +16,7 @@ from warden.models.bench_v2 import Method, Suite
 from warden.models.measured import (
     BenignLoad,
     Decisions,
+    MeasuredResults,
     MethodEntry,
     ReferenceRow,
     ReviewResult,
@@ -39,12 +40,15 @@ _METHOD_NAMES: dict[Method, str] = {
     "ml": "Alert model",
     "agents": "Multi-agent",
     "hybrid": "Combined decision",
+    "triage": "Triage team (new)",
+    "combined": "Best guess: ML + triage team (new)",
     "b0": "Baseline b0",
     "b1": "Baseline b1",
 }
 _TERMS = """
 - **Decided**: the score on only the alerts it answered.
 - **Strict**: the score on all alerts; an alert it sent to a person counts as wrong.
+- **Right out of all**: right answers divided by all alerts; no answer counts as not right.
 - **Coverage**: the share of alerts it answered.
 - **F1**: one score, at best 1, that balances attacks caught against false alarms.
 - **Missed attacks**: the share of attacks it called harmless. Lower is better.
@@ -53,9 +57,16 @@ _TERMS = """
 - **blind / informed**: the agents did not / did see the machine-learning score.
 - **not run**: there is no result. **n/a**: it cannot be calculated. Neither means zero.
 """
+_NEW_METHODS: tuple[Method, ...] = ("triage", "combined")
+_NEW_NOTE = (
+    "Methods marked (new) were built after the frozen test. Their rules were chosen on development "
+    "alerts, but the test alerts had been seen by then, so their test numbers are not an "
+    "independent proof. They are best guesses for a person: they close nothing."
+)
 _SCORE_HEADERS = (
     "Method",
     "Alerts",
+    "Right out of all [95% interval]",
     "Coverage",
     "F1 decided [95% interval]",
     "F1 strict [95% interval]",
@@ -122,6 +133,7 @@ def _score_row(
     return [
         name,
         alerts,
+        _score(strict, "accuracy"),
         "n/a" if decided is None else f"{decided.report.coverage:.3f}",
         _score(decided, "f1"),
         _score(strict, "f1"),
@@ -136,7 +148,7 @@ def _reference_row(row: ReferenceRow, name: str, alerts: str) -> list[str]:
         return _score_row(name, alerts, row.decided, row.strict, row.note)
     # A published figure: another split, and only F1 is comparable.
     f1 = f"{row.f1:.3f} (different split)"
-    return [name, "different split", "n/a", f1, "n/a", "n/a", "n/a", row.note]
+    return [name, "different split", "n/a", "n/a", f1, "n/a", "n/a", "n/a", row.note]
 
 
 def _scores(split: SplitResults, methods: tuple[Method, ...] | None) -> None:
@@ -237,6 +249,16 @@ def _suite(suite: SuiteResults, methods: tuple[Method, ...] | None) -> None:
             show(suite.dev, methods)
 
 
+def _has_new(measured: MeasuredResults) -> bool:
+    return any(
+        entry.method in _NEW_METHODS
+        for suite in measured.suites.values()
+        for split in (suite.test, suite.dev)
+        if split is not None
+        for entry in split.methods.values()
+    )
+
+
 def _page(title: str, methods: tuple[Method, ...] | None) -> None:
     st.title(title)
     try:
@@ -251,6 +273,8 @@ def _page(title: str, methods: tuple[Method, ...] | None) -> None:
         st.warning("The report carries warnings. Read them before the numbers.")
         st.code("\n".join(measured.warnings), language=None)
     st.markdown(_TERMS)
+    if _has_new(measured):
+        st.info(_NEW_NOTE)
     # The real-world headline suite comes first whatever the file's order.
     for suite in sorted(measured.suites.values(), key=lambda s: s.suite != "real_alerts"):
         _suite(suite, methods)
@@ -265,7 +289,7 @@ def render_rule_detection() -> None:
 
 
 def render_multi_agent_investigation() -> None:
-    _page("Multi-Agent Investigation", ("agents",))
+    _page("Multi-Agent Investigation", ("agents", "triage"))
 
 
 def render_ml_detection() -> None:
@@ -273,7 +297,7 @@ def render_ml_detection() -> None:
 
 
 def render_combined_decision() -> None:
-    _page("Combined Decision", ("hybrid",))
+    _page("Combined Decision", ("hybrid", "combined"))
 
 
 def pages() -> list[st.Page]:

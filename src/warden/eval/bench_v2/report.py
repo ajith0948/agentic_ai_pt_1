@@ -108,6 +108,8 @@ _EXPECTED: dict[Suite, tuple[tuple[Method, str | None], ...]] = {
     "ait_santos": _LOG_METHODS,
 }
 _UNSAMPLED: tuple[Method, ...] = ("rule", "novelty", "ml")  # run on every alert of a test split
+FREEZE_NAME = "freeze.json"
+AFTER_FREEZE = "after_freeze"
 _METRICS = (
     "coverage",
     "accuracy",
@@ -1184,6 +1186,14 @@ def _write(path: Path, text: str) -> None:
     partial = path.with_name(path.name + ".partial")
     partial.write_text(text, encoding="utf-8", newline="\n")
     os.replace(partial, path)
+
+
+def report_dir(paths: WardenPaths) -> Path:
+    """Where a report is written: beside the frozen report once there is one, never over it."""
+    frozen = paths.final_reports / "bench_v2"
+    if (frozen / FREEZE_NAME).is_file():
+        return paths.final_reports / AFTER_FREEZE
+    return frozen
 
 
 def build_report(paths: WardenPaths, out_dir: Path) -> MeasuredResults:

@@ -48,8 +48,32 @@ roles:
       num_ctx: 8192
       think: false
       timeout_s: 60
-      rpm: 60
-      rpd: 10000
+      rpm: 120
+      rpd: 20000
+
+  # The triage team (ARCHITECTURE §17.11): reads the raw events of a host or Linux log alert.
+  host_reader:
+    - provider: ollama
+      model: qwen3.5:4b
+      structured_method: json_schema
+      max_tokens: 300
+      num_ctx: 8192
+      think: false
+      timeout_s: 60
+      rpm: 120
+      rpd: 20000
+
+  # The triage team's judge. It sees facts, fixed words and solved cases, never log text.
+  triage_judge:
+    - provider: ollama
+      model: qwen3.5:4b
+      structured_method: json_schema
+      max_tokens: 60
+      num_ctx: 8192
+      think: false
+      timeout_s: 60
+      rpm: 120
+      rpd: 20000
 
   # The v2 agents (ARCHITECTURE §17.6). Chosen by the bake-off (docs/bakeoff.md, V4.2).
   proposer:

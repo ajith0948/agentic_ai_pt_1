@@ -35,6 +35,7 @@ from warden.eval.bench_v2.agent_runs import AgentRunError, AgentsMethod
 from warden.eval.bench_v2.context import BenchContext, assert_inside_bench
 from warden.eval.bench_v2.freeze import load_manifest
 from warden.eval.bench_v2.test_lock import check_and_log_test_run
+from warden.eval.bench_v2.triage_runs import CombinedMethod, TriageMethod
 from warden.eval.metrics_v2 import binary_report, cluster_bootstrap_ci
 from warden.ingest.event_store import EventStore
 from warden.ml import alert_model as am
@@ -56,7 +57,7 @@ from warden.models.risk import RuleRisk
 RESULTS_NAME = "results.parquet"
 _CHECKPOINT = 25  # results between two writes of the file
 _MODES = ("blind", "informed")
-_NO_MODE: tuple[Method, ...] = ("rule", "novelty", "ml")
+_NO_MODE: tuple[Method, ...] = ("rule", "novelty", "ml", "triage", "combined")
 _ONE_SPLIT_SUITES: tuple[Suite, ...] = ("ait_rm", "ait_santos", "real_web")
 # Only these have labels that support percentages (§17.8).
 _PERCENT_SUITES: tuple[Suite, ...] = ("windows", "real_alerts")
@@ -498,12 +499,19 @@ def fit_fusion(
     return artifact
 
 
+def _triage_results(ctx: BenchContext, split: SplitV2) -> dict[str, MethodResult]:
+    path = results_path(ctx, method="triage", mode=None, split=split)
+    return _read_results(path, (ctx.suite, split, "triage", None))
+
+
 METHODS: dict[Method, MethodFn] = {
     "rule": _rule,
     "novelty": _novelty,
     "ml": _ml,
     "agents": AgentsMethod(_informed_scores),
     "hybrid": fr.HybridMethod(_ml_probabilities, _risk_values, _agent_results),
+    "triage": TriageMethod(),
+    "combined": CombinedMethod(lambda ctx, items: _ml(ctx, items, None), _triage_results),
 }
 
 
@@ -695,7 +703,7 @@ def run_method(
     if check is not None and pending:
         try:
             check(ctx, mode, split, pending)  # before the lock, as `prepare`
-        except fr.FusionError as exc:
+        except (AgentRunError, fr.FusionError) as exc:
             raise RunError(str(exc)) from exc
     if pending and getattr(run, "slow", False):
         print(_estimate(ctx, method, mode, results, len(pending)), flush=True)

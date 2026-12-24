@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 
 from warden.cli import app
 from warden.eval.bench_builder import alert_sha256
-from warden.eval.bench_v2.report import ReportError, build_report
+from warden.eval.bench_v2.report import ReportError, build_report, report_dir
 from warden.ingest.event_store import EventStore
 from warden.models.alerts import Alert
 from warden.models.bench_v2 import (
@@ -888,3 +888,12 @@ def test_an_unexpected_error_never_prints_log_text(
 
     assert done.exit_code == 1
     assert done.output.strip() == "bench report: KeyError"
+
+
+def test_a_report_after_the_freeze_never_overwrites_the_frozen_one(tmp_path: Path) -> None:
+    paths = WardenPaths(tmp_path, tmp_path / "data", tmp_path / "keys")
+    frozen = paths.final_reports / "bench_v2"
+    assert report_dir(paths) == frozen
+    frozen.mkdir(parents=True)
+    (frozen / "freeze.json").write_text("{}", encoding="utf-8")
+    assert report_dir(paths) == paths.final_reports / "after_freeze"

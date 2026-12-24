@@ -195,7 +195,7 @@ class BenchV2Manifest(_Model):
     items: list[BenchV2Item]
 
 
-Method = Literal["rule", "novelty", "ml", "agents", "hybrid", "b0", "b1"]
+Method = Literal["rule", "novelty", "ml", "agents", "hybrid", "triage", "combined", "b0", "b1"]
 
 
 class MethodResult(_Model):

@@ -43,6 +43,7 @@ from warden.eval.bench_v2.ablation_runs import (
     run_agent_ablation,
     run_no_typed_facts,
 )
+from warden.eval.bench_v2.agent_runs import AgentRunError
 from warden.eval.bench_v2.bakeoff import BakeoffError, run_bakeoff
 from warden.eval.bench_v2.build import BuildError, detect_suite, ingest_suite, label_suite
 from warden.eval.bench_v2.context import (
@@ -63,7 +64,7 @@ from warden.eval.bench_v2.freeze import (
     load_manifest as load_suite_manifest,
 )
 from warden.eval.bench_v2.fusion_runs import FUSION_NAME, format_fit
-from warden.eval.bench_v2.report import SUMMARY_NAME, TABLES_NAME
+from warden.eval.bench_v2.report import SUMMARY_NAME, TABLES_NAME, report_dir
 from warden.eval.bench_v2.report import ReportError as BenchReportError
 from warden.eval.bench_v2.report import build_report as build_bench_report
 from warden.eval.bench_v2.review_sheet import ReviewSheetError, write_review_sheets
@@ -75,6 +76,7 @@ from warden.eval.bench_v2.sources import (
     verify_archive,
 )
 from warden.eval.bench_v2.test_lock import TestLockError
+from warden.eval.bench_v2.triage_runs import write_cases
 from warden.eval.budget_planner import (
     BudgetPlannerError,
     check_budget,
@@ -119,7 +121,7 @@ from warden.eval.report import (
     write_report_json,
 )
 from warden.eval.review_evidence import ReviewEvidenceError, run_export_evidence
-from warden.eval.shadow import ShadowError, run_shadow, score_shadow
+from warden.eval.shadow import GUESSES_NAME, ShadowError, run_shadow, score_shadow
 from warden.facts.build import build_alert_facts, other_share
 from warden.governance.approvals import create_approver_keys
 from warden.governance.audit_ledger import AuditLedger
@@ -1324,6 +1326,28 @@ def bench_facts(suite: str = typer.Option(..., "--suite", help="Benchmark suite.
     typer.echo(f"wrote {target}")
 
 
+@bench_app.command("cases")
+def bench_cases(suite: str = typer.Option(..., "--suite", help="Benchmark suite.")) -> None:
+    """Save a suite's dev alerts as solved cases for the triage team."""
+    name = _suite(suite)
+    try:
+        with bench_context(name) as ctx:
+            path, count = write_cases(ctx, load_suite_manifest(ctx.paths.bench_manifest_file))
+    except (
+        AgentRunError,
+        TrainingDataError,
+        FreezeError,
+        BenchIsolationError,
+        ValueError,
+        OSError,
+        sqlite3.Error,
+    ) as exc:
+        typer.echo(f"bench cases: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"solved cases: {count}")
+    typer.echo(f"wrote {path}")
+
+
 @bench_app.command("run")
 def bench_run(
     suite: str = typer.Option(..., "--suite", help="Benchmark suite."),
@@ -1486,9 +1510,10 @@ def bench_transfer() -> None:
 
 @bench_app.command("report")
 def bench_report() -> None:
-    """Write reports/final/bench_v2/summary.json and tables.md from the results files."""
+    """Write summary.json and tables.md from the results files, into reports/final/bench_v2, or into
+    reports/final/after_freeze once the frozen report exists."""
     paths = get_paths()
-    out = paths.final_reports / "bench_v2"
+    out = report_dir(paths)
     try:
         measured = build_bench_report(paths, out)
     except BenchReportError as exc:  # its messages are made by the code and quote no row
@@ -1573,10 +1598,13 @@ def shadow_run(
     logs: Path = typer.Option(..., "--logs", help="Folder with your exported logs."),  # noqa: B008
     sample: int = typer.Option(60, "--sample", help="Most alerts to put in the review sheet."),
     seed: int = typer.Option(0, "--seed", help="Sampling seed."),
+    agents: bool = typer.Option(
+        False, "--agents", help="Also let the local model give a best guess on each sampled alert."
+    ),
 ) -> None:
-    """Run the detection rules over your own logs and write a review sheet. No model, no action."""
+    """Run the detection rules over your own logs and write a review sheet. It takes no action."""
     try:
-        report = run_shadow(logs, sample=sample, seed=seed)
+        report = run_shadow(logs, sample=sample, seed=seed, agents=agents)
     except (
         ShadowError,
         RuleError,
@@ -1601,6 +1629,10 @@ def shadow_run(
     for error in report.rule_errors:
         typer.echo(f"rule error: {error}", err=True)
     typer.echo(f"review sheet: {report.sheet_path}")
+    if report.guesses:
+        tally = Counter(found.guess or "a person must look" for found in report.guesses.values())
+        typer.echo(f"best guesses: {dict(sorted(tally.items()))}")
+        typer.echo(f"guesses: {report.run_dir / GUESSES_NAME}")
     if not report.events:
         raise typer.Exit(code=1)
 

@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from warden.models.bench_v2 import BinaryLabel
+
 
 class ShadowFile(BaseModel):
     """What happened to one entry of the logs directory. ``name`` is relative to it."""
@@ -32,6 +34,16 @@ class ShadowML(BaseModel):
     model_version: str
 
 
+class ShadowGuess(BaseModel):
+    """The triage team's answer for one sampled alert and the best guess with ML (§17.11)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    team: BinaryLabel | None  # None: no accepted answer
+    guess: BinaryLabel | None  # attack if ML or the team says so; None: a person looks
+    why: str  # fixed words only
+
+
 class ShadowReport(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -49,6 +61,7 @@ class ShadowReport(BaseModel):
     rule_errors: list[str]  # rules that could not run, so their silence means nothing
     notes: list[str]
     ml: dict[str, ShadowML] = Field(default_factory=dict)  # alert id; absent: not scored
+    guesses: dict[str, ShadowGuess] = Field(default_factory=dict)  # only with --agents
 
 
 class MethodAccuracy(BaseModel):

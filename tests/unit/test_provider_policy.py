@@ -506,7 +506,8 @@ def test_readiness_asks_only_for_the_models_the_active_ollama_routes_name(
     """A deliberate hybrid whose LLM roles all run in the cloud needs only the local embedding
     model, so a daemon holding just that one is ready."""
     roles = ("field_analyst", "behavioral_analyst", "adjudicator")
-    for role in (*roles, "request_reader", "proposer", "challenger", "judge"):
+    v2 = ("request_reader", "host_reader", "triage_judge", "proposer", "challenger", "judge")
+    for role in (*roles, *v2):
         _edit_yaml(
             paths.config / "models.yaml",
             lambda doc, role=role: doc["roles"][role].__setitem__(0, _hosted("gemini")),

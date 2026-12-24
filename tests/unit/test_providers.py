@@ -149,7 +149,7 @@ def test_ollama_route_builds_a_zero_temperature_chat_model_with_no_key() -> None
     assert isinstance(chat, ChatOllama)
     assert chat.model == "llama3.2:3b-instruct-q4_K_M"
     assert chat.temperature == 0
-    assert chat.base_url == "http://localhost:11434"
+    assert chat.base_url == "http://127.0.0.1:11434"
 
 
 def test_think_and_num_ctx_reach_the_ollama_chat_model() -> None:

@@ -1,10 +1,12 @@
 """Shadow run over the user's own logs, and the two-reviewer score (ARCHITECTURE §17.9).
 
 The logs are private and untrusted. The run loads them into its own data directory
-``data/shadow/<run_id>/``, runs the detection rules and writes a review sheet. It calls no
-language model, takes no response action and opens no network connection. The typed facts and, if
-a local alert model is trained, its probability are added to the sheet. No raw log text goes into
-the sheet's summary or facts, and no cell can be run as a spreadsheet formula.
+``data/shadow/<run_id>/``, runs the detection rules and writes a review sheet. It takes no response
+action. It calls no language model and opens no network connection, unless ``agents`` is given: then
+the triage team (§17.11) reads the sampled alerts with the local model and its best guesses go into
+``guesses.csv``, apart from the review sheet so that they do not sway a reviewer. The typed facts
+and, if a local alert model is trained, its probability are added to the sheet. No raw log text goes
+into the sheet's summary or facts, and no cell can be run as a spreadsheet formula.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import random
 import re
 import secrets
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -23,11 +25,20 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from warden.agents.case_memory import CaseMemory, CaseMemoryError
+from warden.agents.triage_team import explain, triage_alert
 from warden.datasets import sha256_of
 from warden.detection.alert_builder import run_detection
 from warden.detection.families import load_families
 from warden.detection.risk_score import load_weights, neighbours_of, score_alert
 from warden.detection.sigma_runner import load_rules
+from warden.eval.bench_v2.agent_runs import AgentRunError
+from warden.eval.bench_v2.context import BenchIsolationError
+from warden.eval.bench_v2.triage_runs import (
+    combined_prediction,
+    local_models,
+    shared_memory,
+)
 from warden.eval.labeling import LabelingError, cohens_kappa
 from warden.facts.build import flatten
 from warden.ingest.event_store import EventStore
@@ -37,16 +48,21 @@ from warden.ingest.loaders.ssh_loader import iter_ssh_batches
 from warden.ingest.normalize import normalise_records
 from warden.ingest.provenance import load_provenance
 from warden.ingest.records import LoadResult
+from warden.llm.budget import Budget
+from warden.llm.cassette import Cassette
+from warden.llm.router import Invoker, LLMRouter, default_invoker
 from warden.ml import alert_model as am
 from warden.ml import training_data as td
 from warden.ml.train import TrainedModel
 from warden.models.alerts import Alert
-from warden.models.config_models import ProvenanceConfig
+from warden.models.bench_v2 import BinaryLabel
+from warden.models.config_models import ModelsConfig, ProvenanceConfig
 from warden.models.ml import ModelVariant, TrainingSuite
 from warden.models.risk import RiskWeights
 from warden.models.shadow import (
     MethodAccuracy,
     ShadowFile,
+    ShadowGuess,
     ShadowML,
     ShadowReport,
     ShadowScore,
@@ -67,6 +83,18 @@ SHEET_COLUMNS = (
     "facts",  # typed facts (§17.3): closed vocabulary, no log text
     "reviewer_label",
     "note",
+)
+GUESSES_NAME = "guesses.csv"
+GUESS_COLUMNS = (
+    "alert_id",
+    "rule_title",
+    "level",
+    "host",
+    "first_seen",
+    "ml",
+    "agents",
+    "guess",
+    "why",
 )
 LABELS = ("attack", "benign", "unsure")
 
@@ -397,10 +425,14 @@ def _data_dir(run_dir: Path) -> Iterator[None]:
         reset_caches()
 
 
-def _notes(files: Sequence[ShadowFile], events: int, rule_errors: Sequence[str]) -> list[str]:
+def _notes(
+    files: Sequence[ShadowFile], events: int, rule_errors: Sequence[str], *, agents: bool
+) -> list[str]:
     notes = [
         "The logs and this run directory are private data. Keep them on this machine.",
-        "No language model was called and no response action was taken.",
+        "Only the local language model was called. No response action was taken."
+        if agents
+        else "No language model was called and no response action was taken.",
     ]
     for file in files:
         if file.status != "loaded":
@@ -414,13 +446,88 @@ def _notes(files: Sequence[ShadowFile], events: int, rule_errors: Sequence[str])
     return notes
 
 
-def run_shadow(logs_dir: Path, *, sample: int = 60, seed: int = 0) -> ShadowReport:
-    """Load ``logs_dir``, run the rules and write ``data/shadow/<run_id>/review_sheet.csv``."""
+def _guesses(
+    picked: Sequence[Alert],
+    store: EventStore,
+    ml: Mapping[str, ShadowML],
+    memory: CaseMemory,
+    models: ModelsConfig,
+    invoke: Invoker | None,
+) -> dict[str, ShadowGuess]:
+    """The triage team on each sampled alert. Whatever fails gives no answer, never "benign"."""
+    path = get_paths().llm_db
+    router = LLMRouter(
+        models,
+        cassette=Cassette(path, mode="record"),
+        budget=Budget(path),
+        invoke=invoke or default_invoker({}),  # no key: no hosted provider
+    )
+    found: dict[str, ShadowGuess] = {}
+    for alert in picked:
+        team: BinaryLabel | None = None
+        try:
+            events = store.normalized_events(alert.trigger_event_ids)
+            decision = triage_alert(router, memory, alert, events)
+            team, why = decision.verdict, explain(decision)
+        except Exception as exc:  # fail closed; the message could quote a log
+            why = f"no answer ({type(exc).__name__})"
+        score = ml.get(alert.alert_id)
+        own: BinaryLabel | None = None
+        if score is not None:
+            own = "attack" if score.attack else "benign"
+        found[alert.alert_id] = ShadowGuess(
+            team=team, guess=combined_prediction(own, team), why=why
+        )
+    return found
+
+
+def _write_guesses(
+    path: Path,
+    alerts: Sequence[Alert],
+    ml: Mapping[str, ShadowML],
+    guesses: Mapping[str, ShadowGuess],
+) -> None:
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle, quoting=csv.QUOTE_ALL)
+        writer.writerow(GUESS_COLUMNS)
+        for alert in alerts:
+            found = guesses[alert.alert_id]
+            cells = (
+                alert.alert_id,
+                alert.rule_title,
+                alert.rule_level,
+                alert.host,
+                alert.first_seen.isoformat(),
+                _ml_cell(ml.get(alert.alert_id)),
+                found.team or "no answer",
+                found.guess or "a person must look",
+                found.why,
+            )
+            writer.writerow([neutralise(cell) for cell in cells])
+
+
+def run_shadow(
+    logs_dir: Path,
+    *,
+    sample: int = 60,
+    seed: int = 0,
+    agents: bool = False,
+    invoke: Invoker | None = None,
+) -> ShadowReport:
+    """Load ``logs_dir``, run the rules and write ``data/shadow/<run_id>/review_sheet.csv``; with
+    ``agents`` also ``guesses.csv``. ``invoke`` is replaced by tests."""
     if sample < 1:
         raise ShadowError("sample must be at least 1")
     if not logs_dir.is_dir():
         raise ShadowError(f"not a directory: {logs_dir}")
     logs = logs_dir.resolve()
+    memory: CaseMemory | None = None
+    if agents:  # checked before any log is read
+        try:
+            memory = shared_memory(get_paths().bench_v2_root.resolve())
+            models = local_models(get_paths().config)
+        except (AgentRunError, BenchIsolationError, CaseMemoryError) as exc:
+            raise ShadowError(f"the agents cannot run: {exc}") from exc
     root = _shadow_root()
     if root.is_relative_to(logs) or logs.is_relative_to(root):
         raise ShadowError("the logs directory and the shadow output must not contain each other")
@@ -464,6 +571,15 @@ def run_shadow(logs_dir: Path, *, sample: int = 60, seed: int = 0) -> ShadowRepo
         found = _assess(picked, detection.alerts, store, weights, model_roots)
         _write_sheet(sheet, picked, _risks(picked, detection.alerts, weights), store, found)
 
+        guesses: dict[str, ShadowGuess] = {}
+        if memory is not None:
+            guesses = _guesses(picked, store, found.ml, memory, models, invoke)
+            _write_guesses(run_dir / GUESSES_NAME, picked, found.ml, guesses)
+            notes.append(
+                "guesses.csv holds best guesses, not verdicts. Fill the review sheet before you "
+                "open it, or the guesses will sway you."
+            )
+
         events = store.count()
         rule_errors = [
             f"{r.rule_id} ({r.title}): {r.error}" for r in detection.results if r.error is not None
@@ -481,8 +597,9 @@ def run_shadow(logs_dir: Path, *, sample: int = 60, seed: int = 0) -> ShadowRepo
             sampled_by_level=dict(Counter(a.rule_level for a in picked)),
             sampled_ids=[a.alert_id for a in picked],
             rule_errors=rule_errors,
-            notes=[*_notes(files, events, rule_errors), *notes, *found.notes],
+            notes=[*_notes(files, events, rule_errors, agents=agents), *notes, *found.notes],
             ml=found.ml,
+            guesses=guesses,
         )
         # Written last: a run without this file did not finish and cannot be scored.
         (run_dir / REPORT_NAME).write_text(report.model_dump_json(indent=2), encoding="utf-8")
@@ -572,6 +689,17 @@ def score_shadow(run_id: str, sheet_a: Path, sheet_b: Path) -> ShadowScore:
                 n=len(judged),
                 correct=right,
                 accuracy=right / len(judged) if judged else None,
+            )
+        )
+    for name in ("team", "guess") if report.guesses else ():
+        told = [(getattr(report.guesses[i], name), a[i]) for i in compared if a[i] == b[i]]
+        right = sum(answer == label for answer, label in told)  # no answer is not right
+        accuracy.append(
+            MethodAccuracy(
+                method="agents" if name == "team" else "best guess",
+                n=len(told),
+                correct=right,
+                accuracy=right / len(told) if told else None,
             )
         )
     return ShadowScore(

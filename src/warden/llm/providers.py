@@ -24,7 +24,8 @@ from warden.settings import Settings
 OPENROUTER_BASE_URL: Final = "https://openrouter.ai/api/v1"
 # Local Ollama server (TECH_DECISIONS ADR-019). Not a cloud endpoint, so there is no base-url
 # override in ModelRoute -- a self-hosted Ollama always runs on its own machine's default port.
-OLLAMA_BASE_URL: Final = "http://localhost:11434"
+# Not "localhost": Windows tries its IPv6 address first, which costs 2 seconds on every call.
+OLLAMA_BASE_URL: Final = "http://127.0.0.1:11434"
 
 
 class ModelsConfigError(ValueError):

@@ -9,14 +9,18 @@ import os
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
+from pydantic import BaseModel
 from test_bench_train import _real_alerts, _train, _train_portable, _windows
 from typer.testing import CliRunner
 
+from warden.agents.case_memory import save_cases
 from warden.cli import app
 from warden.detection.risk_score import RiskConfigError, load_weights
 from warden.eval import shadow
+from warden.eval.bench_v2.triage_runs import CASE_SUITES, cases_path
 from warden.eval.shadow import (
     SHEET_COLUMNS,
     ShadowError,
@@ -26,9 +30,11 @@ from warden.eval.shadow import (
     stratified_sample,
 )
 from warden.ingest.event_store import EventStore
+from warden.llm.router import ProviderError
 from warden.ml import alert_model as am
 from warden.models.alerts import Alert
 from warden.models.facts import AlertFacts
+from warden.models.triage import HostAnswers, SolvedCase, TriageVerdict
 from warden.paths import get_paths
 
 SECRET = "zz-raw-marker"
@@ -455,3 +461,113 @@ def test_a_report_without_ml_can_still_be_scored(
     path.write_text(json.dumps(old), encoding="utf-8")
     sheet = _filled(report.sheet_path, tmp_path / "a.csv", ["attack"] * 3)
     assert [r.method for r in score_shadow(report.run_id, sheet, sheet).accuracy] == ["rules"]
+
+
+# --- the triage team on own logs (--agents) --------------------------------------------------
+
+
+def _solved_cases(data: Path) -> None:
+    for suite in CASE_SUITES:
+        cases = [
+            SolvedCase(
+                alert_id=f"{suite}-{label}",
+                suite=suite,
+                group=label,
+                label=label,
+                family="web_attack",
+                facts=(),
+            )
+            for label in ("attack", "benign")
+        ]
+        save_cases(cases, cases_path(data.resolve() / "bench_v2" / suite))
+
+
+class _Model:
+    """Calls nothing hostile and judges ``verdict``; or fails."""
+
+    def __init__(self, verdict: str = "benign", *, fail: bool = False) -> None:
+        self.verdict, self.fail = verdict, fail
+        self.asked: list[str] = []
+
+    def __call__(self, route: Any, messages: Any, schema: type[BaseModel]) -> tuple[str, int]:
+        self.asked.append(schema.__name__)
+        if self.fail:
+            raise ProviderError(400, SECRET)
+        if schema is TriageVerdict:
+            return json.dumps({"verdict": self.verdict}), 1
+        calm = {
+            "request_kind": "ordinary_application_call",
+            "suspicious_text_role": "none_present",
+            "asks_for_file_or_path_it_should_not": "no",
+            "runs_code_or_command": "no",
+            "query_structure_is_altered": "no",
+            "fits_the_detector_claim": "no",
+            "response_effect": "normal_answer",
+            "verdict": "benign",
+        }
+        login = {
+            "program_kind": "windows_component",
+            "action_kind": "ordinary_operation",
+            "location": "not_shown",
+            "tool_used_for_unusual_purpose": "no",
+            "downloads_or_runs_remote_content": "no",
+            "hides_or_disguises_itself": "no",
+            "ordinary_explanation": "likely",
+            "verdict": "benign",
+        }
+        return json.dumps(login if schema is HostAnswers else calm), 1
+
+
+def test_agents_write_their_guesses_apart_from_the_review_sheet(
+    tmp_data_dir: Path, tmp_path: Path, web_logs: Path
+) -> None:
+    _solved_cases(tmp_data_dir)
+    model = _Model()
+    report = run_shadow(web_logs, agents=True, invoke=model)
+    rows = {row["alert_id"]: row for row in _rows(report.run_dir / "guesses.csv")}
+    assert set(rows) == set(report.sampled_ids) == set(report.guesses)
+    assert "guess" not in _rows(report.sheet_path)[0]
+    text = (report.run_dir / "guesses.csv").read_text(encoding="utf-8-sig")
+    assert SECRET not in text
+    assert AGENT not in text
+    # Twelve failed logins are password guessing: code says so and no model is asked.
+    guessed = [row for row in rows.values() if "password guessing" in row["why"]]
+    assert guessed
+    assert all(row["guess"] == "attack" for row in guessed)
+    calm = [row for row in rows.values() if "judge: benign" in row["why"]]
+    assert calm
+    assert all(row["guess"] == "benign" for row in calm)
+    assert model.asked.count("TriageVerdict") == len(calm)
+    assert any("best guesses, not verdicts" in note for note in report.notes)
+    assert any("Only the local language model" in note for note in report.notes)
+
+    labels = [report.guesses[i].guess or "attack" for i in report.sampled_ids]
+    sheet = _filled(report.sheet_path, tmp_path / "a.csv", [str(label) for label in labels])
+    found = {row.method: row for row in score_shadow(report.run_id, sheet, sheet).accuracy}
+    assert found["best guess"].accuracy == found["agents"].accuracy == 1
+
+
+def test_a_failing_model_leaves_the_alert_to_a_person(tmp_data_dir: Path, web_logs: Path) -> None:
+    _solved_cases(tmp_data_dir)
+    report = run_shadow(web_logs, agents=True, invoke=_Model(fail=True))
+    failed = [found for found in report.guesses.values() if "no answer" in found.why]
+    assert failed
+    assert all(found.team is None and found.guess is None for found in failed)
+    assert SECRET not in (report.run_dir / "guesses.csv").read_text(encoding="utf-8-sig")
+    text = (report.run_dir / "guesses.csv").read_text(encoding="utf-8-sig")
+    assert "a person must look" in text
+
+
+def test_agents_without_solved_cases_stop_before_any_log_is_read(
+    tmp_data_dir: Path, web_logs: Path
+) -> None:
+    with pytest.raises(ShadowError, match="no solved cases"):
+        run_shadow(web_logs, agents=True, invoke=_Model())
+    assert not (tmp_data_dir / "shadow").exists()
+
+
+def test_without_agents_no_model_is_called(tmp_data_dir: Path, web_logs: Path) -> None:
+    model = _Model()
+    report = run_shadow(web_logs, invoke=model)
+    assert (model.asked, report.guesses) == ([], {})
+    assert not (report.run_dir / "guesses.csv").exists()

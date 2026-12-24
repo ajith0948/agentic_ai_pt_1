@@ -18,6 +18,9 @@ stages:
   adjudicator: [ollama]
   # The v2 agents (ARCHITECTURE §17.6). The request reader is shown raw untrusted text.
   request_reader: [ollama]
+  # The triage team (ARCHITECTURE §17.11). The host reader is shown raw untrusted text.
+  host_reader: [ollama]
+  triage_judge: [ollama]
   proposer: [ollama]
   challenger: [ollama]
   judge: [ollama]

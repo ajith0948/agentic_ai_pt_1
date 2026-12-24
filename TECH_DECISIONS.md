@@ -396,6 +396,19 @@ With fewer than 49 calibration attacks the lower threshold does not exist and no
 
 **Idea for a new test, not a result.** Letting the agents' "attack" escalate an alert ML is unsure about was right 21 of 21 times on real alerts and 18 of 46 on Windows. It was seen on the test data, so it needs fresh data before it may be used.
 
+### ADR-031 — A triage team that always answers, beside the frozen system
+**Decision (2026-12-25, user decision: about 80% right out of all alerts, and find as many attacks as possible).** A new agent path (`triage`) and a new combination (`combined`) give every alert a best guess (ARCHITECTURE §17.11). The frozen methods and their results stay as they are; the new ones are reported in `reports/final/after_freeze/`.
+
+**Why the first agents were weak.** Not the model size: three sizes were tested and none was better (docs/bakeoff.md). They saw facts and handles only, on Windows often no more than "other program, no flags", they had no solved example to compare with, and a rule turned most answers into "not enough proof". The new path fixes these three: a quarantined reader reads the text and answers in fixed words, similar solved alerts are shown to the judge, and an answer is always given.
+
+**Why this is still safe.** The reader has no tools and its reply holds no free text. The judge sees no log text. The answer closes nothing and starts nothing, so an attacker who steers the reader can only lower a guess that a person reviews. Closing stays with the v1 gate.
+
+**Why "attack if either says so".** On `dev`, ML and the team miss different attacks. Of 106 attacks among 500 `real_alerts`, this rule missed 1 and a majority vote of ML, judge and hostile act missed 18; the vote was right 2 points more often there and 1 point less on `windows`. Finding attacks is the goal, so the first rule was taken.
+
+**Rejected.** Fine-tuning the 4B model: it needs new packages and hours on 8 GB of VRAM, and the examples in the prompt already gave the gain. A larger local model: slower and not better in the test. Using the reader's own web verdict: no better than chance on 500 `dev` alerts. Comparing the `context` facts: they recognise the recording, not the attack.
+
+**Honest limits.** The `windows` choices rest on 75 `dev` alerts, and the test splits had been seen by the time this was built. Only new recordings can prove the numbers.
+
 ---
 
 ## 4. Key external data sources

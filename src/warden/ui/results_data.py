@@ -1,5 +1,6 @@
-"""The only file the results dashboard reads: ``reports/final/bench_v2/summary.json``
-(ARCHITECTURE §12.8).
+"""The only file the results dashboard reads (ARCHITECTURE §12.8): ``summary.json`` of
+``reports/final/after_freeze`` if there is one, which holds the frozen results and the newer ones,
+else of ``reports/final/bench_v2``.
 """
 
 from __future__ import annotations
@@ -14,7 +15,10 @@ class ResultsError(RuntimeError):
 
 def load_results(paths: WardenPaths | None = None) -> MeasuredResults | None:
     """The measured results, or ``None`` when no report has been written yet."""
-    path = (paths or get_paths()).final_reports / "bench_v2" / "summary.json"
+    folder = (paths or get_paths()).final_reports
+    path = folder / "after_freeze" / "summary.json"
+    if not path.exists():
+        path = folder / "bench_v2" / "summary.json"
     try:
         return MeasuredResults.model_validate_json(path.read_text(encoding="utf-8"))
     except FileNotFoundError:

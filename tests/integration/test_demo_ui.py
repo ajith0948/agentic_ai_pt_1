@@ -58,7 +58,12 @@ LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 # --- a small measured result ------------------------------------------------------------------
 
 
-def _view(f1: float | None, missed: float | None = 0.12, coverage: float = 0.75) -> ScoreView:
+def _view(
+    f1: float | None,
+    missed: float | None = 0.12,
+    coverage: float = 0.75,
+    accuracy: float | None = None,
+) -> ScoreView:
     report = BinaryReport(
         n=40,
         decided=int(40 * coverage),
@@ -67,7 +72,7 @@ def _view(f1: float | None, missed: float | None = 0.12, coverage: float = 0.75)
         fp=4,
         fn=5,
         tn=11,
-        accuracy=None,
+        accuracy=accuracy,
         balanced_accuracy=None,
         precision=None,
         recall=None,
@@ -118,7 +123,7 @@ def _real_alerts() -> SuiteResults:
     test = _split(
         "test",
         {
-            "ml": _entry("ml", decided=_view(0.811), strict=_view(0.622, 0.24)),
+            "ml": _entry("ml", decided=_view(0.811), strict=_view(0.622, 0.24, accuracy=0.7)),
             "agents-blind": _not_run("agents", "blind"),
             "agents-informed": sampled,
             "hybrid": _not_run("hybrid"),
@@ -330,29 +335,31 @@ def test_the_overview_shows_the_real_world_headline_first_with_its_reference_row
 
     assert at.subheader[0].value == HEADLINE
     rows = {row[0]: row for row in _rows(at.dataframe[0])}
-    assert list(at.dataframe[0].value.columns)[:5] == [
+    assert list(at.dataframe[0].value.columns)[:6] == [
         "Method",
         "Alerts",
+        "Right out of all [95% interval]",
         "Coverage",  # before the scores: few answers must be seen beside a high score
         "F1 decided [95% interval]",
         "F1 strict [95% interval]",
     ]
-    assert rows["Alert model"][1:5] == [
+    assert rows["Alert model"][1:6] == [
         "40 of 40",
+        "0.700 [n/a]",
         "0.750",
         "0.811 [0.761, 0.861]",
         "0.622 [0.572, 0.672]",
     ]
-    assert rows["Alert model"][5:7] == ["0.120 [n/a]", "0.240 [n/a]"]
+    assert rows["Alert model"][6:8] == ["0.120 [n/a]", "0.240 [n/a]"]
     assert rows["Multi-agent (informed)"][1] == "10 of 40"
-    assert rows["Multi-agent (blind)"][1:7] == ["not run"] * 6
-    assert rows["Combined decision"][1:7] == ["not run"] * 6
-    assert rows["always-attack"][3] == "0.769 [0.719, 0.819]"
-    assert rows["always-attack, on the alerts of Multi-agent (informed)"][3].startswith("0.555")
-    assert rows["attack-type majority (dev)"][2:5] == ["n/a"] * 3
-    assert rows["published 16-LLM average"][2:4] == ["n/a", "0.709 (different split)"]
-    assert rows["published 16-LLM average"][4:7] == ["n/a"] * 3
-    assert rows["published 16-LLM average"][7] == "different split"
+    assert rows["Multi-agent (blind)"][1:8] == ["not run"] * 7
+    assert rows["Combined decision"][1:8] == ["not run"] * 7
+    assert rows["always-attack"][4] == "0.769 [0.719, 0.819]"
+    assert rows["always-attack, on the alerts of Multi-agent (informed)"][4].startswith("0.555")
+    assert rows["attack-type majority (dev)"][2:6] == ["n/a"] * 4
+    assert rows["published 16-LLM average"][2:5] == ["n/a", "n/a", "0.709 (different split)"]
+    assert rows["published 16-LLM average"][5:8] == ["n/a"] * 3
+    assert rows["published 16-LLM average"][8] == "different split"
 
 
 @pytest.mark.parametrize(("name", "_title"), PAGES)
@@ -410,12 +417,42 @@ def test_a_method_page_shows_its_own_methods_and_the_reference_rows(
     assert {"always-attack", "attack-type majority (dev)", "published 16-LLM average"} <= set(first)
 
 
+def test_newer_results_come_first_and_say_they_are_no_proof(measured: None, summary: Path) -> None:
+    results = _results()
+    suite = results.suites["real_alerts"]
+    assert suite.test is not None
+    methods = {
+        **suite.test.methods,
+        "triage": _entry("triage", decided=_view(0.9), strict=_view(0.9, accuracy=0.888)),
+        "combined": _entry("combined", decided=_view(0.9), strict=_view(0.9, accuracy=0.877)),
+    }
+    test = suite.test.model_copy(update={"methods": methods})
+    suites = {**results.suites, "real_alerts": suite.model_copy(update={"test": test})}
+    newer = results.model_copy(update={"suites": suites})
+    path = summary.parent.parent / "after_freeze" / "summary.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(newer.model_dump_json(), encoding="utf-8")
+
+    for page, name, value in (
+        ("render_multi_agent_investigation", "Triage team (new)", "0.888"),
+        ("render_combined_decision", "Best guess: ML + triage team (new)", "0.877"),
+    ):
+        at = _page(page)
+        rows = {row[0]: row for row in _rows(at.dataframe[0])}
+        assert rows[name][2].startswith(value)
+        assert ["not an independent proof" in i.value for i in at.info] == [True]
+
+
+def test_frozen_results_alone_carry_no_such_note(measured: None) -> None:
+    assert not _page("render_overview").info
+
+
 def test_not_run_and_undefined_are_never_zero(measured: None) -> None:
     rules = _page("render_rule_detection")
     by_table = [_rows(frame) for frame in rules.dataframe]
-    assert by_table[0][0] == ["Rules", *["not run"] * 6, ""]  # no rule entry for real_alerts
+    assert by_table[0][0] == ["Rules", *["not run"] * 7, ""]  # no rule entry for real_alerts
     windows = next(rows for rows in by_table if rows[0][:2] == ["Rules", "40 of 40"])
-    assert windows[0][3:5] == ["n/a", "n/a"]
+    assert windows[0][4:6] == ["n/a", "n/a"]
 
 
 def test_dev_numbers_are_labelled_and_stay_out_of_the_headline(measured: None) -> None:

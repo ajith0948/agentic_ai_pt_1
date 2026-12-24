@@ -708,7 +708,8 @@ Action catalogue (policy):
 |---|---|---|---|
 | `field_analyst` | local Ollama `qwen3.5:4b`, thinking off | none | Local-only, 2026-10-24 directive (ADR-019's superseding decision) — no cloud fallback on purpose. Chosen by the bake-off (`docs/bakeoff.md`) |
 | `proposer`, `challenger`, `judge` | local Ollama `qwen3.5:4b`, thinking off | none | The v2 agents (§17.6). Chosen by the bake-off |
-| `request_reader` | local Ollama `qwen3.5:4b`, thinking off | none | Reads one web request raw and answers in enums (§17.6). Measured, not connected to any decision |
+| `request_reader` | local Ollama `qwen3.5:4b`, thinking off | none | Reads one web request raw and answers in enums (§17.6). Used by the triage team only (§17.11) |
+| `host_reader`, `triage_judge` | local Ollama `qwen3.5:4b`, thinking off | none | The triage team (§17.11): reads host and Linux events raw and answers in enums; judges from facts, those words and solved cases |
 | `behavioral_analyst` | local Ollama `llama3.2:3b-instruct-q4_K_M` | none | Local-only, same decision |
 | `adjudicator` | local Ollama `llama3.2:3b-instruct-q4_K_M` | none | Local-only, same decision |
 | `baseline` | local Ollama `llama3.2:3b-instruct-q4_K_M` | none | Eval-only (B0/B1); the same route as `adjudicator`, so the comparison is fair |
@@ -726,7 +727,7 @@ Each of these says "role not configured: local-only (ADR-022)". The Gemini-embed
 
 Model ids change often — `warden doctor` lists available models per provider and warns on mismatch. **For evaluation, pin one model per role for all configs and record exact ids in the report.**
 
-**Ollama provider (ADR-019, 2026-10-17; extended to the three live roles 2026-10-24):** `provider: ollama` needs no API key — `provider_key()` always returns `None` for it, and `build_chat_model` returns a `ChatOllama` (base URL `http://localhost:11434`, zero temperature) before the "missing key fails closed" check that still guards the other three providers. It requires a local `ollama serve` daemon with the named model already pulled (`ollama pull <model>`); nothing in `warden` pulls or starts it. Its `rpm`/`rpd` in `config/models.yaml` are a self-imposed soft cap on one local process, not a provider-published quota, and reset on `llm/budget.py`'s `rolling_24h` rule (there is no provider "midnight" to reset at). `warden doctor`'s `--list-models` check is not extended to Ollama (its installed-model list is already visible locally via `ollama list`, not a quota concern).
+**Ollama provider (ADR-019, 2026-10-17; extended to the three live roles 2026-10-24):** `provider: ollama` needs no API key — `provider_key()` always returns `None` for it, and `build_chat_model` returns a `ChatOllama` (base URL `http://127.0.0.1:11434`, zero temperature; not `localhost`, which Windows tries over IPv6 first at a cost of 2 seconds per call) before the "missing key fails closed" check that still guards the other three providers. It requires a local `ollama serve` daemon with the named model already pulled (`ollama pull <model>`); nothing in `warden` pulls or starts it. Its `rpm`/`rpd` in `config/models.yaml` are a self-imposed soft cap on one local process, not a provider-published quota, and reset on `llm/budget.py`'s `rolling_24h` rule (there is no provider "midnight" to reset at). `warden doctor`'s `--list-models` check is not extended to Ollama (its installed-model list is already visible locally via `ollama list`, not a quota concern).
 
 **Local embeddings capability, added 2026-10-24 (same directive, Task 1):** `kb/embeddings.py::OllamaEmbedder` implements the same `Embedder` protocol as `GeminiEmbedder` over Ollama's local `/api/embed` endpoint (no API key, same daemon the chat roles use), and both `tools/servers/kb_server.py::_embedder_adapter` and `cli.py::_kb_embedder` dispatch on the `embeddings` role's `provider` field (`ollama` → `OllamaEmbedder`, `gemini` → the existing `GeminiEmbedder`-or-cache-only logic, anything else fails closed with `EmbeddingError`) instead of hardcoding Gemini. `config/models.yaml` no longer configures the `embeddings` role (ADR-022). `kb/indexer.py::build_index` deletes and recreates its collection on every build, so the Gemini-embedded index (`data/qdrant/`) must not be rebuilt with a different embedder.
 
@@ -1008,7 +1009,7 @@ means none), plus the one local KB index automatic processing may use (`kb_local
 
 `ok` is `not reasons`. A hybrid is a deliberate two-step change: edit the stage's chain in
 `models.yaml` *and* list the provider for it in `provider_policy.yaml` (and configure the key).
-`check_runtime_readiness(settings, paths) -> RuntimeReadiness` asks `localhost:11434/api/tags` (3 s
+`check_runtime_readiness(settings, paths) -> RuntimeReadiness` asks `127.0.0.1:11434/api/tags` (3 s
 timeout, injectable for tests) whether every Ollama model an active route names is installed.
 The dashboard (Overview > Operations and diagnostics) renders the route table (stage, provider:
 model, Local/Cloud/Not active, policy, credentials), the unused key names, and the last runtime
@@ -1106,9 +1107,9 @@ Wired into the UI as `components._pending_alerts_section` (Overview's Dashboard 
 
 `warden ui` opens on five sidebar sections, declared by `demo_view.pages()` in `app.py`: Overview, Rule Detection, Multi-Agent Investigation, ML Detection and Combined Decision. The URL paths are `demo-*` except the default Overview, served at the root. `app.py` imports neither `components` nor the worker start-up, so the launched console never touches the data directory, the pipeline, a model or the triage worker. The live pages of the rest of §12 are unchanged and `warden ui` does not reach them.
 
-**Input.** `results_data.load_results(paths)` reads `reports/final/bench_v2/summary.json` (§17.8) into `MeasuredResults`; it is the only file the dashboard reads. No file: `None`, and every page says "No measured results yet" and shows no number. A file that cannot be read or validated raises `ResultsError`, which the page shows as an error without numbers; the message never quotes the file.
+**Input.** `results_data.load_results(paths)` reads one file into `MeasuredResults`: `reports/final/after_freeze/summary.json` if there is one, which holds the frozen results and those of the newer methods (§17.11), else the frozen `reports/final/bench_v2/summary.json` (§17.8). When newer methods are shown, every page says that their test numbers are not an independent proof. No file: `None`, and every page says "No measured results yet" and shows no number. A file that cannot be read or validated raises `ResultsError`, which the page shows as an error without numbers; the message never quotes the file.
 
-**Pages.** Each page shows every suite, `real_alerts` first, marked real-world or not. Overview shows all methods and titles `real_alerts` as the headline; the other pages show their own methods (`rule`; `agents`; `ml` and `novelty`; `hybrid`). `real_alerts` and `windows`: F1 and missed-attack rate, decided and strict, each with its 95% interval, plus coverage; a sampled method is followed by the reference rows on its own alerts, and `real_alerts` ends with its three reference rows. `real_web`, `ait_santos` and `ait_rm`: step coverage and benign load as counts only, never a score (FR-EV2-09); the two-reviewer sample of `real_web` is shown as counts on Overview and Combined Decision. `dev` numbers sit in a collapsed block labelled as development numbers. A missing run is `not run` and an undefined metric `n/a`, never zero. The summary's warnings are shown on every page, and each page explains the terms in plain English.
+**Pages.** Each page shows every suite, `real_alerts` first, marked real-world or not. Overview shows all methods and titles `real_alerts` as the headline; the other pages show their own methods (`rule`; `agents` and `triage`; `ml` and `novelty`; `hybrid` and `combined`). `real_alerts` and `windows`: right answers out of all alerts, F1 and missed-attack rate, decided and strict, each with its 95% interval, plus coverage; a sampled method is followed by the reference rows on its own alerts, and `real_alerts` ends with its three reference rows. `real_web`, `ait_santos` and `ait_rm`: step coverage and benign load as counts only, never a score (FR-EV2-09); the two-reviewer sample of `real_web` is shown as counts on Overview and Combined Decision. `dev` numbers sit in a collapsed block labelled as development numbers. A missing run is `not run` and an undefined metric `n/a`, never zero. The summary's warnings are shown on every page, and each page explains the terms in plain English.
 
 **Safety and isolation, tested.** Text from the summary reaches only `st.dataframe` and `st.code`, which interpret no markup; `demo_view.py` uses no `unsafe_allow_html`. `tests/unit/test_demo_isolation.py` holds the import and call allowlists of `app.py`, `demo_view.py` and `results_data.py` and checks in a clean interpreter that no live module or provider SDK is loaded. `tests/unit/test_no_synthetic_results.py` checks that nothing under `ui/` or `eval/bench_v2/` imports a synthetic fixture and that `results_data` is the only dashboard module that reads a file (FR-RWD-01). `tests/integration/test_demo_ui.py` drives the pages under `AppTest` over a summary built in `tmp_path`.
 
@@ -1611,6 +1612,7 @@ Update this table in the same change that builds a part.
 | Fusion and deferral | §17.7 | implemented and measured (V5.1–V5.4). Fitted without agent opinions, so the score is ML almost alone; the agents can only stop a close. Gate G4 not passed | V5.1–V5.4 |
 | Evaluation v2, measured dashboard | §17.8 | implemented: metrics, test lock, runner, report, review sheets, ablations, dashboard. Results and their reading: `reports/final/bench_v2/analysis.md` | V2.5, V6.1–V6.5 |
 | Own-environment shadow run | §17.9 | implemented | V1.8 |
+| Triage team and best guess | §17.11 | implemented after the frozen test; a best guess for a person, closes nothing. Results: `reports/final/after_freeze/` | after V6 |
 
 ### 17.1 Layers
 
@@ -2402,7 +2404,7 @@ A reply holds no free text: every string is an enum or an id with a pattern and 
 - `to_verdict` node: closing rule, then `to_verdict`. Action targets are the case's handles for `isolate_host`, `disable_account` and `kill_process`; other actions are dropped. A failed citation check on v2 goes to `needs_human`, never to `adjudicator`.
 - A v2 role missing from `models.yaml`, a missing or malformed checklist (a family without its own uses `generic`), an empty menu, informed mode without both `configurable['ml_score']` and `configurable['rule_risk']`, a guard failure after the retry, no verdict from `to_verdict` and any node error all end in `needs_human`.
 
-**Request reader** (`agents/request_reader.py`, `models/request_reading.py`, `prompts/request_reader.md`; built and measured, **not connected** to the graph, the fusion or any decision). The agents above judge from facts and handles, so what a web request says is lost to them. This quarantined role reads one request and its response raw and spotlighted, and answers in enums only.
+**Request reader** (`agents/request_reader.py`, `models/request_reading.py`, `prompts/request_reader.md`; built and measured, **not connected** to the graph or the fusion; the triage team of §17.11 uses it for its best guess). The agents above judge from facts and handles, so what a web request says is lost to them. This quarantined role reads one request and its response raw and spotlighted, and answers in enums only.
 
 - `read_request(router, event, *, claim, case_id) -> RequestReading`. `claim` is the attack type the detector named, one plain word (`[a-z0-9_]{1,64}`). `RequestAnswers` has eight `Literal` fields: request kind, role of the suspicious text, asks for a forbidden file or path, runs code or a command, query structure altered, fits the claim, response effect, verdict. No field holds free text and no tool is available.
 - `exchange_parts` fixes what is shown and how much of it (request: method 20 characters, path 600, query 1,200, headers 900, parameters 800, body 1,500; response: status 10, headers 300, body 1,000). Address lines are taken out of the headers. Addresses, ports, the forwarded-for value and the outside detector's rule name are never shown. An event without a request raises `UnreadableRequest`.
@@ -2470,7 +2472,7 @@ The guarantee holds for data like the calibration split. On `ait_santos` and `re
 
 ```python
 # src/warden/models/bench_v2.py  (continued)
-Method = Literal["rule", "novelty", "ml", "agents", "hybrid", "b0", "b1"]
+Method = Literal["rule", "novelty", "ml", "agents", "hybrid", "triage", "combined", "b0", "b1"]
 
 class MethodResult(BaseModel):
     alert_id: str
@@ -2536,7 +2538,8 @@ Commands (group `warden bench`, each takes `--suite`):
 | `run --method ... --split ... [--mode ...] [--limit N \| --attacks-plus N [--intrusion-only]] [--sample-seed S] [--force-rerun]` | writes `MethodResult` rows, prints the table; honours the test lock |
 | `fit-fusion` | fits the stacker and the thresholds on `dev` and `calibration` |
 | `ablate --name ... [--mode ...]` | writes one `dev` ablation file: `no typed facts`, `no challenger` or `no ML evidence` |
-| `report` | writes `reports/final/bench_v2/summary.json` and `tables.md`; takes no `--suite` |
+| `cases` | saves the suite's `dev` alerts as solved cases for the triage team (§17.11) |
+| `report` | writes `summary.json` and `tables.md` into `reports/final/bench_v2/`, or into `reports/final/after_freeze/` once `freeze.json` exists; takes no `--suite` |
 | `review-sheet` | writes the two blank `real_web` review sheets from the hybrid results; takes no `--suite` |
 
 ### 17.9 Real-life readiness
@@ -2550,7 +2553,7 @@ Commands (group `warden bench`, each takes `--suite`):
   - Tiers (`config/field_provenance.yaml`): `session_kind` and `session_action` T0; `actor_user`, `target_user` T1; `user` and `sudo_command` T2. All three user fields get `$U` handles, so one account is one entity.
   - `sshd` PAM session lines and unknown programs or messages are counted as skipped.
 - **Parse report.** Per file: lines, records, malformed, skipped, parse rate. Under 95% is flagged in the benchmark report.
-- **Shadow run** (`warden shadow run --logs <dir> [--sample 60] [--seed 0]`): loads a user-supplied folder into `data/shadow/<run_id>/` (its own data directory), runs the detection rules, takes no action, calls no language model and writes `review_sheet.csv` (a sample stratified by rule level, every level kept while rows remain; formula cells neutralised; summaries hold rule title, counts and field names only) and `shadow_report.json`. Unknown files are listed as skipped, links leading outside the folder are not followed, and the `auth.log` year comes from the file's modification date. Only the classic syslog timestamp is read; ISO timestamps are skipped and reported. The sheet has a `risk` column (the rule risk score, with all alerts of the run as possible neighbours); the `facts` column holds the typed facts (closed vocabulary) and the `ml` column the alert model's calibrated probability and side of its threshold: EVTX alerts get the `windows` model, alerts with a web request the `portable` model, both read from the `bench_v2` suite roots. Anything else, or any failure, is `n/a` with a note. `shadow_report.json` keeps the scores (`ml`), and `shadow score` adds an `ml` accuracy over the agreed rows the model scored. A bad `config/risk_score.yaml` stops the run before any log is read. `warden shadow score` needs two sheets that label exactly the run's alerts, leaves out rows either reviewer marked `unsure`, and reports kappa (undefined when each reviewer used one label only) and each method's accuracy on the agreed labels.
+- **Shadow run** (`warden shadow run --logs <dir> [--sample 60] [--seed 0] [--agents]`): loads a user-supplied folder into `data/shadow/<run_id>/` (its own data directory), runs the detection rules, takes no action, calls no language model (without `--agents`) and writes `review_sheet.csv` (a sample stratified by rule level, every level kept while rows remain; formula cells neutralised; summaries hold rule title, counts and field names only) and `shadow_report.json`. Unknown files are listed as skipped, links leading outside the folder are not followed, and the `auth.log` year comes from the file's modification date. Only the classic syslog timestamp is read; ISO timestamps are skipped and reported. The sheet has a `risk` column (the rule risk score, with all alerts of the run as possible neighbours); the `facts` column holds the typed facts (closed vocabulary) and the `ml` column the alert model's calibrated probability and side of its threshold: EVTX alerts get the `windows` model, alerts with a web request the `portable` model, both read from the `bench_v2` suite roots. Anything else, or any failure, is `n/a` with a note. `shadow_report.json` keeps the scores (`ml`), and `shadow score` adds an `ml` accuracy over the agreed rows the model scored. A bad `config/risk_score.yaml` stops the run before any log is read. `warden shadow score` needs two sheets that label exactly the run's alerts, leaves out rows either reviewer marked `unsure`, and reports kappa (undefined when each reviewer used one label only) and each method's accuracy on the agreed labels. With `--agents` the triage team (§17.11) reads each sampled alert with the local model; its answer, the best guess with ML and the reason in fixed words go to `guesses.csv`, apart from the sheet so that they do not sway a reviewer. An alert without an accepted answer says "a person must look".
 
 ### 17.10 Security invariants for v2
 
@@ -2567,3 +2570,31 @@ Each is a test that must stay green.
 | No route names a hosted provider | `tests/unit/test_providers.py::test_every_route_is_local` |
 | Benchmark commands never write outside `data/bench_v2/` and `reports/` | `tests/unit/test_bench_context.py` |
 | No report or dashboard code imports a synthetic fixture | `tests/unit/test_no_synthetic_results.py` |
+| No log text reaches the triage judge, and the readers' words come from fixed lists | `tests/security/test_triage_team.py` |
+| Held-out suites never become solved cases | `tests/unit/test_triage_runs.py` |
+
+### 17.11 Triage team and best guess (after the frozen test)
+
+The v2 agents (§17.6) judge from facts and handles and may answer "no". On the frozen test they answered 41% of `real_alerts` and 38% of `windows`. The triage team answers every alert it can read, with "attack" or "benign", as a **best guess for a person**. It closes nothing, starts no action, and changes neither the graph, the gate nor `hybrid`.
+
+```
+counts (code) ─► many failed logins or login posts? ─► attack, no model asked
+   │ no
+   ▼
+reader (quarantined, raw text) ─► fixed words ─┐
+typed facts (code) ────────────────────────────┼─► judge (never sees log text) ─► attack | benign
+solved similar alerts (code) ──────────────────┘            ▲
+                       reader names a hostile act ─► attack, whatever the judge says
+```
+
+- **Counts** (`triage_team.counts_name_hostile_act`): 10 or more failed logins, or 10 or more requests with a POST to a login path in one alert.
+- **Readers.** A web request goes to `request_reader` (§17.6). Anything else goes to `host_reader` (`agents/host_reader.py`, `prompts/host_reader.md`), which reads up to 4 different trigger events: the listed Windows and Linux authentication fields, or, for an event with none of them, up to 12 fields of any name. Hosts, user names (except the target of a `sudo`), addresses, ids, times, hashes and outside rule names are never shown. The reply is `HostAnswers`: eight `Literal` fields. A reply that repeats the spotlight boundary is refused.
+- **Solved cases** (`agents/case_memory.py`): the 7 alerts with a known answer that share the most facts and the family, a rare fact counting more (inverse document frequency, cosine). `context` facts are not compared: in recorded data they separate an attack recording from a normal computer. `warden bench cases --suite X` saves the `dev` alerts of `real_alerts`, `windows` and `ait_rm` to `<suite root>/triage/cases.jsonl`; the held-out suites `ait_santos` and `real_web` are refused. A benchmark run leaves out the cases of the alert's own group. This file of a sibling suite is, with the model files of §17.5, the only thing a run reads outside its own root.
+- **Judge** (`triage_judge`): facts as `group.name=value`, the reader's words, and the solved cases as label, closeness and up to 6 differing facts. A web reading's `verdict` is left out: on `dev` it was no better than chance, while its other answers were.
+- **Hostile act** (`names_hostile_act`): for a web request, it asks for a forbidden file, or is an exploit attempt or a probe; for a host event, the reader's verdict is attack, a tool is used for an unusual purpose, or the action is one of eight hostile kinds. An attacker who steers the reader to harmless words can lower this guess, never close an alert.
+- **Errors.** No accepted reply, nothing to read, or any exception: no answer (`prediction` is None), never "benign". Three alerts in a row without a reply from the model stop the run.
+- `MethodResult` of `triage`: `prediction` the answer, `opinion` the judge's own, `score` the share of three signals (judge, hostile act, solved cases) that point to an attack, `mode` None.
+
+**Best guess** (`combined`, `eval/bench_v2/triage_runs.py`): "attack" if `ml` or `triage` says so, else the team's answer. If the team gave no answer, only an attack found by `ml` is an answer. The rule was chosen on `dev`, for finding attacks.
+
+`src/warden/models/triage.py` holds `HostAnswers`, `HostReading`, `SolvedCase`, `SimilarCase`, `TriageVerdict` and `TriageDecision`. A `SolvedCase` fact must be in the closed vocabulary of §17.3.
