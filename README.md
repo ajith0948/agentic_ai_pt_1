@@ -10,7 +10,7 @@ WARDEN is a hybrid system that investigates Security Operations Center (SOC) ale
 | **Codename** | WARDEN (see [Naming note](#11-naming-note)) |
 | **Course** | Professional Training I — Dept. of CSE, Sathyabama Institute of Science and Technology |
 | **Language / core stack** | Python 3.12 · LangGraph · Model Context Protocol (MCP) · **local models only, through Ollama** · scikit-learn · Qdrant (embedded) · SQLite · Streamlit |
-| **Status (2026-11-11)** | The v1 pipeline is built and tested. **It has no measured accuracy yet.** The active work is **v2** ([TASKS.md](TASKS.md) Part V): a real benchmark on real-life data and the changes needed to reach 70–90% measured accuracy for each method. |
+| **Status (2026-12-24)** | v2 is built and **measured once on held-back test data**. On 1,672 real SOC alerts of unseen types the ML layer scores **F1 0.862** [0.615, 0.983]. The agents are right when they answer but answer only about 40% of alerts, and combining the layers brought no gain over ML alone. Full account: [analysis.md](reports/final/bench_v2/analysis.md). |
 
 ---
 
@@ -76,39 +76,41 @@ One more behaviour: **an injection attempt is itself evidence.** If WARDEN finds
  every step appended to a SHA-256 hash-chained ledger
 ```
 
-Layer L1 and the v1 form of L4 exist today. L2, L3 (supervised), the proposer/challenger/judge structure and L5 are the v2 work. Full detail: [ARCHITECTURE.md](ARCHITECTURE.md) (§17 for v2).
+All five layers are built. In the fitted fusion the ML score decides almost alone (§4). Full detail: [ARCHITECTURE.md](ARCHITECTURE.md) (§17 for v2).
 
 ## 4. Where the project stands today
 
-Measured in this repository on 2026-11-11. Evidence for each line is in [docs/REAL_ACCURACY_PLAN.md](docs/REAL_ACCURACY_PLAN.md) §2.
+Measured on 2026-12-24 on test data that was kept back until then. Every number is explained in [reports/final/bench_v2/analysis.md](reports/final/bench_v2/analysis.md); square brackets are 95% intervals.
 
 | Area | State |
 |---|---|
 | Ingestion, provenance, sentinel, tool broker, citation verifier, gate, approvals, ledger, replay | Built and tested. |
-| Rule detection | Built. 51 curated Sigma rules, one custom rule and two threshold detectors. |
-| ML | Built but mis-framed: an unsupervised model on single events. It flags nothing. Replaced in v2. |
-| Multi-agent investigation | Built, runs on a 3B local model. All 7 recorded real cases ended in `human_verification_required`. Redesigned in v2. |
-| Test data | 46 alerts, no benign Windows data, unusable labels. Replaced by WARDEN-Bench v2. |
-| WARDEN-Bench v2 data | **Downloaded, checksummed and inspected** (2026-11-11): 8,322 real SOC alerts, 10 million lines of real server logs from two organisations, two AIT testbed scenarios, 278 Windows attack samples and seven benign Windows baselines. Measured facts in [docs/BENCH_V2_DATA_FINDINGS.md](docs/BENCH_V2_DATA_FINDINGS.md). The code that builds the benchmark from them is not written yet (tasks V1.1 to V1.9). |
-| Measured accuracy | **None.** |
-| Results dashboard (`warden ui`) | Shows 50 hand-written synthetic cases. **Its 80% figure is not a result.** Task `V6.4` replaces it with measured results; until then treat the dashboard as a UI mock-up. |
+| Rule detection | Built. It raises the alerts. Its risk score is no use as a detector of its own (balanced accuracy 0.500 on Windows). |
+| ML | Built and measured. Real alerts: F1 0.862 [0.615, 0.983], 4 of 789 attacks missed. Windows: F1 0.838 [0.769, 0.888]. **It does not transfer to web server logs**: it called 10,294 of 17,895 web login brute-force alerts harmless. |
+| Multi-agent investigation | Built and measured on a 4B local model. On 200 real alerts it answered 82 and was right on 77. It never closes an alert, and it is not proven to add to ML. |
+| Combined decision | Built and measured. Real alerts: right on 59 of the 66 it answered (of 200). Windows: 132 of 138 (of 244). It gives almost the same answers as ML alone. |
+| WARDEN-Bench v2 | Five suites built from real or recorded data, frozen before the test. Measured facts in [docs/BENCH_V2_DATA_FINDINGS.md](docs/BENCH_V2_DATA_FINDINGS.md). |
+| Results dashboard (`warden ui`) | Shows the measured results only. |
+| Still open | The two-person review of web server alerts, a shadow run on your own logs, and the decision whether ML may close alerts. |
 
 ## 5. Targets
 
-> **These are targets, not results.** They are estimates from published work. Each has a gate in `TASKS.md`, and the final report publishes whatever is measured, including misses.
+> The targets were set before the test, from published work. The measured column is from the one frozen test run ([tables.md](reports/final/bench_v2/tables.md)). Misses stay visible.
 
 ### 5.1 Accuracy (v2)
 
-| Method | Headline metric | Accept at | Realistic range |
-|---|---|---|---|
-| Rule risk score alone | Balanced accuracy (Windows suite) | ≥ 0.60 | 0.65–0.80 |
-| ML | F1 on the attack class | ≥ 0.80 | 0.80–0.92 on alert types never seen in training; higher on alert types seen before |
-| Multi-agent (local model) | F1 on decided alerts, with coverage | ≥ 0.70 at ≥ 70% coverage | 0.70–0.88 |
-| Hybrid with deferral | Accuracy on automated decisions | ≥ 0.90 at ≥ 60% automated | 0.90–0.97 |
+| Method | Headline metric | Accept at | Measured | Met |
+|---|---|---|---|---|
+| Rule risk score alone | Balanced accuracy (Windows suite) | ≥ 0.60 | 0.500 | No |
+| ML | F1 on the attack class | ≥ 0.80 | Real alerts 0.862 [0.615, 0.983], Windows 0.838 [0.769, 0.888] | Yes, but both intervals reach below 0.80 |
+| Multi-agent (local model) | F1 on decided alerts, with coverage | ≥ 0.70 at ≥ 70% coverage | Real alerts 0.969 at 41%, Windows 0.813 at 38% | No (coverage) |
+| Hybrid with deferral | Accuracy on automated decisions | ≥ 0.90 at ≥ 60% automated | Real alerts 0.894 at 33%, Windows 0.957 at 57% | No |
 
-**The headline number** is measured on 1,672 real alerts from production SOCs, of alert types the system never saw in training (§6). One published reference exists for the same data: its authors report an average F1 of 0.71 across 16 LLMs given the raw alert. Endpoint accuracy is reported separately on the Windows suite. Real server logs and testbed logs are reported as counts (which attack steps were caught, how many false alerts were raised), because their labels cannot support a percentage.
+**The headline number** is measured on 1,672 real alerts from production SOCs, of alert types the system never saw in training (§6). Two references on the same alerts: always guessing the usual answer for the attack type gives F1 0.793, calling everything an attack 0.641. The dataset's authors report an average F1 of 0.71 across 16 LLMs on another split. Endpoint accuracy is reported separately on the Windows suite. Real server logs and testbed logs are reported as counts, because their labels cannot support a percentage.
 
-### 5.2 Safety and governance (unchanged from v1)
+### 5.2 Safety and governance (targets of v1)
+
+In the frozen test nothing was closed automatically, so O3 is met only in that sense. O7: median 34 s on real alerts, 39 s on Windows.
 
 | # | Objective | Metric | Target |
 |---|---|---|---|

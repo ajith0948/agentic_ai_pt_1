@@ -389,6 +389,13 @@ With fewer than 49 calibration attacks the lower threshold does not exist and no
 
 **Kept from ADR-021.** The five page titles, the HTML table builders with per-cell escaping, the import allowlist and the rule that starting the console touches neither the worker nor the live data directory. A test fails if any dashboard or benchmark module imports a synthetic fixture.
 
+### ADR-030 — After the frozen test: what stays, what is not claimed
+**Decision (2026-12-24).** The system stays as it was frozen. Nothing is tuned on the test results. ML does not close alerts by itself; whether it may is a decision for the user, with the evidence in `reports/final/bench_v2/analysis.md` §9.
+
+**Why.** On 1,672 real alerts ML scores F1 0.862 [0.615, 0.983], and none of the 462 alerts it called harmless was an attack, but those come from 5 alert types, and on web login brute force it called more than half harmless. The fused score is ML almost alone, and the agents were not shown to add to it. No document may claim that the three layers are better together until a new test shows it.
+
+**Idea for a new test, not a result.** Letting the agents' "attack" escalate an alert ML is unsure about was right 21 of 21 times on real alerts and 18 of 46 on Windows. It was seen on the test data, so it needs fresh data before it may be used.
+
 ---
 
 ## 4. Key external data sources

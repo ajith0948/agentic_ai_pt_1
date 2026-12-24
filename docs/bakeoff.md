@@ -266,9 +266,9 @@ among their "attack" answers. Intervals are resampled over alert types.
 - **Few answers, but on `real_alerts` not random ones.** An "attack" there is right far more often than an average alert is
   an attack: +0.534 [+0.151, +0.747] blind. On `windows` it is not.
 - **They do not add to ML there.** Among the alerts ML is unsure about (score 0.075 to 0.636) the agents say "attack" on 13
-  and are right on 11 (blind), 12 and 10 (informed). The same number of alerts with the highest ML score are right on 10 and
-  8. This was found by exploring small numbers; the frozen test asks the same question once, as fixed in
-  `reports/final/bench_v2/freeze.json`.
+  and are right on 11 (blind), 12 and 10 (informed). The same number of alerts with the highest ML score are right on 9 and
+  9 (ties broken by alert id; an earlier count with an arbitrary tie order said 10 and 8). This was found by exploring small numbers; the frozen test asked the same question once, as fixed in
+  `reports/final/bench_v2/freeze.json`: not proven there either (`reports/final/bench_v2/analysis.md` §3).
 - **The challenger changes no final outcome** on `real_alerts`. It changed the agents' own opinion on 24 of 200 alerts. The
   ledger shows that without it no challenger call and 26 judge calls were made, instead of 199 of each. On `windows` it matters: 14 outcomes change, and without it 7 of 30 attacks are caught instead of 16 (coverage -0.107 [-0.368, +0.010]).
 - **First G3 fallback (proposer and judge only): followed, no gain.** The rule written before its run was to drop the

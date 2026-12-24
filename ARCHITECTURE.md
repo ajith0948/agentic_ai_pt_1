@@ -1606,10 +1606,10 @@ Update this table in the same change that builds a part.
 | Real-log ingestion (streaming, formats, line numbers) | §17.9 | implemented | V1.2 |
 | Typed facts | §17.3 | implemented | V2.1–V2.4 |
 | Rule risk score | §17.4 | implemented | V2.6 |
-| Supervised alert-level ML | §17.5 | partly implemented: features, training, leakage review, chosen models (V3.1–V3.4 code) and the runner methods (V3.5); the second leakage fix is in | V3.1–V3.5 |
-| Multi-agent v2 | §17.6 | implemented up to the benchmark runner (V4.1, V4.3–V4.8 code); not run with a real model yet | V4.1–V4.8 |
-| Fusion and deferral | §17.7 | implemented in code: thresholds, stacker, gate deferral, cascade and the `hybrid` method (V5.1–V5.4); not fitted on real agent results yet | V5.1–V5.4 |
-| Evaluation v2, measured dashboard | §17.8 | partly implemented: metrics, test lock, runner (V2.5), report generator with its command, review sheets and ablation files (V6.3 code); the dashboard is planned | V2.5, V6.1–V6.5 |
+| Supervised alert-level ML | §17.5 | implemented and measured on the frozen test: F1 0.862 on `real_alerts`, 0.838 on `windows`; it does not transfer to web login brute force in `real_web` | V3.1–V3.5 |
+| Multi-agent v2 | §17.6 | implemented and measured with the local 4B model: 41% of 200 `real_alerts` answered, 77 of 82 right; gate G3 not passed | V4.1–V4.8 |
+| Fusion and deferral | §17.7 | implemented and measured (V5.1–V5.4). Fitted without agent opinions, so the score is ML almost alone; the agents can only stop a close. Gate G4 not passed | V5.1–V5.4 |
+| Evaluation v2, measured dashboard | §17.8 | implemented: metrics, test lock, runner, report, review sheets, ablations, dashboard. Results and their reading: `reports/final/bench_v2/analysis.md` | V2.5, V6.1–V6.5 |
 | Own-environment shadow run | §17.9 | implemented | V1.8 |
 
 ### 17.1 Layers

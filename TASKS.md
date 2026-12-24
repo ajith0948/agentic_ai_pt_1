@@ -56,7 +56,7 @@ Commands used in every task: `uv run pytest -q` · `uv run ruff check . && uv ru
 | T10.1 OpenSec, T10.2 LogInject | Optional, after V6. |
 | T12.1–T12.3, M4 report, demo, viva | After V6.5, using measured numbers. |
 
-Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 ☐ · G2 ☐ · V4 ☐ · G3 ☐ · V5 ☐ · G4 ☐ · V6 ☐
+Progress (v2, 2026-12-24): G0 ✔ · G1 ✔ · G2a ✔ · G2, G3, G4 not passed (fallbacks followed, recorded below) · V6.1–V6.5 ✔ · V6.6 open. The boxes of the single tasks count.
 
 ---
 
@@ -631,7 +631,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** Record the SHA-256 of `config/bench_v2.yaml`, `risk_score.yaml`, `models.yaml`, `fact_polarity.yaml`, every checklist and every prompt; the five manifest hashes; the model-card and `fusion.json` hashes; the date. Confirm every suite's `bench/test_runs.jsonl` is empty or absent, and say so in the file.
 - **Done when** the file exists and no test run has been logged.
 
-### [ ] V6.2 — The frozen test runs
+### [x] V6.2 — The frozen test runs
+> Status: done 2026-12-24. All 18 runs finished; `test_runs.jsonl` shows one unforced run per method, mode and split, and three forced resumes (`real_alerts` agents informed once, `real_web` ml twice). The agents saw 200 `real_alerts` alerts, not 400, as fixed in `freeze.json` before the test. Events: `reports/final/bench_v2/test_log.md`. The review sheet has 30 alerts, not 60: `hybrid` closed none, so that half is empty. Waiting for two reviewers.
 - **Model** Sonnet 5.5 · **Req** FR-BEN-08, §10.10 · **Depends** V6.1
 - **Do** Each command once. `rule`, `novelty` and `ml` may run in the session. `agents` and `hybrid` are **USER RUNS**, overnight.
   | Suite | Split | Methods | Reported as |
@@ -646,8 +647,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
   Do not look at results between runs and change anything. If a run crashes, resume it; do not force a re-run.
 - **Done when** every row has a results file and `test_runs.jsonl` shows one unforced run per method, mode and split.
 
-### [ ] V6.3 — Report generator
-> Status: in progress 2026-12-23. Built ahead of its gate on the user's request (2026-12-22). The generator, `bench report`, `bench review-sheet` and the ablation files are in and tested on fixtures; the real report waits for V6.2.
+### [x] V6.3 — Report generator
+> Status: done 2026-12-24. `reports/final/bench_v2/summary.json` and `tables.md` come from the V6.2 results; the two readings fixed before the test are in `fixed_readings.json`.
 
 - **Model** Sonnet 5.5 · **Req** FR-EV2-01 to FR-EV2-05, FR-RWD-02 · **Depends** V6.2 · **Arch** §17.8
 - **Files** create `src/warden/eval/bench_v2/report.py`, `src/warden/models/measured.py`, `tests/unit/test_bench_report.py`; modify `src/warden/cli.py`
@@ -656,20 +657,23 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 - **Do** CLI `warden bench report` writes `reports/final/bench_v2/summary.json` and tables: headline, per method, McNemar between methods, per-attack-step recall, latency, parse rates, `other` shares, ablations from `dev`.
 - **Done when** the tests pass and the report is generated from the V6.2 results.
 
-### [ ] V6.4 — The dashboard shows measured results
+### [x] V6.4 — The dashboard shows measured results
+> Status: done 2026-12-24. The 50 synthetic cases are deleted. `warden ui` was opened on the real `summary.json`: all five pages show the measured numbers. Coverage stands before the scores, so a high score on few answers cannot be misread.
 - **Model** Sonnet 5.5 · **Req** FR-EV2-07, FR-RWD-01 · **Depends** V6.3 · **Arch** §17.8, §12.8
 - **Files** create `src/warden/ui/results_data.py`, `tests/unit/test_results_data.py`, `tests/unit/test_no_synthetic_results.py`; modify `src/warden/ui/demo_view.py`, `src/warden/ui/app.py`, `tests/unit/test_demo_isolation.py`, `tests/unit/test_ui_components.py`, `tests/integration/test_ui_pages.py`, `ARCHITECTURE.md` §12.8; delete `src/warden/ui/demo_data.py`, `src/warden/models/demo.py`, `tests/unit/test_demo_data.py`
 - **Tests first** `load_results` returns `None` when `summary.json` is missing and the pages then show "No measured results yet" with no number; with a fixture summary the Overview shows the real-world headline first; no module under `src/warden/ui/` or `src/warden/eval/bench_v2/` imports a synthetic fixture; `results_data` is the only dashboard module that reads a file, and it reads only `reports/final/bench_v2/summary.json`.
 - **Do** Keep the five page titles (Overview, Rule Detection, Multi-Agent Investigation, ML Detection, Combined Decision). Each page shows decided score, strict score, coverage and the interval, and says which suite is real-world.
 - **Done when** the listed tests pass and `uv run warden ui` shows the measured numbers.
 
-### [ ] V6.5 — Analysis and the honest write-up
+### [x] V6.5 — Analysis and the honest write-up
+> Status: done 2026-12-24. `reports/final/bench_v2/analysis.md`; README §4 and §5, ARCHITECTURE §17.0 and TECH_DECISIONS ADR-030 follow it.
 - **Model** Opus 5.5 · **Req** FR-EV2-05 · **Depends** V6.3
 - **Files** create `reports/final/bench_v2/analysis.md`; modify `README.md` §4 and §5, `ARCHITECTURE.md` §17.0, `TECH_DECISIONS.md`
 - **Do** Write: the headline on real-life data; each target met or missed; where testbed-trained models did and did not transfer; the overlap between `real_web` label rules and our detectors; what did not work; the own-environment result if a shadow review was done; limits. Replace README targets with measured numbers, keeping misses visible.
 - **Done when** every number in the analysis links to a file in `reports/final/bench_v2/`.
 
 ### [ ] V6.6 — Doc sync
+> Status: 2026-12-24. Links checked and documents in line with the results. Not ticked: REQUIREMENTS §10.10 cannot be fully ticked, because gates G2, G3 and G4 did not pass.
 - **Model** Haiku 5.5 · **Depends** V6.5
 - **Do** Move built files from FILE_STRUCTURE §B into the main tree description; update the progress lines in this file; check every relative link in the seven docs resolves.
 - **Done when** no link is broken and REQUIREMENTS §10.10 is fully ticked.

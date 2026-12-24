@@ -333,25 +333,25 @@ def test_the_overview_shows_the_real_world_headline_first_with_its_reference_row
     assert list(at.dataframe[0].value.columns)[:5] == [
         "Method",
         "Alerts",
+        "Coverage",  # before the scores: few answers must be seen beside a high score
         "F1 decided [95% interval]",
         "F1 strict [95% interval]",
-        "Coverage",
     ]
     assert rows["Alert model"][1:5] == [
         "40 of 40",
+        "0.750",
         "0.811 [0.761, 0.861]",
         "0.622 [0.572, 0.672]",
-        "0.750",
     ]
     assert rows["Alert model"][5:7] == ["0.120 [n/a]", "0.240 [n/a]"]
     assert rows["Multi-agent (informed)"][1] == "10 of 40"
     assert rows["Multi-agent (blind)"][1:7] == ["not run"] * 6
     assert rows["Combined decision"][1:7] == ["not run"] * 6
-    assert rows["always-attack"][2] == "0.769 [0.719, 0.819]"
-    assert rows["always-attack, on the alerts of Multi-agent (informed)"][2].startswith("0.555")
+    assert rows["always-attack"][3] == "0.769 [0.719, 0.819]"
+    assert rows["always-attack, on the alerts of Multi-agent (informed)"][3].startswith("0.555")
     assert rows["attack-type majority (dev)"][2:5] == ["n/a"] * 3
-    assert rows["published 16-LLM average"][2] == "0.709 (different split)"
-    assert rows["published 16-LLM average"][3:7] == ["n/a"] * 4
+    assert rows["published 16-LLM average"][2:4] == ["n/a", "0.709 (different split)"]
+    assert rows["published 16-LLM average"][4:7] == ["n/a"] * 3
     assert rows["published 16-LLM average"][7] == "different split"
 
 
@@ -415,7 +415,7 @@ def test_not_run_and_undefined_are_never_zero(measured: None) -> None:
     by_table = [_rows(frame) for frame in rules.dataframe]
     assert by_table[0][0] == ["Rules", *["not run"] * 6, ""]  # no rule entry for real_alerts
     windows = next(rows for rows in by_table if rows[0][:2] == ["Rules", "40 of 40"])
-    assert windows[0][2:4] == ["n/a", "n/a"]
+    assert windows[0][3:5] == ["n/a", "n/a"]
 
 
 def test_dev_numbers_are_labelled_and_stay_out_of_the_headline(measured: None) -> None:

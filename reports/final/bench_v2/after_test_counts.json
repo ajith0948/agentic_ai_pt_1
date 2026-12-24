@@ -1,0 +1,338 @@
+{
+  "note": "Counted after the test results were opened. Not planned in freeze.json, not used to change anything.",
+  "real_alerts": {
+    "combined_uses_layer_fitted_on": "real_alerts",
+    "alerts_seen_by_all": 200,
+    "scores_said": {
+      "auto_close": 59,
+      "escalate": 61,
+      "human": 80
+    },
+    "combined_attack_because_scores_said_so": {
+      "alerts": 61,
+      "on_attack_labels": 59,
+      "on_other_labels": 2
+    },
+    "combined_attack_because_agents_stopped_a_close": {
+      "alerts": 5,
+      "on_attack_labels": 0,
+      "on_other_labels": 5
+    },
+    "agents_attack": {
+      "alerts": 82,
+      "on_attack_labels": 77,
+      "on_other_labels": 5
+    },
+    "agents_attack_that_the_combined_method_left_to_a_person": {
+      "alerts": 21,
+      "on_attack_labels": 21,
+      "on_other_labels": 0
+    },
+    "attack_if_combined_or_agents_say_so": {
+      "alerts": 87,
+      "on_attack_labels": 80,
+      "on_other_labels": 7
+    },
+    "alert_groups_in_sample": 25,
+    "alert_groups_with_an_attack_in_sample": 18,
+    "groups_of_right_agent_answers": [
+      35,
+      18,
+      5,
+      4,
+      4,
+      2,
+      2,
+      2,
+      1,
+      1,
+      1,
+      1
+    ],
+    "agents_no_answer_reasons": [
+      [
+        "InsufficientEvidence",
+        116
+      ],
+      [
+        "NeedsHuman",
+        2
+      ]
+    ],
+    "ml_errors": [],
+    "unsure_informed": {
+      "alerts": 85,
+      "groups": 13,
+      "agents_attack": {
+        "alerts": 21,
+        "on_attack_labels": 21,
+        "on_other_labels": 0
+      },
+      "groups_of_these": [
+        17,
+        2,
+        1,
+        1
+      ]
+    },
+    "unsure_blind": {
+      "alerts": 85,
+      "groups": 13,
+      "agents_attack": {
+        "alerts": 22,
+        "on_attack_labels": 22,
+        "on_other_labels": 0
+      },
+      "groups_of_these": [
+        18,
+        2,
+        1,
+        1
+      ]
+    },
+    "ml_three_groups_to_a_person": {
+      "alerts": 702,
+      "attacks": 300
+    },
+    "ml_three_groups_harmless_groups": 5,
+    "groups_with_an_attack_all_alerts": 45,
+    "weight_of_each_signal_in_the_combined_score": {
+      "ml_probability": 2.159
+    },
+    "ml_alone_at_its_own_calibrated_limit": {
+      "limit": 0.6363636363636364,
+      "alerts": 61,
+      "on_attack_labels": 59,
+      "on_other_labels": 2
+    },
+    "same_answer_as_scores_in_combined": 200
+  },
+  "windows": {
+    "combined_uses_layer_fitted_on": "windows",
+    "alerts_seen_by_all": 244,
+    "scores_said": {
+      "human": 106,
+      "escalate": 138
+    },
+    "combined_attack_because_scores_said_so": {
+      "alerts": 138,
+      "on_attack_labels": 132,
+      "on_other_labels": 6
+    },
+    "combined_attack_because_agents_stopped_a_close": {
+      "alerts": 0,
+      "on_attack_labels": 0,
+      "on_other_labels": 0
+    },
+    "agents_attack": {
+      "alerts": 92,
+      "on_attack_labels": 63,
+      "on_other_labels": 29
+    },
+    "agents_attack_that_the_combined_method_left_to_a_person": {
+      "alerts": 46,
+      "on_attack_labels": 18,
+      "on_other_labels": 28
+    },
+    "attack_if_combined_or_agents_say_so": {
+      "alerts": 184,
+      "on_attack_labels": 150,
+      "on_other_labels": 34
+    },
+    "alert_groups_in_sample": 85,
+    "alert_groups_with_an_attack_in_sample": 81,
+    "groups_of_right_agent_answers": [
+      9,
+      4,
+      3,
+      3,
+      3,
+      3,
+      2,
+      2,
+      2,
+      2,
+      2,
+      2
+    ],
+    "agents_no_answer_reasons": [
+      [
+        "InsufficientEvidence",
+        95
+      ],
+      [
+        "NeedsHuman",
+        43
+      ],
+      [
+        "EmptyClaimMenu",
+        14
+      ]
+    ],
+    "ml_errors": [],
+    "weight_of_each_signal_in_the_combined_score": {
+      "risk": -0.289,
+      "ml_probability": 2.159
+    },
+    "ml_alone_at_its_own_calibrated_limit": {
+      "limit": 0.40205693642276535,
+      "alerts": 134,
+      "on_attack_labels": 129,
+      "on_other_labels": 5
+    },
+    "same_answer_as_scores_in_combined": 238
+  },
+  "ait_santos": {
+    "combined_uses_layer_fitted_on": "real_alerts",
+    "alerts_seen_by_all": 205,
+    "scores_said": {
+      "auto_close": 171,
+      "None": 31,
+      "human": 3
+    },
+    "combined_attack_because_scores_said_so": {
+      "alerts": 0,
+      "on_attack_labels": 0,
+      "on_other_labels": 0
+    },
+    "combined_attack_because_agents_stopped_a_close": {
+      "alerts": 23,
+      "on_attack_labels": 1,
+      "on_other_labels": 22
+    },
+    "agents_attack": {
+      "alerts": 25,
+      "on_attack_labels": 3,
+      "on_other_labels": 22
+    },
+    "agents_attack_that_the_combined_method_left_to_a_person": {
+      "alerts": 2,
+      "on_attack_labels": 2,
+      "on_other_labels": 0
+    },
+    "attack_if_combined_or_agents_say_so": {
+      "alerts": 25,
+      "on_attack_labels": 3,
+      "on_other_labels": 22
+    },
+    "alert_groups_in_sample": 140,
+    "alert_groups_with_an_attack_in_sample": 2,
+    "groups_of_right_agent_answers": [
+      3
+    ],
+    "agents_no_answer_reasons": [
+      [
+        "InsufficientEvidence",
+        149
+      ],
+      [
+        "MissingScores",
+        28
+      ],
+      [
+        "NeedsHuman",
+        3
+      ]
+    ],
+    "ml_errors": [
+      [
+        "no web request: the portable model gives no score",
+        64
+      ]
+    ],
+    "attack_alerts": {
+      "alerts": 5,
+      "rule": {
+        "attack": 5
+      },
+      "ml": {
+        "None": 1,
+        "attack": 3,
+        "benign": 1
+      },
+      "agents": {
+        "None": 2,
+        "attack": 3
+      },
+      "combined": {
+        "None": 4,
+        "attack": 1
+      }
+    }
+  },
+  "real_web": {
+    "combined_uses_layer_fitted_on": "real_alerts",
+    "alerts_seen_by_all": 304,
+    "scores_said": {
+      "human": 102,
+      "auto_close": 103,
+      "None": 66,
+      "escalate": 33
+    },
+    "combined_attack_because_scores_said_so": {
+      "alerts": 33,
+      "on_attack_labels": 9,
+      "on_other_labels": 24
+    },
+    "combined_attack_because_agents_stopped_a_close": {
+      "alerts": 1,
+      "on_attack_labels": 1,
+      "on_other_labels": 0
+    },
+    "agents_attack": {
+      "alerts": 16,
+      "on_attack_labels": 8,
+      "on_other_labels": 8
+    },
+    "agents_attack_that_the_combined_method_left_to_a_person": {
+      "alerts": 7,
+      "on_attack_labels": 5,
+      "on_other_labels": 2
+    },
+    "attack_if_combined_or_agents_say_so": {
+      "alerts": 41,
+      "on_attack_labels": 15,
+      "on_other_labels": 26
+    },
+    "alert_groups_in_sample": 1,
+    "alert_groups_with_an_attack_in_sample": 1,
+    "groups_of_right_agent_answers": [
+      8
+    ],
+    "agents_no_answer_reasons": [
+      [
+        "InsufficientEvidence",
+        220
+      ],
+      [
+        "MissingScores",
+        66
+      ],
+      [
+        "NeedsHuman",
+        2
+      ]
+    ],
+    "ml_errors": [
+      [
+        "no web request: the portable model gives no score",
+        7529
+      ]
+    ],
+    "intrusion_alerts": {
+      "alerts": 4,
+      "rule": {
+        "attack": 4
+      },
+      "ml": {
+        "None": 4
+      },
+      "agents": {
+        "None": 4
+      },
+      "combined": {
+        "None": 4
+      }
+    }
+  }
+}

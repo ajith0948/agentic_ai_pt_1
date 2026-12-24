@@ -56,9 +56,9 @@ _TERMS = """
 _SCORE_HEADERS = (
     "Method",
     "Alerts",
+    "Coverage",
     "F1 decided [95% interval]",
     "F1 strict [95% interval]",
-    "Coverage",
     "Missed attacks decided [95% interval]",
     "Missed attacks strict [95% interval]",
     "Note",
@@ -122,9 +122,9 @@ def _score_row(
     return [
         name,
         alerts,
+        "n/a" if decided is None else f"{decided.report.coverage:.3f}",
         _score(decided, "f1"),
         _score(strict, "f1"),
-        "n/a" if decided is None else f"{decided.report.coverage:.3f}",
         _score(decided, "missed_attack_rate"),
         _score(strict, "missed_attack_rate"),
         note,
@@ -136,7 +136,7 @@ def _reference_row(row: ReferenceRow, name: str, alerts: str) -> list[str]:
         return _score_row(name, alerts, row.decided, row.strict, row.note)
     # A published figure: another split, and only F1 is comparable.
     f1 = f"{row.f1:.3f} (different split)"
-    return [name, "different split", f1, "n/a", "n/a", "n/a", "n/a", row.note]
+    return [name, "different split", "n/a", f1, "n/a", "n/a", "n/a", row.note]
 
 
 def _scores(split: SplitResults, methods: tuple[Method, ...] | None) -> None:

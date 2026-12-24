@@ -484,9 +484,9 @@ Everything in sections 3–8 that is not listed here still applies: ingestion, p
 
 ### 10.10 Definition of done for v2
 
-- [ ] Gates G0 to G4 passed and recorded in `TASKS.md`.
-- [ ] One frozen run on every `test*` split, logged by the test lock.
-- [ ] Final report in `reports/final/bench_v2/` leading with `real_alerts` `test` (real SOC alerts), with intervals, coverage, strict scores, reference rows, ablations and "what did not work"; the log suites reported as counts.
-- [ ] Dashboard reads the measured summary; no synthetic figure remains in the product.
-- [ ] No route in `config/models.yaml` names a hosted provider (tested).
-- [ ] `uv run pytest`, `ruff`, `ruff format --check` and `mypy src` are clean.
+- [ ] Gates G0 to G4 passed and recorded in `TASKS.md`. (2026-12-24: G0, G1 and G2a passed; G2, G3 and G4 did not, their fallbacks are recorded.)
+- [x] One frozen run on every `test*` split, logged by the test lock.
+- [x] Final report in `reports/final/bench_v2/` leading with `real_alerts` `test` (real SOC alerts), with intervals, coverage, strict scores, reference rows, ablations and "what did not work"; the log suites reported as counts.
+- [x] Dashboard reads the measured summary; no synthetic figure remains in the product.
+- [x] No route in `config/models.yaml` names a hosted provider (tested).
+- [x] `uv run pytest`, `ruff`, `ruff format --check` and `mypy src` are clean. (2026-12-24)
