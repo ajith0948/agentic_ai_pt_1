@@ -183,8 +183,8 @@ class _Session:
     mode: AgentMode
     config: _Config
     store: EventStore
-    alerts: dict[str, Alert]  # of the run's split only
-    neighbours: dict[str, list[Alert]]  # the same alerts, by host
+    alerts: dict[str, Alert]  # those of the run
+    neighbours: dict[str, list[Alert]]  # all of the run's split, by host, without event ids
     scores: Mapping[str, MLAlertScore]  # `informed` only
     cassette: Cassette
     budget: Budget
@@ -316,16 +316,19 @@ class AgentsMethod:
         manifest = load_manifest(ctx.paths.bench_manifest_file)
         wanted = {other.alert_id for other in manifest.items if other.split == split}
         store = EventStore(ctx.paths.warden_db)
-        alerts = {alert.alert_id: alert for alert in store.iter_alerts(only=wanted)}
+        chosen = {item.alert_id for item in items}
+        alerts: dict[str, Alert] = {}
+        neighbours: defaultdict[str, list[Alert]] = defaultdict(list)
+        for found in store.iter_alerts(only=wanted):
+            if found.alert_id in chosen:
+                alerts[found.alert_id] = found
+            neighbours[found.host].append(td.neighbour_view(found))
         for item in items:
             alert = alerts.get(item.alert_id)
             if alert is None or alert_sha256(alert) != item.sha256:
                 raise AgentRunError(
                     "the stored alerts and the manifest differ: freeze the suite again"
                 )
-        neighbours: defaultdict[str, list[Alert]] = defaultdict(list)
-        for alert in alerts.values():
-            neighbours[alert.host].append(alert)
         return _Session(
             ctx=ctx,
             mode=mode,

@@ -1197,6 +1197,9 @@ def test_neighbours_come_from_the_same_split_only(
 
     def spy(alert: Alert, events: Any, neighbours: Any, taint: Any) -> Any:
         given.append({other.alert_id for other in neighbours})
+        # On `real_web` they name tens of millions of events: no list of them is kept.
+        assert not any(o.trigger_event_ids or o.context_event_ids for o in neighbours)
+        assert alert.trigger_event_ids  # the case's own alert is whole
         return original(alert, events, neighbours, taint)
 
     def never(_store: EventStore) -> list[Alert]:
