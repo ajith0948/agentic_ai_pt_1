@@ -374,9 +374,9 @@ These exist in the repository and are not in the tree above.
 | `ingest/` | `pipeline.py`, `records.py` | Manifest-driven ingestion; loader record types |
 | `kb/` | `build.py`, `chunking.py` | Knowledge-base build orchestration and chunking |
 | `ml/` | `features.py`, `train.py`, `infer.py` | v1 unsupervised per-event Isolation Forest (replaced by §B) |
-| `models/` | `baselines.py`, `bench.py`, `datasets.py`, `demo.py`, `detection.py`, `eval_report.py`, `eval_results.py`, `final_outcome.py`, `injection.py`, `kb.py`, `loginject.py`, `metrics.py`, `ml.py`, `opensec.py`, `outcomes.py`, `provider_policy.py`, `review_evidence.py`, `synthetic_bench.py` | Pydantic contracts for the modules above |
+| `models/` | `baselines.py`, `bench.py`, `datasets.py`, `detection.py`, `eval_report.py`, `eval_results.py`, `final_outcome.py`, `injection.py`, `kb.py`, `loginject.py`, `metrics.py`, `ml.py`, `opensec.py`, `outcomes.py`, `provider_policy.py`, `review_evidence.py`, `synthetic_bench.py` | Pydantic contracts for the modules above |
 | `tools/` | `response_tools.py` | Mock response logic behind the response server |
-| `ui/` | `theme.py`, `demo_view.py`, `demo_data.py`, `combined_view.py`, `evaluation_view.py`, `ml_view.py`, `multi_agent_view.py`, `rule_detection_view.py`, `pipeline_metrics.py`, `verification_center.py` | The five-page results dashboard (`demo_*`) and the helpers of the older live pages |
+| `ui/` | `theme.py`, `demo_view.py`, `results_data.py`, `combined_view.py`, `evaluation_view.py`, `ml_view.py`, `multi_agent_view.py`, `rule_detection_view.py`, `pipeline_metrics.py`, `verification_center.py` | The results dashboard (`demo_view.py`, fed by `results_data.py`) and the helpers of the older live pages |
 | `ui/pages/` | `0_Overview.py`, `7_Experiments.py` … `15_CombinedResults.py` | Older live pages; `warden ui` no longer opens them |
 | `config/` | `provider_policy.yaml`, `dataset_labels.yaml`, `sigma/rules/**` | Provider allowlist per stage; v1 label map; the curated Sigma rule files |
 | `scripts/` | `curate_sigma.py`, `record_prompt_guard.py`, `run_synthetic_bench.py`, `report_synthetic_bench.py` | Rule curation and synthetic-bench helpers |
