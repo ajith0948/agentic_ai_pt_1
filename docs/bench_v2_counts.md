@@ -462,3 +462,31 @@ What this decides, and what it does not:
   letting ML close alone would be a change of policy for the user to approve.
 - `fusion.json` keeps its 2% limits. `hybrid` closes nothing on `real_alerts` with either point.
 - On `windows` nothing can be closed: 15 calibration attacks, 49 needed.
+
+## The combined method: a flaw found in its rehearsal (`dev`, 2026-12-24)
+
+The first run of `hybrid` with real agents results (`dev`, informed) answered 21 of 200 `real_alerts` alerts and 9 of 75
+`windows` alerts. Cause: when the agents' run ended without a verdict, which is most of the time, `hybrid` also dropped
+an escalation that rested on the ML score alone. The live cascade does not: outside the unsure band it escalates without
+asking the agents. Three ways to combine, on the stored results (ML scores out of fold, ML-only upper limit):
+
+| Suite | Rule | Says attack | Right | Attacks caught |
+|---|---|---|---|---|
+| `real_alerts`, 153 | as built | 6 | 6 | 6 of 29 |
+| `real_alerts`, 153 | **the ML escalation stands** | 12 | 8 (67%) | 8 of 29 |
+| `real_alerts`, 153 | and the agents' "attack" counts in the unsure band | 30 | 18 (60%) | 18 of 29 |
+| `real_alerts`, 153 | for comparison: the 30 highest ML scores | 30 | 22 (73%) | 22 of 29 |
+| `windows`, 75 | as built | 9 | 8 (89%) | 8 of 30 |
+| `windows`, 75 | **the ML escalation stands** | 27 | 25 (93%) | 25 of 30 |
+| `windows`, 75 | and the agents' "attack" counts in the unsure band | 48 | 26 (54%) | 26 of 30 |
+| `windows`, 75 | for comparison: the 48 highest ML scores | 48 | 28 (58%) | 28 of 30 |
+
+**Decided:** the ML escalation stands. It is what the live cascade already does, and it can only raise an alert, never
+close one. The agents' own "attack" in the unsure band does not count as a decision: on `windows` it adds 21 answers of
+which 1 is right, and on both suites the ML score alone does better at the same number. Their findings go to the person
+who gets the alert. No test alert had been run when this was changed.
+
+`hybrid` run again on `dev` after the change: `windows` 34 of 75 answered, 25 right (73.5% [43.9, 100]), 25 of 30 attacks
+caught; `real_alerts` 32 of 200 answered, 16 right (50.0% [23.8, 74.4]), 16 of 41 caught. These use the cross-fitted
+stacker scores, which are not on the same scale as the limits (G4, TASKS.md). On the test alerts of `real_alerts` one
+final stacker with ML as its only signal is used, and its limits are the ML limits.

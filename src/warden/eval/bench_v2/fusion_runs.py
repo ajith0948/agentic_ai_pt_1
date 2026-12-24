@@ -5,7 +5,8 @@ never saw them. No `test*` alert or result is read while fitting.
 
 ``hybrid`` closes an alert only when the deferral says ``auto_close``, the agents' run ended without
 an error, its gate said ``auto_close`` and they judged it benign. An alert the agents did not run on
-is never closed, and one that ``ml`` cannot score goes to a person. It calls no model: it reads the
+is never closed, and one that ``ml`` cannot score goes to a person. When the deferral says
+``escalate``, that stands, whatever the agents did. It calls no model: it reads the
 stored results and case files of an ``agents`` run.
 """
 
@@ -246,15 +247,17 @@ def hybrid_prediction(
 ) -> BinaryLabel | None:
     """``auto_close`` is benign, ``escalate`` attack, a person abstained (ARCHITECTURE §17.8).
 
-    ``agent`` is None when the agents did not run: then nothing is closed, because no citation was
-    checked. A run that failed or ended at ``needs_human`` stays with a person. Where the agents'
-    gate escalated, that stands whatever the deferral says.
+    An ``escalate`` stands whatever the agents did, as in the cascade, where they are not asked:
+    agents that failed or could not decide say nothing against it. ``agent`` is None when they did
+    not run: then nothing is closed, because no citation was checked. Nor is anything closed after
+    a run that failed or ended at ``needs_human``. Where the scores would close an alert and the
+    agents' gate escalated, the gate stands.
     """
-    if agent is not None and (agent.errors or gate == "needs_human"):
-        return None
     if deferral == "escalate":
         return "attack"
     if deferral != "auto_close" or agent is None:
+        return None
+    if agent.errors or gate == "needs_human":
         return None
     if gate == "auto_close" and agent.prediction == "benign":
         return "benign"

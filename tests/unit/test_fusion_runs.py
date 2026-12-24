@@ -280,8 +280,11 @@ def agent_row(
         ("auto_close", "auto_close", None, None),  # no agents, so no citation check
         ("escalate", None, None, "attack"),
         ("escalate", "auto_close", agent_row("benign"), "attack"),
-        ("escalate", "needs_human", agent_row(None), None),
-        ("escalate", None, agent_row(None, ["x: Y"]), None),
+        # Agents that could not decide do not take back what the scores escalated.
+        ("escalate", "needs_human", agent_row(None), "attack"),
+        ("escalate", None, agent_row(None, ["x: Y"]), "attack"),
+        ("auto_close", None, agent_row(None, ["x: Y"]), None),
+        ("human", None, agent_row(None, ["x: Y"]), None),
         ("human", "auto_close", agent_row("benign"), None),
         ("human", "escalate", agent_row("attack"), None),
         ("human", None, None, None),
@@ -291,6 +294,12 @@ def test_hybrid_prediction(
     deferral: Any, gate: str | None, agent: MethodResult | None, expected: str | None
 ) -> None:
     assert fr.hybrid_prediction(deferral, gate, agent) == expected
+
+
+def test_nothing_the_agents_return_lowers_an_escalation() -> None:
+    agents = [None, agent_row("benign"), agent_row("attack"), agent_row(None, ["x: Y"])]
+    for gate, agent in itertools.product(GATES, agents):
+        assert fr.hybrid_prediction("escalate", gate, agent) == "attack"
 
 
 def test_hybrid_never_closes_what_the_gate_would_not() -> None:
@@ -412,6 +421,24 @@ def test_hybrid_closes_only_with_the_deferral_and_the_agents_gate(
     text = format_report(report)
     assert "informed agent results" in text
     assert "fitted on this split" in text
+
+
+def test_a_failed_agents_run_closes_nothing_and_keeps_the_escalation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ctx, manifest = make(tmp_path, "windows", alert_rows("calibration"))
+    use_hybrid(monkeypatch)
+    put_artifact(ctx, manifest, mode="informed")
+    put_agents(ctx, "calibration", all_close())
+    path = runner.results_path(ctx, method="agents", mode="informed", split="calibration")
+    rows = {
+        alert_id: agent_row(None, ["judge: NeedsHuman"], alert_id=alert_id)
+        for alert_id in ("h1", "h2", "h3", "h4")
+    }
+    runner._write_results(path, rows)
+    report = run_method(ctx, manifest, method="hybrid", split="calibration", mode="informed")
+    assert answers(report) == {"h1": None, "h2": "attack", "h3": None, "h4": None}
+    assert {r.alert_id for r in report.results if r.errors} == {"h1", "h2", "h3", "h4"}
 
 
 @pytest.mark.parametrize("gate", ["escalate", "needs_human", None])
