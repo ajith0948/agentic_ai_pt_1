@@ -334,5 +334,26 @@
         "None": 4
       }
     }
+  },
+  "windows_attack_recordings_and_alerts": {
+    "meaning": "a recording counts as noticed when one of its events triggered an alert",
+    "evtx-attack-samples, test": {
+      "recordings": 278,
+      "without_readable_events": 28,
+      "noticed": 84,
+      "no_alert": 166
+    },
+    "sigma-regression-data, dev": {
+      "recordings": 133,
+      "without_readable_events": 3,
+      "noticed": 33,
+      "no_alert": 97
+    },
+    "sigma-regression-data, calibration": {
+      "recordings": 64,
+      "without_readable_events": 0,
+      "noticed": 10,
+      "no_alert": 54
+    }
   }
 }

@@ -85,7 +85,7 @@ Measured on 2026-12-24 on test data that was kept back until then. Every number 
 | Area | State |
 |---|---|
 | Ingestion, provenance, sentinel, tool broker, citation verifier, gate, approvals, ledger, replay | Built and tested. |
-| Rule detection | Built. It raises the alerts. Its risk score is no use as a detector of its own (balanced accuracy 0.500 on Windows). |
+| Rule detection | Built. It raises the alerts, but too few on Windows: 166 of 250 attack recordings with readable events raise none. Its risk score is no use as a detector of its own (balanced accuracy 0.500 on Windows). |
 | ML | Built and measured. Real alerts: F1 0.862 [0.615, 0.983], 4 of 789 attacks missed. Windows: F1 0.838 [0.769, 0.888]. **It does not transfer to web server logs**: it called 10,294 of 17,895 web login brute-force alerts harmless. |
 | Multi-agent investigation | Built and measured on a 4B local model. On 200 real alerts it answered 82 and was right on 77. It never closes an alert, and it is not proven to add to ML. |
 | Combined decision | Built and measured. Real alerts: right on 59 of the 66 it answered (of 200). Windows: 132 of 138 (of 244). It gives almost the same answers as ML alone. |

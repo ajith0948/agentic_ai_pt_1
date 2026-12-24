@@ -22,6 +22,8 @@ Square brackets hold 95% intervals, resampled over alert types. "Decided" counts
 5. **The combined decision is, in practice, the ML layer.** On real alerts its score gives the same answer as ML alone on 200 of 200
    alerts. The three layers all run, but combining them brought no measured gain (section 4).
 6. **The models do not transfer to web server logs.** ML called 10,294 of 17,895 web login brute-force alerts harmless [T].
+7. **On Windows the rules notice too little.** Only 84 of the 250 attack recordings with readable events raised an alert; 166 raised
+   none [A]. Every Windows score here is about attacks that did raise one, so it says nothing about those 166.
 
 ## 2. Targets
 
@@ -120,6 +122,7 @@ false alarms in the 200 other alerts they saw [T, A].
 
 ## 7. What did not work
 
+- The rules as the first net on Windows: 166 of 250 attack recordings pass without an alert, so no later layer ever sees them [A].
 - The rule risk score as a detector of its own: no better than calling everything an attack.
 - The agents as an automatic decision maker: too few answers, and no answer "harmless".
 - Combining the layers: no gain over ML alone at its own limits.
