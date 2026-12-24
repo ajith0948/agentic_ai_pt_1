@@ -2,8 +2,8 @@
 
 Opens directly on the results dashboard: five primary sidebar sections declared via
 ``st.navigation`` -- Overview, Rule Detection, Multi-Agent Investigation, ML Detection, Combined
-Decision -- rendered by ``demo_view`` from the deterministic SYNTHETIC fixture in ``demo_data`` and
-nothing else.
+Decision -- rendered by ``demo_view`` from the measured results that ``results_data`` loads from the
+benchmark report's ``summary.json``, and nothing else.
 
 This entry point imports neither ``components`` (the live pages) nor anything that reaches the data
 directory, the pipeline, a model provider or the background worker: it never touches persisted

@@ -1,15 +1,13 @@
-"""The results dashboard must have no path to the data directory, a model provider or the network
-(FINAL REALISTIC DEMO UI directive, section 5).
+"""The results dashboard must have no path to the data directory, a model provider or the network,
+and may read only the report's summary file (ARCHITECTURE §12.8).
 
 Two independent checks, neither of which trusts the modules' own claims:
 
-* **Static.** The AST of every dashboard module -- the three demo modules and the ``app.py`` entry
-  point -- is walked and each import must be on a short allowlist (a few standard-library modules,
-  streamlit, pydantic, and five ``warden`` modules that read nothing). A new import of
-  ``warden.paths``, the settings, the pipeline, a provider client, ``socket``, ``subprocess`` ...
-  fails here before it can ship. File- and process-level calls (``open``, ``eval``,
-  ``Path.write_text`` ...) are banned by name as well.
-* **Dynamic.** A fresh interpreter imports the demo view and builds the fixture, with
+* **Static.** The AST of every dashboard module is walked and each import must be on that module's
+  short allowlist. File- and process-level calls (``open``, ``eval``, ``Path.write_text`` ...) are
+  banned by name; ``results_data`` alone may call ``read_text``. ``unsafe_allow_html`` is banned in
+  the pages, which show text taken from data files.
+* **Dynamic.** A fresh interpreter imports the pages and loads a missing report, with
   ``WARDEN_DATA_DIR`` pointing at a directory that does not exist; afterwards no live ``warden``
   module or provider SDK may be in ``sys.modules`` and the directory must still not exist.
 """
@@ -28,32 +26,21 @@ import pytest
 
 from warden.paths import get_paths
 
-ROOT = get_paths().root
-DEMO_SOURCES = [
-    ROOT / "src" / "warden" / "models" / "demo.py",
-    ROOT / "src" / "warden" / "ui" / "demo_data.py",
-    ROOT / "src" / "warden" / "ui" / "demo_view.py",
-    ROOT / "src" / "warden" / "ui" / "app.py",  # the entry point must not reach the live pages
-]
+UI = get_paths().root / "src" / "warden" / "ui"
 
-ALLOWED_STDLIB = {
-    "__future__",
-    "base64",
-    "collections",
-    "dataclasses",
-    "datetime",
-    "functools",
-    "hashlib",
-    "html",
-    "typing",
-}
-ALLOWED_THIRD_PARTY = {"pydantic", "streamlit"}
-ALLOWED_WARDEN = {
-    "warden.models.demo",
-    "warden.models.metrics",
-    "warden.ui.demo_data",
+_STDLIB = {"__future__", "collections", "typing"}
+_PAGES = _STDLIB | {
+    "streamlit",
+    "warden.models.bench_v2",
+    "warden.models.measured",
     "warden.ui.demo_view",
+    "warden.ui.results_data",
     "warden.ui.theme",
+}
+ALLOWED = {
+    "demo_view.py": _PAGES,
+    "app.py": _PAGES,  # the entry point must not reach the live pages
+    "results_data.py": _STDLIB | {"warden.models.measured", "warden.paths"},
 }
 # Calls that read or write files, run code or spawn processes.
 BANNED_CALLS = {"open", "exec", "eval", "compile", "__import__", "system", "popen"}
@@ -71,9 +58,7 @@ BANNED_ATTRIBUTES = {
     "urlopen",
 }
 
-LIVE_WARDEN_MODULES = {
-    "warden.paths",
-    "warden.settings",
+LIVE_WARDEN_MODULES = (
     "warden.llm",
     "warden.graph",
     "warden.ingest",
@@ -83,7 +68,7 @@ LIVE_WARDEN_MODULES = {
     "warden.ml",
     "warden.kb",
     "warden.ui.components",
-}
+)
 PROVIDER_SDK_ROOTS = (
     "google.genai",
     "langchain_google_genai",
@@ -97,43 +82,43 @@ PROVIDER_SDK_ROOTS = (
 )
 
 
-def acceptable(name: str) -> bool:
-    if any(name == m or name.startswith(m + ".") for m in ALLOWED_WARDEN):
-        return True
-    root = name.split(".")[0]
-    return root in ALLOWED_STDLIB or root in ALLOWED_THIRD_PARTY
+def _under(module: str, roots: tuple[str, ...] | set[str]) -> bool:
+    return any(module == root or module.startswith(root + ".") for root in roots)
 
 
-def imported_names(path: Path) -> set[str]:
+def _tree(name: str) -> ast.Module:
+    return ast.parse((UI / name).read_text(encoding="utf-8"), filename=name)
+
+
+def imported_names(tree: ast.Module) -> set[str]:
     """Every module (and ``module.attribute``) a source file imports."""
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            assert node.level == 0, f"{path.name}: relative import"
+            assert node.level == 0, "relative import"
             base = node.module or ""
             if base.split(".")[0] == "warden":
-                # `from warden.ui import demo_data` imports the submodule warden.ui.demo_data;
-                # the bare package is only a container, so judge the submodule.
+                # `from warden.ui import theme` imports the submodule warden.ui.theme; the bare
+                # package is only a container, so judge the submodule.
                 names.update(f"{base}.{alias.name}" for alias in node.names)
             else:
                 names.add(base)
     return names
 
 
-@pytest.mark.parametrize("path", DEMO_SOURCES, ids=lambda p: p.name)
-def test_demo_modules_import_only_allowlisted_modules(path: Path) -> None:
-    rejected = sorted(n for n in imported_names(path) if not acceptable(n))
-    assert rejected == [], f"{path.name} imports modules outside the DEMO allowlist: {rejected}"
+@pytest.mark.parametrize("name", ALLOWED)
+def test_dashboard_modules_import_only_allowlisted_modules(name: str) -> None:
+    rejected = sorted(n for n in imported_names(_tree(name)) if not _under(n, ALLOWED[name]))
+    assert rejected == [], f"{name} imports modules outside its allowlist: {rejected}"
 
 
-@pytest.mark.parametrize("path", DEMO_SOURCES, ids=lambda p: p.name)
-def test_demo_modules_make_no_file_process_or_network_calls(path: Path) -> None:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+@pytest.mark.parametrize("name", ALLOWED)
+def test_dashboard_modules_make_no_other_file_process_or_network_call(name: str) -> None:
+    allowed = {"read_text"} if name == "results_data.py" else set()
     found: list[str] = []
-    for node in ast.walk(tree):
+    for node in ast.walk(_tree(name)):
         if not isinstance(node, ast.Call):
             continue
         func = node.func
@@ -141,16 +126,21 @@ def test_demo_modules_make_no_file_process_or_network_calls(path: Path) -> None:
             found.append(func.id)
         elif isinstance(func, ast.Attribute) and func.attr in (BANNED_CALLS | BANNED_ATTRIBUTES):
             found.append(func.attr)
-    assert found == []
+    assert set(found) <= allowed
+
+
+def test_the_pages_never_render_raw_html() -> None:
+    keywords = {n.arg for n in ast.walk(_tree("demo_view.py")) if isinstance(n, ast.keyword)}
+    assert "unsafe_allow_html" not in keywords
 
 
 def test_the_allowlist_actually_rejects_what_it_is_meant_to_keep_out() -> None:
     """Guards against a vacuous allowlist: the live and network modules must fail it."""
     for name in (
         "warden.paths",
-        "warden.paths.get_paths",
         "warden.settings",
         "warden.ui.components",
+        "warden.ui.demo_data",
         "warden.governance.triage_worker",
         "warden.llm.router",
         "socket",
@@ -160,31 +150,22 @@ def test_the_allowlist_actually_rejects_what_it_is_meant_to_keep_out() -> None:
         "requests",
         "pathlib",
         "os",
-        "langchain_ollama",
     ):
-        assert not acceptable(name), name
-    for name in (
-        "html",
-        "warden.models.demo.DemoCase",
-        "warden.ui.demo_data.build_dataset",
-        "warden.ui.theme",
-        "streamlit",
-        "pydantic",
-    ):
-        assert acceptable(name), name
+        assert not _under(name, ALLOWED["demo_view.py"]), name
+    for name in ("streamlit", "warden.ui.theme", "warden.models.measured.MeasuredResults"):
+        assert _under(name, ALLOWED["demo_view.py"]), name
 
 
-def _under(module: str, roots: tuple[str, ...] | set[str]) -> bool:
-    return any(module == root or module.startswith(root + ".") for root in roots)
-
-
-def test_importing_the_demo_view_loads_no_live_module_or_provider_sdk(tmp_path: Path) -> None:
+def test_importing_the_pages_loads_no_live_module_or_provider_sdk(tmp_path: Path) -> None:
     ghost = tmp_path / "no_such_data_dir"
     code = textwrap.dedent(
         """
         import json, sys
-        from warden.ui import demo_view
-        demo_view.fixture()
+        from pathlib import Path
+        from warden.paths import WardenPaths
+        from warden.ui import demo_view, results_data
+        here = Path.cwd()
+        assert results_data.load_results(WardenPaths(here, here / "d", here / "k")) is None
         print(json.dumps(sorted(sys.modules)))
         """
     )
@@ -207,16 +188,5 @@ def test_importing_the_demo_view_loads_no_live_module_or_provider_sdk(tmp_path: 
     assert result.returncode == 0, result.stderr[-2000:]
     loaded = set(json.loads(result.stdout.strip().splitlines()[-1]))
     assert sorted(m for m in loaded if _under(m, LIVE_WARDEN_MODULES)) == []
-    warden_loaded = {m for m in loaded if m == "warden" or m.startswith("warden.")}
-    assert warden_loaded <= {
-        "warden",
-        "warden.models",
-        "warden.models.demo",
-        "warden.models.metrics",
-        "warden.ui",
-        "warden.ui.demo_data",
-        "warden.ui.demo_view",
-        "warden.ui.theme",
-    }
     assert sorted(m for m in loaded if _under(m, PROVIDER_SDK_ROOTS)) == []
     assert not ghost.exists()

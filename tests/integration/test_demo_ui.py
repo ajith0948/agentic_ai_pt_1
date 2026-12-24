@@ -1,31 +1,19 @@
-"""The results dashboard through the real console (FINAL REALISTIC DEMO UI directive).
+"""The results dashboard through the real console (ARCHITECTURE §12.8).
 
-Runs the actual ``src/warden/ui/app.py`` (and the five page functions) under Streamlit's own
-``AppTest`` harness and reads the rendered element tree the way a browser would. Four groups:
-
-* **Visible labels.** The app opens on the Overview with no mode selector and no banner, the one
-  Overview subtitle, the five section titles, the five Overview KPI cards, and the absence of any
-  pending-style status on any page, before and after interacting.
-* **Numbers.** The KPI values, metric table and confusion matrix on screen equal figures recounted
-  from the fixture records in this file, not read back from the module that produced them.
-* **Search and detail.** The case table narrows with the search box and the verdict filter, and
-  every one of the 50 cases opens a detail panel with all four method sections and consistent
-  evidence references; an analyst review is shown as completed only where the fixture says so.
-* **Isolation and live data.** Rendering the dashboard touches no data directory, starts no worker
-  and opens no outside connection; the live Overview page still shows genuine persisted data with
-  none of the dashboard's strings; and the live results are identical before and after the
-  dashboard has been rendered.
+Runs ``src/warden/ui/app.py`` and the five page functions under Streamlit's ``AppTest`` over a small
+``summary.json`` built here in ``tmp_path``; the real ``reports/`` and ``data/`` folders are never
+read.
 """
 
 from __future__ import annotations
 
-import html
 import os
 import re
 import socket
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 import pytest
 from streamlit.testing.v1 import AppTest
@@ -33,32 +21,25 @@ from streamlit.testing.v1 import AppTest
 from warden.governance import triage_worker
 from warden.ingest.event_store import EventStore
 from warden.models.alerts import Alert
-from warden.models.demo import DemoCase
-from warden.paths import get_paths, reset_caches
-from warden.ui import combined_view, components, demo_view
+from warden.models.measured import (
+    BenignLoad,
+    Decisions,
+    MeasuredResults,
+    MethodEntry,
+    ReferenceRow,
+    ReviewResult,
+    ScoreView,
+    SplitResults,
+    StepCoverage,
+    SuiteResults,
+)
+from warden.models.metrics_v2 import BinaryReport
+from warden.paths import WardenPaths, get_paths, reset_caches
+from warden.ui import combined_view, components, results_data
 
 APP = str(get_paths().root / "src" / "warden" / "ui" / "app.py")
-_RUN_TIMEOUT = 60
-
-SUBTITLE = "Illustrative evaluation across 50 labelled synthetic security scenarios."
-# What the removed orange banner and the mode selector said; none of it may appear any more.
-BANNER_MARKERS = (
-    "DEMO MODE",
-    "LIVE RESULTS",
-    "SYNTHETIC DATA",
-    "ILLUSTRATIVE ACCURACY",
-    "NOT REAL-WORLD MODEL PERFORMANCE",
-    "demo-banner",
-)
 LIVE_OVERVIEW_PAGE = str(get_paths().root / "src" / "warden" / "ui" / "pages" / "0_Overview.py")
-FORBIDDEN_STATUSES = ("pending", "queued", "processing", "not evaluated")
-KPI_LABELS = [
-    "Synthetic cases evaluated",
-    "Combined illustrative accuracy",
-    "Rule-based results",
-    "ML detection results",
-    "Multi-agent investigation results",
-]
+_RUN_TIMEOUT = 60
 PAGES = [
     ("render_overview", "Overview"),
     ("render_rule_detection", "Rule Detection"),
@@ -66,22 +47,187 @@ PAGES = [
     ("render_ml_detection", "ML Detection"),
     ("render_combined_decision", "Combined Decision"),
 ]
-FILTER_KEYS = {
-    "render_overview": "ov_filter",
-    "render_rule_detection": "rule_filter",
-    "render_multi_agent_investigation": "agents_filter",
-    "render_ml_detection": "ml_filter",
-    "render_combined_decision": "cd_filter",
-}
-DEMO_ONLY_STRINGS = (
-    "Synthetic cases evaluated",
-    "Combined illustrative accuracy",
-    "ILLUSTRATIVE ACCURACY",
-    "SYNTHETIC DATA",
-    "DEMO-FX",
-)
+NO_RESULTS = "No measured results yet"
+DEV_LABEL = "Development numbers"
+HEADLINE = "Headline: Production SOC alerts (real_alerts) - real-world data"
+HOSTILE = '<script>alert("x")</script> [click](http://evil.test)'
+WARNING = "real_alerts test ml: results for 3 of 40 alerts; the run is not finished"
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
-CASES: tuple[DemoCase, ...] = demo_view.fixture()[0].cases
+
+
+# --- a small measured result ------------------------------------------------------------------
+
+
+def _view(f1: float | None, missed: float | None = 0.12, coverage: float = 0.75) -> ScoreView:
+    report = BinaryReport(
+        n=40,
+        decided=int(40 * coverage),
+        coverage=coverage,
+        tp=20,
+        fp=4,
+        fn=5,
+        tn=11,
+        accuracy=None,
+        balanced_accuracy=None,
+        precision=None,
+        recall=None,
+        f1=f1,
+        mcc=None,
+        missed_attack_rate=missed,
+    )
+    bounds = None if f1 is None else (f1 - 0.05, f1 + 0.05)
+    return ScoreView(report=report, intervals={"f1": bounds, "missed_attack_rate": None})
+
+
+def _entry(method: str, mode: str | None = None, **values: Any) -> MethodEntry:
+    fields: dict[str, Any] = {"status": "ok", "n_split": 40, "n_run": 40} | values
+    return MethodEntry(method=method, mode=mode, **fields)
+
+
+def _not_run(method: str, mode: str | None = None) -> MethodEntry:
+    return MethodEntry(method=method, mode=mode, status="not run", n_split=40, n_run=0)
+
+
+def _split(split: str, methods: dict[str, MethodEntry], **values: Any) -> SplitResults:
+    fields: dict[str, Any] = {
+        "alerts": 40,
+        "attack": 25,
+        "benign": 15,
+        "unlabelled": 0,
+        "groups": 8,
+    } | values
+    return SplitResults(split=split, is_dev=split == "dev", methods=methods, **fields)
+
+
+def _real_alerts() -> SuiteResults:
+    sampled = _entry(
+        "agents",
+        "informed",
+        n_run=10,
+        decided=_view(0.733),
+        strict=_view(0.411, coverage=0.5),
+        references=[
+            ReferenceRow(
+                name="always-attack",
+                note="every alert called an attack",
+                decided=_view(0.555),
+                strict=_view(0.555),
+            )
+        ],
+    )
+    test = _split(
+        "test",
+        {
+            "ml": _entry("ml", decided=_view(0.811), strict=_view(0.622, 0.24)),
+            "agents-blind": _not_run("agents", "blind"),
+            "agents-informed": sampled,
+            "hybrid": _not_run("hybrid"),
+        },
+        references=[
+            ReferenceRow(
+                name="always-attack",
+                note="every alert called an attack",
+                decided=_view(0.769),
+                strict=_view(0.769),
+            ),
+            ReferenceRow(name="attack-type majority (dev)", note="fitted on dev"),
+            ReferenceRow(
+                name="published 16-LLM average",
+                note="different split",
+                tpr=0.7971,
+                fpr=0.4413,
+                f1=0.7092,
+            ),
+        ],
+    )
+    dev = _split("dev", {"ml": _entry("ml", decided=_view(0.999), strict=_view(0.998))})
+    return SuiteResults(suite="real_alerts", real_world=True, status="ok", test=test, dev=dev)
+
+
+def _log_split(split: str, methods: dict[str, MethodEntry], **values: Any) -> SplitResults:
+    return _split(split, methods, attack=30, benign=0, unlabelled=10, **values)
+
+
+def _results() -> MeasuredResults:
+    step = StepCoverage(
+        organisation="org Y",
+        step=HOSTILE,
+        labelled_lines=1234,
+        covered=True,
+        alerts=7,
+        decisions={"ml": Decisions(escalated=4, closed=2, to_human=1)},
+    )
+    real_web = SuiteResults(
+        suite="real_web",
+        real_world=True,
+        status="ok",
+        test=_log_split(
+            "test_real",
+            {"ml": _entry("ml"), "hybrid-informed": _not_run("hybrid", "informed")},
+            step_coverage=[step],
+            benign_load={"ml": BenignLoad(raised=10, escalated=3, closed=6, to_human=1)},
+        ),
+        review=ReviewResult(
+            status="reviewed",
+            reason="both sheets are filled",
+            method="hybrid-informed",
+            sampled=60,
+            left_out=12,
+            escalated_agreed=24,
+            escalated_attack=15,
+            precision=0.625,
+            closed_agreed=24,
+            closed_attack=1,
+        ),
+    )
+    windows = SuiteResults(
+        suite="windows",
+        real_world=False,
+        status="ok",
+        test=_split(
+            "test",
+            {
+                "rule": _entry("rule", decided=_view(None), strict=_view(None)),
+                "novelty": _not_run("novelty"),
+            },
+        ),
+    )
+    ait_rm = SuiteResults(
+        suite="ait_rm",
+        real_world=False,
+        status="ok",
+        dev=_log_split("dev", {"rule": _entry("rule")}),
+    )
+    ait_santos = SuiteResults(suite="ait_santos", real_world=False, status="not run")
+    suites = [_real_alerts(), windows, real_web, ait_santos, ait_rm]
+    return MeasuredResults(
+        config_hash="abc",
+        config_sha256={},
+        suites={s.suite: s for s in suites},
+        test_runs=[],
+        warnings=[WARNING],
+        ablations=[],
+    )
+
+
+# --- harness ----------------------------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def summary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Where the dashboard looks in every test here. No file until a test writes one."""
+    paths = WardenPaths(
+        root=tmp_path / "root", data=tmp_path / "unused", approver_key_dir=tmp_path / "keys"
+    )
+    monkeypatch.setattr(results_data, "get_paths", lambda: paths)
+    path = paths.final_reports / "bench_v2" / "summary.json"
+    path.parent.mkdir(parents=True)
+    return path
+
+
+@pytest.fixture
+def measured(summary: Path) -> None:
+    summary.write_text(_results().model_dump_json(), encoding="utf-8", newline="\n")
 
 
 @pytest.fixture(autouse=True)
@@ -95,115 +241,236 @@ def _reset_background_worker() -> Iterator[None]:
     triage_worker.reset_worker_singleton_for_tests()
 
 
-def _alert(alert_id: str) -> Alert:
-    when = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
-    return Alert(
-        alert_id=alert_id,
-        rule_id="WARDEN-CUSTOM-SSH-BRUTE-FORCE",
-        rule_title="SSH brute force",
-        rule_level="medium",
-        rule_tags=["attack.credential-access"],
-        family="auth_brute_force",
-        host="LabSZ",
-        first_seen=when,
-        last_seen=when,
-        trigger_event_ids=[],
-        context_event_ids=[],
-    )
-
-
 def _run_app() -> AppTest:
-    at = AppTest.from_file(APP, default_timeout=_RUN_TIMEOUT)
-    at.run()
-    return at
+    return AppTest.from_file(APP, default_timeout=_RUN_TIMEOUT).run()
 
 
-def _demo_page(name: str) -> AppTest:
+def _page(name: str) -> AppTest:
     def script(page: str) -> None:
         from warden.ui import demo_view
 
         getattr(demo_view, page)()
 
-    return AppTest.from_function(script, args=(name,), default_timeout=_RUN_TIMEOUT).run()
+    at = AppTest.from_function(script, args=(name,), default_timeout=_RUN_TIMEOUT).run()
+    assert not at.exception
+    return at
 
 
-def _text(at: AppTest) -> str:
-    """Everything a person could read: markdown (including the HTML tables), captions, headings,
-    metrics, widget labels and options, expander titles."""
-    parts: list[str] = []
-    for group in (at.markdown, at.caption, at.title, at.header, at.subheader, at.info, at.warning):
-        parts += [str(e.value) for e in group]
-    parts += [f"{m.label} {m.value}" for m in at.metric]
-    for widgets in (at.radio, at.selectbox, at.text_input):
-        parts += [str(w.label) for w in widgets]
-    parts += [str(o) for w in (*at.radio, *at.selectbox) for o in w.options]
-    parts += [str(e.label) for e in at.expander]
+def _cells(block: Any) -> str:
+    """Every table header and cell under ``block``."""
+    parts = []
+    for frame in block.dataframe:
+        parts += list(frame.value.columns)
+        parts += [str(cell) for row in frame.value.values.tolist() for cell in row]
     return "\n".join(parts)
 
 
-def _markdown(at: AppTest) -> str:
-    return "\n".join(str(m.value) for m in at.markdown)
+def _prose(at: AppTest) -> str:
+    """Everything shown outside the tables (the stylesheet aside)."""
+    groups = (at.markdown, at.caption, at.title, at.subheader, at.info, at.warning, at.error)
+    parts = [str(e.value) for group in groups for e in group]
+    parts += [str(e.value) for e in at.code] + [str(e.label) for e in at.expander]
+    parts += [f"{m.label} {m.value}" for m in at.metric]
+    return "\n".join(p for p in parts if "<style>" not in p)
 
 
-def _captions(at: AppTest) -> str:
-    return " ".join(str(c.value) for c in at.caption)
+def _rows(frame: Any) -> list[list[str]]:
+    return [[str(cell) for cell in row] for row in frame.value.values.tolist()]
 
 
-def _table_ids(at: AppTest) -> list[str]:
-    return re.findall(r"<td>(DEMO-\d{3})</td>", _markdown(at))
+# --- no results, or results that cannot be used -----------------------------------------------
 
 
-def _snapshot(base: Path) -> dict[str, tuple[int, int]]:
-    """Every file under ``base`` with its size and mtime -- a stat-only fingerprint."""
-    found: dict[str, tuple[int, int]] = {}
-    for folder, _dirs, files in os.walk(base):
-        for name in files:
-            path = Path(folder) / name
-            # The extended form also opens paths over Windows' 260-character limit (V1.6 samples).
-            stat = os.stat(f"\\\\?\\{path.resolve()}" if os.name == "nt" else path)
-            found[str(path.relative_to(base))] = (stat.st_size, stat.st_mtime_ns)
-    return found
+def _assert_no_number(at: AppTest) -> None:
+    assert len(at.dataframe) == 0
+    assert len(at.metric) == 0
+    assert not re.search(r"\d", _prose(at))
 
 
-def _accuracy(calls: list[str]) -> str:
-    """Accuracy text recounted from the records: correct = the call equals the ground truth."""
-    correct = sum(
-        1
-        for case, call in zip(CASES, calls, strict=True)
-        if call == ("Malicious" if case.ground_truth == "malicious" else "Benign")
-    )
-    return f"{100 * correct / len(CASES):.1f}%"
-
-
-# --- visible labels -------------------------------------------------------------------------
-
-
-def test_the_app_opens_on_the_overview_with_no_mode_selector_and_no_banner() -> None:
+def test_with_no_file_the_app_says_so_and_shows_no_number() -> None:
     at = _run_app()
 
     assert not at.exception
     assert at.title[0].value == "Overview"
-    assert [m.label for m in at.metric] == KPI_LABELS
-    assert len(at.radio) == 0  # no mode selector anywhere in the app
-    assert "warden_mode" not in at.session_state
-    text = _text(at)
-    for marker in BANNER_MARKERS:
-        assert marker not in text, marker
+    assert [NO_RESULTS in i.value for i in at.info] == [True]
+    _assert_no_number(at)
 
 
-def test_the_overview_has_one_subtle_subtitle_directly_under_the_heading() -> None:
-    at = _demo_page("render_overview")
+@pytest.mark.parametrize(("name", "title"), PAGES)
+def test_with_no_file_every_page_says_so_and_shows_no_number(name: str, title: str) -> None:
+    at = _page(name)
 
-    assert at.title[0].value == "Overview"
-    assert at.caption[0].value == SUBTITLE  # the first caption: directly under the heading
-    assert _captions(at).count(SUBTITLE) == 1
-    assert len(CASES) == 50  # the "50" the subtitle states is the fixture's size
-    assert "Synthetic dataset DEMO-FX" not in _text(
-        at
-    )  # replaced, not stacked with the old caption
+    assert at.title[0].value == title
+    assert [NO_RESULTS in i.value for i in at.info] == [True]
+    _assert_no_number(at)
 
 
-def test_the_five_navigation_sections_use_distinct_demo_url_paths() -> None:
+@pytest.mark.parametrize(("name", "_title"), PAGES)
+def test_a_broken_file_is_an_error_and_never_no_results(
+    name: str, _title: str, summary: Path
+) -> None:
+    summary.write_text('{"config_hash": "SECRET-41"}', encoding="utf-8")
+
+    at = _page(name)
+
+    assert len(at.error) == 1
+    assert "summary.json" in at.error[0].value
+    assert NO_RESULTS not in _prose(at)
+    assert "SECRET" not in _prose(at)
+    _assert_no_number(at)
+
+
+# --- measured results -------------------------------------------------------------------------
+
+
+def test_the_overview_shows_the_real_world_headline_first_with_its_reference_rows(
+    measured: None,
+) -> None:
+    at = _page("render_overview")
+
+    assert at.subheader[0].value == HEADLINE
+    rows = {row[0]: row for row in _rows(at.dataframe[0])}
+    assert list(at.dataframe[0].value.columns)[:5] == [
+        "Method",
+        "Alerts",
+        "F1 decided [95% interval]",
+        "F1 strict [95% interval]",
+        "Coverage",
+    ]
+    assert rows["Alert model"][1:5] == [
+        "40 of 40",
+        "0.811 [0.761, 0.861]",
+        "0.622 [0.572, 0.672]",
+        "0.750",
+    ]
+    assert rows["Alert model"][5:7] == ["0.120 [n/a]", "0.240 [n/a]"]
+    assert rows["Multi-agent (informed)"][1] == "10 of 40"
+    assert rows["Multi-agent (blind)"][1:7] == ["not run"] * 6
+    assert rows["Combined decision"][1:7] == ["not run"] * 6
+    assert rows["always-attack"][2] == "0.769 [0.719, 0.819]"
+    assert rows["always-attack, on the alerts of Multi-agent (informed)"][2].startswith("0.555")
+    assert rows["attack-type majority (dev)"][2:5] == ["n/a"] * 3
+    assert rows["published 16-LLM average"][2] == "0.709 (different split)"
+    assert rows["published 16-LLM average"][3:7] == ["n/a"] * 4
+    assert rows["published 16-LLM average"][7] == "different split"
+
+
+@pytest.mark.parametrize(("name", "_title"), PAGES)
+def test_every_page_shows_each_suite_and_says_which_are_real_world(
+    name: str, _title: str, measured: None
+) -> None:
+    at = _page(name)
+
+    headline = HEADLINE if name == "render_overview" else HEADLINE.removeprefix("Headline: ")
+    assert [s.value for s in at.subheader] == [
+        headline,
+        "Windows event logs (windows) - not real-world data",
+        "Web server logs (real_web) - real-world data",
+        "AIT testbed logs, santos (ait_santos) - not real-world data",
+        "AIT testbed logs, russellmitchell (ait_rm) - not real-world data",
+    ]
+    captions = " ".join(c.value for c in at.caption)
+    assert "Test split: not run" in captions  # ait_santos
+    assert "no test split" in captions  # ait_rm
+    terms = _prose(at)
+    for needle in (
+        "only the alerts it answered",
+        "sent to a person counts as wrong",
+        "share of alerts it answered",
+        "95% interval",
+    ):
+        assert needle in terms, needle
+    assert [c.value for c in at.code] == [WARNING]
+
+
+@pytest.mark.parametrize(
+    ("name", "shown", "hidden"),
+    [
+        ("render_rule_detection", ["Rules"], ["Alert model", "Multi-agent", "Combined"]),
+        ("render_multi_agent_investigation", ["Multi-agent (informed)"], ["Alert model", "Rules"]),
+        ("render_ml_detection", ["Alert model", "Novelty model"], ["Multi-agent", "Rules"]),
+        ("render_combined_decision", ["Combined decision"], ["Alert model", "Multi-agent"]),
+    ],
+)
+def test_a_method_page_shows_its_own_methods_and_the_reference_rows(
+    name: str, shown: list[str], hidden: list[str], measured: None
+) -> None:
+    at = _page(name)
+
+    methods = []
+    for frame in at.dataframe:
+        columns = list(frame.value.columns)
+        if "Method" in columns:
+            methods += [str(cell) for cell in frame.value["Method"]]
+    for wanted in shown:
+        assert any(m.startswith(wanted) for m in methods), wanted
+    for unwanted in hidden:
+        assert not any(m.startswith(unwanted) for m in methods), unwanted
+    first = [row[0] for row in _rows(at.dataframe[0])]  # real_alerts, test split
+    assert {"always-attack", "attack-type majority (dev)", "published 16-LLM average"} <= set(first)
+
+
+def test_not_run_and_undefined_are_never_zero(measured: None) -> None:
+    rules = _page("render_rule_detection")
+    by_table = [_rows(frame) for frame in rules.dataframe]
+    assert by_table[0][0] == ["Rules", *["not run"] * 6, ""]  # no rule entry for real_alerts
+    windows = next(rows for rows in by_table if rows[0][:2] == ["Rules", "40 of 40"])
+    assert windows[0][2:4] == ["n/a", "n/a"]
+
+
+def test_dev_numbers_are_labelled_and_stay_out_of_the_headline(measured: None) -> None:
+    at = _page("render_overview")
+
+    assert "0.999" not in _cells_of_first(at)
+    dev = [e for e in at.expander if DEV_LABEL in e.label]
+    assert len(dev) == len(at.expander) == 2  # real_alerts and ait_rm have a dev split here
+    inside = "\n".join(_cells(e) for e in dev)
+    assert inside.count("0.999") == _cells(at).count("0.999") == 1
+
+
+def _cells_of_first(at: AppTest) -> str:
+    return str(_rows(at.dataframe[0]))
+
+
+def test_the_log_suites_show_counts_and_never_a_percentage_score(measured: None) -> None:
+    at = _page("render_overview")
+
+    counted = [f for f in at.dataframe if "Method" not in f.value.columns or "Escalated" in f.value]
+    cells = [cell for frame in counted for row in _rows(frame) for cell in row]
+    assert not [c for c in cells if "%" in c or re.search(r"\d\.\d", c)]
+    assert "0.625" not in _cells(at)  # the review's precision is a score: counts only
+    steps = next(f for f in at.dataframe if "Step" in f.value.columns)
+    assert _rows(steps)[0] == [
+        "org Y",
+        HOSTILE,
+        "1234",
+        "yes",
+        "7",
+        "Alert model",
+        "4",
+        "2",
+        "1",
+        "0",
+    ]
+    assert _rows(steps)[1][5:] == ["Combined decision (informed)", *["not run"] * 4]
+    load = next(f for f in at.dataframe if "Raised" in f.value.columns)
+    assert _rows(load)[0] == ["Alert model", "10", "3", "6", "1", "0"]
+    assert _rows(load)[1] == ["Combined decision (informed)", *["not run"] * 5]
+    review = next(f for f in at.dataframe if "What" in f.value.columns)
+    assert dict(_rows(review))["Of those escalated, an attack"] == "15"
+
+
+def test_text_from_the_file_is_only_ever_table_or_code_text(measured: None) -> None:
+    at = _page("render_overview")
+
+    assert HOSTILE in _cells(at)
+    for group in (at.markdown, at.caption, at.subheader, at.info, at.warning):
+        for element in group:
+            assert "evil.test" not in element.value
+            assert WARNING not in element.value
+
+
+def test_the_five_navigation_sections_keep_their_titles_and_url_paths() -> None:
     def script() -> None:
         import streamlit as st
 
@@ -224,266 +491,11 @@ def test_the_five_navigation_sections_use_distinct_demo_url_paths() -> None:
     assert len(set(paths)) == 5
 
 
-@pytest.mark.parametrize(("name", "title"), PAGES)
-def test_every_page_has_its_title_no_banner_and_still_says_synthetic(name: str, title: str) -> None:
-    at = _demo_page(name)
-
-    assert not at.exception
-    assert at.title[0].value == title
-    text = _text(at)
-    for marker in BANNER_MARKERS:
-        assert marker not in text, marker
-    assert "synthetic" in text.lower()
-
-
-@pytest.mark.parametrize(("name", "_title"), PAGES)
-def test_no_demo_page_shows_a_pending_style_status(name: str, _title: str) -> None:
-    at = _demo_page(name)
-    assert not at.exception
-    lowered = _text(at).lower()
-    for word in FORBIDDEN_STATUSES:
-        assert word not in lowered, f"{name}: {word!r}"
-
-    # ... and not after filtering to each option either
-    key = FILTER_KEYS[name]
-    for option in list(at.selectbox(key=key).options)[1:]:
-        at.selectbox(key=key).set_value(option).run()
-        assert not at.exception
-        lowered = _text(at).lower()
-        assert not any(word in lowered for word in FORBIDDEN_STATUSES), (name, option)
-
-
-# --- numbers --------------------------------------------------------------------------------
-
-
-def test_overview_has_the_five_kpi_cards_with_values_recounted_from_the_records() -> None:
-    at = _demo_page("render_overview")
-
-    cards = [(m.label, m.value) for m in at.metric]
-    assert [label for label, _ in cards] == KPI_LABELS
-    values = dict(cards)
-    assert values["Synthetic cases evaluated"] == "50"
-    rule = [("Malicious" if c.rule.matched else "Benign") for c in CASES]
-    ml = [("Malicious" if c.ml.score >= 0.70 else "Benign") for c in CASES]
-    agents = [c.agents.conclusion for c in CASES]
-    combined = [c.combined.final_label for c in CASES]
-    assert values["Combined illustrative accuracy"] == _accuracy(combined) == "80.0%"
-    assert values["Rule-based results"] == _accuracy(rule)
-    assert values["ML detection results"] == _accuracy(ml)
-    assert values["Multi-agent investigation results"] == _accuracy(agents)
-    assert "40 of 50 correct" in _captions(at)
-
-
-def test_overview_confusion_matrix_matches_a_recount_of_the_records() -> None:
-    at = _demo_page("render_overview")
-
-    found = re.findall(r'<td class="cm-(?:ok|bad|abs)">(\d+)</td>', _markdown(at))
-    cells = [int(n) for n in found]
-    labels = ["Malicious", "Benign", "Inconclusive", "Analyst review required"]
-    expected = [
-        sum(1 for c in CASES if c.ground_truth == truth and c.combined.final_label == label)
-        for truth in ("malicious", "benign")
-        for label in labels
-    ]
-    assert cells == expected
-    assert sum(cells) == 50
-    assert cells[0] + cells[5] == 40  # the diagonal: malicious->Malicious, benign->Benign
-    text = _text(at)
-    assert "= 40 of 50" in text
-    assert "How the 80.0% accuracy is computed" in text
-
-
-def test_method_metric_table_shows_every_value_with_its_denominator() -> None:
-    table = _markdown(_demo_page("render_overview"))
-
-    for needle in (
-        "62.0% (31/50)",
-        "74.0% (37/50)",
-        "80.0% (40/50)",
-        "59.4% (19/32)",
-        "76.0% (19/25)",
-    ):
-        assert needle in table, needle
-
-
-def test_method_pages_state_numerators_and_denominators_in_the_kpi_captions() -> None:
-    expectations = {
-        "render_rule_detection": (
-            "31 of 50 cases correct",
-            "19 of 32 flagged",
-            "19 of 25 malicious",
-        ),
-        "render_ml_detection": ("37 of 50 cases correct", "18 of 24 flagged", "18 of 25 malicious"),
-        "render_multi_agent_investigation": (
-            "40 of 50 cases correct",
-            "19 of 21 flagged",
-            "19 of 25 malicious",
-        ),
-        "render_combined_decision": (
-            "40 of 50 cases correct",
-            "19 of 21 flagged",
-            "19 of 25 malicious",
-        ),
-    }
-    for name, needles in expectations.items():
-        captions = _captions(_demo_page(name))
-        for needle in needles:
-            assert needle in captions, (name, needle)
-
-
-# --- search, filter, detail -----------------------------------------------------------------
-
-
-def test_search_box_narrows_the_case_table_by_evidence_text() -> None:
-    at = _demo_page("render_combined_decision")
-    assert _table_ids(at) == [c.case_id for c in CASES]
-
-    at.text_input(key="cd_search").set_value("203.0.113.50").run()
-
-    shown = _table_ids(at)
-    with_term = [c.case_id for c in CASES if any("203.0.113.50" in e.text for e in c.evidence)]
-    assert with_term
-    assert set(with_term) <= set(shown) < {c.case_id for c in CASES}
-    everything = {c.case_id: c.model_dump_json().lower() for c in CASES}
-    assert all("203.0.113.50" in everything[case_id] for case_id in shown)
-    assert f"Showing {len(shown)} of 50 synthetic cases." in _captions(at)
-
-
-def test_search_by_case_id_and_by_rule_id_and_a_search_with_no_match() -> None:
-    at = _demo_page("render_combined_decision")
-
-    at.text_input(key="cd_search").set_value("demo-017").run()
-    assert _table_ids(at) == ["DEMO-017"]
-
-    at.text_input(key="cd_search").set_value("DEMO-R-022").run()
-    with_rule = [c.case_id for c in CASES if c.rule.rule_id == "DEMO-R-022"]
-    assert _table_ids(at) == with_rule
-    assert len(with_rule) >= 2
-
-    at.text_input(key="cd_search").set_value("zzz-no-such-case").run()
-    assert not at.exception
-    assert _table_ids(at) == []
-    assert any("No synthetic case matches" in str(i.value) for i in at.info)
-
-
-def test_verdict_filter_shows_exactly_the_cases_with_that_final_verdict() -> None:
-    at = _demo_page("render_combined_decision")
-
-    for label in ("Malicious", "Benign", "Inconclusive", "Analyst review required"):
-        at.selectbox(key="cd_filter").set_value(label).run()
-        assert not at.exception
-        assert _table_ids(at) == [c.case_id for c in CASES if c.combined.final_label == label]
-
-
-def test_combined_table_shows_the_final_verdict_and_each_methods_contribution() -> None:
-    table = _markdown(_demo_page("render_combined_decision"))
-
-    for header in ("Rule-based", "ML", "Multi-agent", "Final verdict", "Supported by", "Result"):
-        assert f"<th>{header}</th>" in table
-    case = next(c for c in CASES if c.combined.final_label == "Malicious" and not c.rule.matched)
-    row = re.search(rf"<tr><td>{case.case_id}</td>.*?</tr>", table)
-    assert row is not None
-    assert "No match" in row.group(0)  # the rule engine did not contribute ...
-    assert "ML + Agents" in row.group(0)  # ... the other two methods did
-
-
-def _detail_checks(at: AppTest, case: DemoCase) -> None:
-    page = _markdown(at)
-    text = page[page.index('<div class="demo-case-head">') :]  # the detail panel, not the table
-    esc = html.escape
-    assert esc(f"{case.case_id} - {case.title}") in text
-    for title in (
-        "Rule-based detection",
-        "ML anomaly detection",
-        "Multi-agent investigation",
-        "Combined decision",
-    ):
-        assert title in text, (case.case_id, title)
-    for label in (
-        "Field analyst",
-        "Behavioral analyst",
-        "Adjudicator",
-        "Supported by",
-        "Agreement",
-    ):
-        assert label in text, (case.case_id, label)
-    shown_refs = set(re.findall(r'<span class="demo-chip">(DEMO-\d{3}-E\d+)</span>', text))
-    assert all(ref.startswith(case.case_id + "-E") for ref in shown_refs)
-    for item in case.evidence:
-        assert item.ref in shown_refs
-        assert esc(item.text) in text
-    assert set(case.rule.evidence_refs) <= shown_refs
-    assert set(case.agents.evidence_refs) <= shown_refs
-    assert esc(case.rule.explanation) in text
-    assert esc(case.ml.explanation) in text
-    assert esc(case.agents.field_analyst) in text
-    assert esc(case.agents.behavioral_analyst) in text
-    assert esc(case.agents.adjudicator) in text
-    assert esc(case.combined.explanation) in text
-    assert esc(case.combined.agreement) in text
-    assert len(at.get("progress")) == 1  # the ML anomaly score bar
-    assert ("None (no definite verdict)" in text) == (not case.combined.supporting_methods)
-    if case.rule.matched:
-        assert str(case.rule.rule_id) in text
-    if case.agents.injection_detected:
-        assert "Injection attempt detected" in text
-
-
-def test_every_one_of_the_fifty_cases_opens_a_consistent_detail_panel() -> None:
-    at = _demo_page("render_combined_decision")
-
-    for case in CASES:
-        at.selectbox(key="cd_case").set_value(case.case_id).run()
-        assert not at.exception, case.case_id
-        _detail_checks(at, case)
-
-
-def test_an_analyst_review_is_shown_as_completed_only_where_the_fixture_records_a_decision() -> (
-    None
-):
-    review = [c for c in CASES if c.combined.final_label == "Analyst review required"]
-    decided = next(c for c in review if c.combined.analyst_decision)
-    undecided = next(c for c in review if not c.combined.analyst_decision)
-    at = _demo_page("render_combined_decision")
-
-    at.selectbox(key="cd_case").set_value(decided.case_id).run()
-    text = _markdown(at)
-    assert html.escape(str(decided.combined.analyst_decision)) in text
-    assert "None recorded in this fixture." not in text
-
-    at.selectbox(key="cd_case").set_value(undecided.case_id).run()
-    text = _markdown(at)
-    assert "None recorded in this fixture." in text
-    assert "Illustrative analyst decision" not in text
-    assert "Requested" in text  # a review is requested, not finished
-
-    plain = next(c for c in CASES if c.combined.final_label == "Benign")
-    at.selectbox(key="cd_case").set_value(plain.case_id).run()
-    assert "Analyst decision" not in _markdown(at)
-
-
-def test_case_text_is_escaped_before_it_reaches_the_markup() -> None:
-    hostile = '<script>alert("x")</script> & <b>'
-    out = demo_view._table(["h"], [[hostile]])
-    assert "<script>" not in out
-    assert "<b>" not in out
-    assert html.escape(hostile) in out
-
-    case = next(c for c in CASES for e in c.evidence if html.escape(e.text) != e.text)
-    at = _demo_page("render_combined_decision")
-    at.selectbox(key="cd_case").set_value(case.case_id).run()
-    text = _markdown(at)
-    for item in case.evidence:
-        assert html.escape(item.text) in text
-        if html.escape(item.text) != item.text:
-            assert item.text not in text  # the raw, unescaped form never reaches the markup
-
-
-# --- strict isolation -----------------------------------------------------------------------
+# --- isolation and the live pages -------------------------------------------------------------
 
 
 def test_the_dashboard_touches_no_data_directory_worker_or_outside_connection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, measured: None
 ) -> None:
     ghost = tmp_path / "no_such_data_dir"
     monkeypatch.setenv("WARDEN_DATA_DIR", str(ghost))
@@ -524,33 +536,43 @@ def test_the_dashboard_touches_no_data_directory_worker_or_outside_connection(
     monkeypatch.setattr(components, "ensure_background_worker_started", no_worker)
     monkeypatch.setattr(triage_worker, "get_worker", no_worker)
 
-    at = _run_app()
-    assert not at.exception
+    assert not _run_app().exception
     for name, _title in PAGES:
-        assert not _demo_page(name).exception, name
+        _page(name)
 
     assert attempts == []
     assert not ghost.exists()
     assert os.environ["WARDEN_WORKER_ENABLED"] == "false"  # and nothing here switches it on
 
 
-def test_the_dashboard_leaves_the_real_data_directory_untouched() -> None:
-    real = get_paths().data  # the hermetic environment unsets WARDEN_DATA_DIR: the real data/
-    before = _snapshot(real) if real.exists() else {}
+def _alert(alert_id: str) -> Alert:
+    when = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
+    return Alert(
+        alert_id=alert_id,
+        rule_id="WARDEN-CUSTOM-SSH-BRUTE-FORCE",
+        rule_title="SSH brute force",
+        rule_level="medium",
+        rule_tags=["attack.credential-access"],
+        family="auth_brute_force",
+        host="LabSZ",
+        first_seen=when,
+        last_seen=when,
+        trigger_event_ids=[],
+        context_event_ids=[],
+    )
 
-    assert not _run_app().exception
-    for name, _title in PAGES:
-        assert not _demo_page(name).exception
 
-    after = _snapshot(real) if real.exists() else {}
-    assert after == before
-
-
-# --- live data stays separate ---------------------------------------------------------------
+def _snapshot(base: Path) -> dict[str, tuple[int, int]]:
+    """Every file under ``base`` with its size and mtime -- a stat-only fingerprint."""
+    return {
+        str(path.relative_to(base)): (path.stat().st_size, path.stat().st_mtime_ns)
+        for path in base.rglob("*")
+        if path.is_file()
+    }
 
 
 def test_the_live_overview_page_still_shows_genuine_data_and_none_of_the_dashboard(
-    tmp_data_dir: Path,
+    tmp_data_dir: Path, measured: None
 ) -> None:
     paths = get_paths()
     EventStore(paths.warden_db).store_alerts([_alert("a" * 32), _alert("b" * 32)])
@@ -562,15 +584,14 @@ def test_the_live_overview_page_still_shows_genuine_data_and_none_of_the_dashboa
     assert at.title[0].value == "Overview"
     metrics = {m.label: m.value for m in at.metric}
     assert metrics["Total cases"] == str(expected.total_alerts) == "2"
-    text = _text(at)
-    for needle in DEMO_ONLY_STRINGS:
+    text = _prose(at)
+    for needle in (NO_RESULTS, DEV_LABEL, "Headline:", WARNING):
         assert needle not in text, needle
-    assert SUBTITLE not in text
-    assert not re.search(r"DEMO-\d{3}", text)
-    assert not set(metrics) & set(KPI_LABELS)
 
 
-def test_rendering_the_dashboard_leaves_live_results_unchanged(tmp_data_dir: Path) -> None:
+def test_rendering_the_dashboard_leaves_live_results_unchanged(
+    tmp_data_dir: Path, measured: None
+) -> None:
     paths = get_paths()
     EventStore(paths.warden_db).store_alerts([_alert("a" * 32)])
     overview_before = components.compute_overview(paths)
@@ -579,7 +600,7 @@ def test_rendering_the_dashboard_leaves_live_results_unchanged(tmp_data_dir: Pat
 
     assert not _run_app().exception
     for name, _title in PAGES:
-        assert not _demo_page(name).exception
+        _page(name)
 
     assert _snapshot(paths.data) == files_before
     assert components.compute_overview(paths) == overview_before
