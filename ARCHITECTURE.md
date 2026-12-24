@@ -2595,6 +2595,6 @@ solved similar alerts (code) ─────────────────
 - **Errors.** No accepted reply, nothing to read, or any exception: no answer (`prediction` is None), never "benign". Three alerts in a row without a reply from the model stop the run.
 - `MethodResult` of `triage`: `prediction` the answer, `opinion` the judge's own, `score` the share of three signals (judge, hostile act, solved cases) that point to an attack, `mode` None.
 
-**Best guess** (`combined`, `eval/bench_v2/triage_runs.py`): "attack" if `ml` or `triage` says so, else the team's answer. If the team gave no answer, only an attack found by `ml` is an answer. The rule was chosen on `dev`, for finding attacks.
+**Best guess** (`combined`, `eval/bench_v2/triage_runs.py`): "attack" if `ml` says so, or if the team says so **firmly** (`TriageDecision.firm`, stored as `MethodResult.firm`), else "benign". A team "attack" on a web request is firm when the reader named a hostile act and the judge says attack too; on any other event, or when the counts decided, it always is. Where `ml` has no answer the team's answer counts. If the team gave no answer, only an attack found by `ml` is an answer. The rule was chosen on `dev` (ADR-031). Stored `triage` answers without `firm` are refused.
 
 `src/warden/models/triage.py` holds `HostAnswers`, `HostReading`, `SolvedCase`, `SimilarCase`, `TriageVerdict` and `TriageDecision`. A `SolvedCase` fact must be in the closed vocabulary of §17.3.

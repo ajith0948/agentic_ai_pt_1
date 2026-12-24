@@ -120,3 +120,13 @@ class TriageDecision(_Model):
     hostile_act: bool  # named by the reader or shown by the counts; it alone means "attack"
     reading: RequestAnswers | HostAnswers | None
     similar: tuple[SimilarCase, ...]
+
+    @property
+    def firm(self) -> bool:
+        """Whether this "attack" stands when ``ml`` says "benign". On a web request the reader and
+        the judge must both say so: there each alone raises too many false alarms (§17.11)."""
+        if self.verdict != "attack":
+            return False
+        if isinstance(self.reading, RequestAnswers):
+            return self.hostile_act and self.judge == "attack"
+        return True

@@ -403,9 +403,18 @@ With fewer than 49 calibration attacks the lower threshold does not exist and no
 
 **Why this is still safe.** The reader has no tools and its reply holds no free text. The judge sees no log text. The answer closes nothing and starts nothing, so an attacker who steers the reader can only lower a guess that a person reviews. Closing stays with the v1 gate.
 
-**Why "attack if either says so".** On `dev`, ML and the team miss different attacks. Of 106 attacks among 500 `real_alerts`, this rule missed 1 and a majority vote of ML, judge and hostile act missed 18; the vote was right 2 points more often there and 1 point less on `windows`. Finding attacks is the goal, so the first rule was taken.
+**Why ML, or a firm "attack" of the team.** The rule was chosen on 1,101 `real_alerts` `dev` alerts (at most 12 per alert type and label, weighted back to the real mix) and the 75 of `windows`; about twelve combinations were compared.
 
-**Rejected.** Fine-tuning the 4B model: it needs new packages and hours on 8 GB of VRAM, and the examples in the prompt already gave the gain. A larger local model: slower and not better in the test. Using the reader's own web verdict: no better than chance on 500 `dev` alerts. Comparing the `context` facts: they recognise the recording, not the attack.
+| Rule on web requests (`dev`) | Right | Attacks found | False alarms |
+|---|---|---|---|
+| ML alone | 89.2% | 91.6% | 11.5% |
+| ML or team | 83.6% | 99.2% | 20.9% |
+| **ML, or reader and judge both** | **89.5%** | **95.0%** | **12.0%** |
+| Majority of ML, judge and reader | 89.8% | 82.8% | 8.2% |
+
+The chosen rule finds more attacks than ML at about the same number of false alarms. The gain over ML in right answers is within noise (-0.5 to +1.5 points, 95%, over alert types). On `windows` the reader alone is right on 96% of alerts, so there its word is enough: 30 of 30 attacks, 3 of 45 false alarms, against 26 of 30 with the web rule. On `calibration`, on which nothing was chosen, all methods were weaker on `real_alerts` (ML 77%, the chosen rule 66%, "either" 65%, in the real mix), mostly because of one common type of harmless directory traversal alerts.
+
+**Rejected.** Learned weights on the reader's words: on the full `dev` sample the team got worse (81% against 84%), and the weights described how this one dataset was labelled. Fine-tuning the 4B model: it needs new packages and hours on 8 GB of VRAM, and the examples in the prompt already gave the gain. A larger local model: slower and not better in the test. Using the reader's own web verdict: no better than chance on 500 `dev` alerts. Comparing the `context` facts: they recognise the recording, not the attack.
 
 **Honest limits.** The `windows` choices rest on 75 `dev` alerts, and the test splits had been seen by the time this was built. Only new recordings can prove the numbers.
 

@@ -368,6 +368,33 @@ def test_a_hostile_request_is_an_attack(change: dict[str, str]) -> None:
     assert names_hostile_act(RequestAnswers.model_validate({**REQUEST, **change}))
 
 
+@pytest.mark.parametrize(
+    ("change", "judge", "firm"),
+    [
+        ({"request_kind": "exploit_attempt"}, "attack", True),
+        ({"request_kind": "exploit_attempt"}, "benign", False),
+        ({}, "attack", False),
+        ({}, "benign", False),
+    ],
+)
+def test_on_a_web_request_only_reader_and_judge_together_are_firm(
+    change: dict[str, str], judge: str, firm: bool
+) -> None:
+    router = Router(request_reader={**REQUEST, **change}, triage_judge={"verdict": judge})
+    decision = decide(router, event(**{"cs-method": "GET", "cs-uri-stem": "/a"}))
+    assert decision.verdict == ("attack" if change or judge == "attack" else "benign")
+    assert decision.firm is firm
+
+
+def test_other_attacks_are_firm() -> None:
+    assert decide_by_counts().firm
+    for change, judge in ((HOSTILE_HOST[0], "benign"), ({}, "attack")):
+        router = Router(host_reader={**HOST, **change}, triage_judge={"verdict": judge})
+        assert decide(router, windows(Image="a")).firm
+    router = Router(host_reader=HOST, triage_judge={"verdict": "benign"})
+    assert not decide(router, windows(Image="a")).firm
+
+
 def test_ordinary_answers_name_no_hostile_act() -> None:
     assert not names_hostile_act(HostAnswers.model_validate(HOST))
     assert not names_hostile_act(RequestAnswers.model_validate(REQUEST))

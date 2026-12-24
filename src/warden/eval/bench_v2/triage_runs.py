@@ -5,9 +5,9 @@ judge. The memory holds the `dev` alerts of the suites with labels that are not 
 alert of another split, and leaves out the cases related to the alert that is judged.
 
 ``combined`` gives one answer for every alert from the stored ``triage`` answers and ``ml``:
-"attack" if either says so. The rule was chosen on `dev`, for finding attacks. Both methods are
-best guesses for a person. Neither closes an alert; the frozen ``hybrid`` keeps its own stricter
-rule.
+"attack" if ``ml`` says so, or if the team says so firmly. The rule was chosen on `dev`. Both
+methods are best guesses for a person. Neither closes an alert; the frozen ``hybrid`` keeps its own
+stricter rule.
 """
 
 from __future__ import annotations
@@ -207,6 +207,7 @@ class TriageMethod:
                 tokens=meter.tokens,
                 errors=errors,
                 opinion=None if decision is None else decision.judge,
+                firm=None if decision is None else decision.firm,
             )
 
     @staticmethod
@@ -226,11 +227,16 @@ class TriageMethod:
 # --- combined --------------------------------------------------------------------------------
 
 
-def combined_prediction(ml: BinaryLabel | None, team: BinaryLabel | None) -> BinaryLabel | None:
-    """ "attack" if either says so. "benign" needs the team's answer: without it only an attack
-    found by ``ml`` is an answer. ``ml`` may be missing, as it cannot score every kind of log."""
-    if "attack" in (ml, team):
+def combined_prediction(
+    ml: BinaryLabel | None, team: BinaryLabel | None, *, firm: bool
+) -> BinaryLabel | None:
+    """ "attack" if ``ml`` says so, or if the team says so firmly (``TriageDecision.firm``).
+    "benign" needs the team's answer: without it only an attack found by ``ml`` is an answer.
+    ``ml`` may be missing, as it cannot score every kind of log: then the team's answer counts."""
+    if ml == "attack":
         return "attack"
+    if ml == "benign" and team == "attack" and not firm:
+        return "benign"
     return team
 
 
@@ -248,6 +254,12 @@ class CombinedMethod:
         missing = sum(item.alert_id not in found for item in items)
         if missing:
             raise AgentRunError(f"{missing} selected alert(s) have no triage answer: run it first")
+        old = [i for i in items if (row := found[i.alert_id]).prediction and row.firm is None]
+        if old:
+            raise AgentRunError(
+                f"{len(old)} triage answer(s) are from an older version: run triage again with "
+                "--force-rerun"
+            )
 
     def __call__(
         self, ctx: BenchContext, items: Sequence[BenchV2Item], mode: str | None
@@ -266,7 +278,7 @@ class CombinedMethod:
                 split=item.split,
                 method="combined",
                 mode=None,
-                prediction=combined_prediction(ml.prediction, own.prediction),
+                prediction=combined_prediction(ml.prediction, own.prediction, firm=bool(own.firm)),
                 score=sum(scores) / len(scores) if scores else None,
                 latency_s=ml.latency_s + own.latency_s,
                 calls=own.calls,
@@ -276,7 +288,7 @@ class CombinedMethod:
 
     def notes(self, ctx: BenchContext, mode: str | None, split: SplitV2) -> list[str]:
         return [
-            "attack if ml or the triage team says so; the rule was chosen on dev",
+            "attack if ml says so, or the triage team firmly; the rule was chosen on dev",
             "best guess for a person: nothing is closed and no action is started",
         ]
 

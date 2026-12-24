@@ -465,10 +465,11 @@ def _guesses(
     found: dict[str, ShadowGuess] = {}
     for alert in picked:
         team: BinaryLabel | None = None
+        firm = False
         try:
             events = store.normalized_events(alert.trigger_event_ids)
             decision = triage_alert(router, memory, alert, events)
-            team, why = decision.verdict, explain(decision)
+            team, firm, why = decision.verdict, decision.firm, explain(decision)
         except Exception as exc:  # fail closed; the message could quote a log
             why = f"no answer ({type(exc).__name__})"
         score = ml.get(alert.alert_id)
@@ -476,7 +477,7 @@ def _guesses(
         if score is not None:
             own = "attack" if score.attack else "benign"
         found[alert.alert_id] = ShadowGuess(
-            team=team, guess=combined_prediction(own, team), why=why
+            team=team, guess=combined_prediction(own, team, firm=firm), why=why
         )
     return found
 

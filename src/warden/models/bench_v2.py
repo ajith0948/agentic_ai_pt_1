@@ -215,6 +215,8 @@ class MethodResult(_Model):
     # `agents` only: their own view before the closing rule and the gate, kept so that it can be
     # measured. It is never used to close or act on an alert; `prediction` is the outcome.
     opinion: BinaryLabel | None = None
+    # `triage` only: whether its "attack" stands against a "benign" of `ml` (§17.11).
+    firm: bool | None = None
 
 
 class BakeoffWarmup(_Model):

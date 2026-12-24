@@ -40,7 +40,7 @@ class ShadowGuess(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     team: BinaryLabel | None  # None: no accepted answer
-    guess: BinaryLabel | None  # attack if ML or the team says so; None: a person looks
+    guess: BinaryLabel | None  # §17.11; None: a person looks
     why: str  # fixed words only
 
 

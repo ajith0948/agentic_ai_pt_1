@@ -264,21 +264,22 @@ def test_a_hosted_route_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPat
 
 
 @pytest.mark.parametrize(
-    ("ml", "team", "expected"),
+    ("ml", "team", "firm", "expected"),
     [
-        ("attack", "attack", "attack"),
-        ("attack", "benign", "attack"),
-        ("benign", "attack", "attack"),
-        ("benign", "benign", "benign"),
-        (None, "attack", "attack"),
-        (None, "benign", "benign"),
-        ("attack", None, "attack"),
-        ("benign", None, None),  # the team gave no answer: a person looks
-        (None, None, None),
+        ("attack", "attack", True, "attack"),
+        ("attack", "benign", False, "attack"),
+        ("benign", "attack", True, "attack"),
+        ("benign", "attack", False, "benign"),
+        ("benign", "benign", False, "benign"),
+        (None, "attack", False, "attack"),  # nothing else has an answer
+        (None, "benign", False, "benign"),
+        ("attack", None, False, "attack"),
+        ("benign", None, False, None),  # the team gave no answer: a person looks
+        (None, None, False, None),
     ],
 )
-def test_combined_prediction(ml: Any, team: Any, expected: Any) -> None:
-    assert tr.combined_prediction(ml, team) == expected
+def test_combined_prediction(ml: Any, team: Any, firm: bool, expected: Any) -> None:
+    assert tr.combined_prediction(ml, team, firm=firm) == expected
 
 
 def test_combined_reads_the_stored_answers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -316,3 +317,25 @@ def test_combined_reads_the_stored_answers(tmp_path: Path, monkeypatch: pytest.M
         ("t2", "attack", 2),
     ]
     assert results_path(ctx, method="combined", mode=None, split="test").is_file()
+
+
+def test_triage_answers_of_an_older_version_are_refused(tmp_path: Path) -> None:
+    """Without ``firm`` the rule cannot be applied: no silent guess."""
+    ctx, manifest = suite_root(tmp_path)
+    [item] = [item for item in manifest.items if item.alert_id == "t1"]
+    old = MethodResult(
+        alert_id="t1",
+        suite=ctx.suite,
+        split="test",
+        method="triage",
+        mode=None,
+        prediction="attack",
+        score=1,
+        latency_s=0,
+        calls=2,
+        tokens=0,
+        errors=[],
+    )
+    method = tr.CombinedMethod(lambda ctx, items: iter(()), lambda ctx, split: {"t1": old})
+    with pytest.raises(AgentRunError, match="older version"):
+        method.check_inputs(ctx, None, "test", [item])
