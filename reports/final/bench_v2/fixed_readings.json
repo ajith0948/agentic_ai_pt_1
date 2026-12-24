@@ -1,0 +1,103 @@
+{
+  "split": "test",
+  "ml_in_three_groups": [
+    {
+      "harmless_below": 0.075,
+      "attack_above": 0.6363636363636364,
+      "alerts": 1672,
+      "without_score": 0,
+      "attacks": 789,
+      "harmless": 462,
+      "attacks_called_harmless": 0,
+      "attack": 508,
+      "benign_called_attack": 19,
+      "person": 702,
+      "handled_without_a_person": {
+        "value": 0.5801,
+        "interval": [
+          0.3048,
+          0.8273
+        ]
+      },
+      "right_when_handled": {
+        "value": 0.9804,
+        "interval": [
+          0.9032,
+          1.0
+        ]
+      },
+      "attacks_called_harmless_share": {
+        "value": 0.0,
+        "interval": [
+          0.0,
+          0.0
+        ]
+      },
+      "targets_met": false
+    },
+    {
+      "harmless_below": 0.14953271028037382,
+      "attack_above": 0.6363636363636364,
+      "alerts": 1672,
+      "without_score": 0,
+      "attacks": 789,
+      "harmless": 487,
+      "attacks_called_harmless": 1,
+      "attack": 508,
+      "benign_called_attack": 19,
+      "person": 677,
+      "handled_without_a_person": {
+        "value": 0.5951,
+        "interval": [
+          0.3202,
+          0.8438
+        ]
+      },
+      "right_when_handled": {
+        "value": 0.9799,
+        "interval": [
+          0.9037,
+          1.0
+        ]
+      },
+      "attacks_called_harmless_share": {
+        "value": 0.0013,
+        "interval": [
+          0.0,
+          0.0058
+        ]
+      },
+      "targets_met": false
+    }
+  ],
+  "do_the_agents_add_to_ml": [
+    {
+      "mode": "informed",
+      "unsure_alerts": 85,
+      "attacks": 30,
+      "agents_say_attack": 21,
+      "right": 21,
+      "same_number_by_ml_right": 16,
+      "difference": 0.2381,
+      "interval": [
+        0.0,
+        1.0
+      ],
+      "yes": false
+    },
+    {
+      "mode": "blind",
+      "unsure_alerts": 85,
+      "attacks": 30,
+      "agents_say_attack": 22,
+      "right": 22,
+      "same_number_by_ml_right": 17,
+      "difference": 0.2273,
+      "interval": [
+        0.0,
+        1.0
+      ],
+      "yes": false
+    }
+  ]
+}
