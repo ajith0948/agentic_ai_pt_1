@@ -624,7 +624,8 @@ Progress (v2): V0 ☐ · G0 ☐ · V1 ☐ · G1 ☐ · V2 ☐ · G2a ☐ · V3 �
 
 ## Phase V6 — Frozen test run, report, measured dashboard
 
-### [ ] V6.1 — Freeze record
+### [x] V6.1 — Freeze record
+> Status: done 2026-12-24. `freeze.json` holds the hashes, the model digests, the planned runs and two readings fixed beforehand. No test run was logged before it. Written although G2, G3 and G4 did not pass: their fallbacks were followed and the test measures the system as it is. Agents run on 200 `real_alerts` test alerts instead of 400, decided before any test run.
 - **Model** Haiku 5.5 · **Req** NFR-14 · **Depends** G4
 - **Files** create `reports/final/bench_v2/freeze.json`
 - **Do** Record the SHA-256 of `config/bench_v2.yaml`, `risk_score.yaml`, `models.yaml`, `fact_polarity.yaml`, every checklist and every prompt; the five manifest hashes; the model-card and `fusion.json` hashes; the date. Confirm every suite's `bench/test_runs.jsonl` is empty or absent, and say so in the file.
