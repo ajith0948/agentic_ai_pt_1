@@ -47,6 +47,7 @@ from warden.ingest.loaders.ssh_loader import iter_ssh_batches
 from warden.ingest.normalize import normalise_records
 from warden.ingest.provenance import load_provenance
 from warden.ingest.records import RawRecord
+from warden.ml.training_data import neighbour_view
 from warden.models.alerts import Alert
 from warden.models.bench_v2 import BinaryLabel, EventLine
 from warden.models.config_models import ModelsConfig
@@ -455,12 +456,10 @@ def _write(path: Path, rows: Iterable[NewAlert | NewResult]) -> None:
     )
 
 
-def pick(
-    alerts: Sequence[NewAlert], *, per_label: int, per_group: int, per_recording: int
-) -> list[NewAlert]:
+def pick(alerts: Sequence[NewAlert], *, per_label: int, caps: Caps) -> list[NewAlert]:
     """A seeded sample of each label in which no group and no recording can dominate."""
     chosen: list[NewAlert] = []
-    for label in ("attack", "benign"):
+    for label, (per_group, per_recording) in caps.items():
         groups: Counter[str] = Counter()
         recordings: Counter[str] = Counter()
         taken = 0
@@ -478,25 +477,39 @@ def pick(
     return chosen
 
 
-LIMITS: dict[NewSuite, tuple[int, int]] = {  # per group, per recording
-    "windows_new": (10, 2),
-    "server_new": (10, PER_LABEL),
-    "web_new": (11, 1),
+Caps = dict[BinaryLabel, tuple[int, int]]  # most alerts per group, most per recording
+LIMITS: dict[NewSuite, Caps] = {
+    "windows_new": {"attack": (10, 2), "benign": (30, PER_LABEL)},
+    "server_new": {"attack": (10, PER_LABEL), "benign": (10, PER_LABEL)},
+    "web_new": {"attack": (11, 1), "benign": (2, 1)},
 }
 
 
-def _read_alerts(suite: NewSuite) -> list[NewAlert]:
+def _read_alerts(suite: NewSuite) -> Iterator[NewAlert]:
+    """One at a time: a single server alert can name hundreds of thousands of log lines."""
     path = work_root() / suite / "alerts.jsonl"
     if not path.is_file():
         raise NewDataError(f"{suite} is not built")
     with path.open(encoding="utf-8") as handle:
-        return [NewAlert.model_validate_json(line) for line in handle]
+        for line in handle:
+            yield NewAlert.model_validate_json(line)
+
+
+def _light(row: NewAlert) -> NewAlert:
+    """``row`` without its event ids and texts, as a neighbour alert is read everywhere else."""
+    return row.model_copy(update={"alert": neighbour_view(row.alert)})
 
 
 def sample_of(suite: NewSuite) -> list[NewAlert]:
-    alerts = _read_alerts(suite)
-    per_group, per_recording = LIMITS[suite]
-    return pick(alerts, per_label=PER_LABEL, per_group=per_group, per_recording=per_recording)
+    """The sample, in full. Which alerts are in it depends only on the plan's seed and caps."""
+    chosen = pick(
+        [_light(row) for row in _read_alerts(suite)],
+        per_label=PER_LABEL,
+        caps=LIMITS[suite],
+    )
+    order = {(row.part, row.alert.alert_id): n for n, row in enumerate(chosen)}
+    full = [r for r in _read_alerts(suite) if (r.part, r.alert.alert_id) in order]
+    return sorted(full, key=lambda row: order[row.part, row.alert.alert_id])
 
 
 def _answers(
@@ -541,7 +554,7 @@ def run(suite: NewSuite, *, chunk: int = 20) -> None:
     rows = sample_of(suite)
     pools: dict[str, list[Alert]] = defaultdict(list)
     for alert in _read_alerts(suite):
-        pools[alert.part].append(alert.alert)
+        pools[alert.part].append(neighbour_view(alert.alert))
     memory = shared_memory(get_paths().bench_v2_root.resolve())
     models = local_models(get_paths().config)
     roots = shadow.model_roots_of()

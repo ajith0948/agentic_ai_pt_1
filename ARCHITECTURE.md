@@ -2605,5 +2605,5 @@ solved similar alerts (code) ─────────────────
 
 - **`build`** uses no model. It loads each part into its own event store, raises alerts with the normal rules (web: one alert per request, through the `real_alerts` adapter) and writes `alerts.jsonl` with the label, the recording and the group. On Windows every recording gets its own store host, so nothing links two recordings. `is_sealed` names the half of the material that is never opened.
 - **`run`** takes a seeded sample (`pick`: caps per label, group and recording) and answers it with the shadow run's own functions (`shadow.assess`, `shadow.guess_alerts`, §17.9), so ML, the triage team and the best guess (§17.11) are what a user gets. Finished chunks stay in `results.jsonl`; a restart goes on from there.
-- **`score`** counts right answers out of all alerts per method; no answer is wrong, and intervals resample whole groups.
+- **`score`** counts right answers out of all alerts per method. An alert without an answer counts as wrong. Intervals resample whole groups.
 - **Trust.** Labels, file names and site names are untrusted, stay in the result files and reach no model. Archive members are written under a number, never under their own name.

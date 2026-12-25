@@ -34,6 +34,10 @@ next fair test.
 At most 150 alerts per label and suite, in a fixed pseudo-random order (seed 20261225), so that nothing common decides the score:
 at most 10 per rule on Windows (2 per recording), 10 per rule and testbed on servers, 11 per attack kind and 2 per site on web.
 
+**Changed after the alerts were counted and before any model answered one (2026-12-25, 12:20):** harmless Windows alerts have a cap of 30 per
+rule and none per recording. The office logs are only 8 long recordings that raise 6 kinds of alert, so the first caps would have left 16
+harmless alerts. Even now most of them come from three rules, so the Windows false-alarm number says little about other kinds.
+
 ## What is reported
 
 For ML, the agents (`team`) and the best guess (`guess`): right answers out of all alerts, with 95% intervals over groups; attacks found;

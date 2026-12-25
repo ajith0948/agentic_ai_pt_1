@@ -78,11 +78,12 @@ def test_other_members_are_no_recording() -> None:
 def test_no_group_and_no_recording_dominates_the_sample() -> None:
     alerts = [_alert(n, "attack", f"g{n % 3}", f"r{n % 20}") for n in range(200)]
     alerts += [_alert(1000 + n, "benign", f"g{n}", f"r{n}") for n in range(200)]
-    chosen = nd.pick(alerts, per_label=50, per_group=4, per_recording=2)
+    caps: nd.Caps = {"attack": (4, 2), "benign": (4, 2)}
+    chosen = nd.pick(alerts, per_label=50, caps=caps)
     attacks = [a for a in chosen if a.label == "attack"]
     assert len(attacks) == 12
     assert sum(a.label == "benign" for a in chosen) == 50
-    assert chosen == nd.pick(alerts[::-1], per_label=50, per_group=4, per_recording=2)
+    assert chosen == nd.pick(alerts[::-1], per_label=50, caps=caps)
 
 
 def test_an_audit_log_gives_the_request_and_the_first_named_rule() -> None:
