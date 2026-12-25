@@ -25,9 +25,10 @@ import yaml
 from warden.datasets import Fetch, fetch_pinned, http_fetch
 from warden.eval.bench_v2.context import bench_context
 from warden.eval.bench_v2.freeze import load_manifest
+from warden.eval.bench_v2.sources import load_bench_config
 from warden.eval.new_data import is_sealed, looks_odd, raw_root
 from warden.ml.training_data import load_split
-from warden.models.bench_v2 import BinaryLabel
+from warden.models.bench_v2 import ArchiveSource, BinaryLabel
 from warden.models.web_request import WebRequest
 from warden.models.web_sources import LabelledRequest, WebArchive, WebArchives
 from warden.paths import get_paths
@@ -48,17 +49,35 @@ def archives() -> tuple[WebArchive, ...]:
     return WebArchives.model_validate(yaml.safe_load(text)).archives
 
 
+def _pinned() -> Iterator[tuple[Path, WebArchive | ArchiveSource]]:
+    """Every file training needs and where it belongs: the web sources and SecAlertBench."""
+    for archive in archives():
+        yield raw_root() / archive.local, archive
+    paths = get_paths()
+    for bench in load_bench_config(paths.config / "bench_v2.yaml").archives:
+        if bench.name == "secalertbench":
+            yield paths.raw / bench.local, bench
+
+
 def fetch_archives(fetch: Fetch = http_fetch) -> Iterator[tuple[str, str]]:
     """Download what is missing. Yields each name with "present" or "downloaded"."""
-    for archive in archives():
+    for path, archive in _pinned():
         status = fetch_pinned(
-            archive.url,
-            raw_root() / archive.local,
-            sha256=archive.sha256,
-            size_bytes=archive.size_bytes,
-            fetch=fetch,
+            archive.url, path, sha256=archive.sha256, size_bytes=archive.size_bytes, fetch=fetch
         )
         yield archive.name, status
+
+
+def check_ready() -> None:
+    """Raises ``SourceError`` with the command to run when a learning source is not there yet."""
+    missing = [archive.name for path, archive in _pinned() if not path.is_file()]
+    if missing:
+        raise SourceError(f"not downloaded: {', '.join(missing)}; run: warden web download")
+    if not (get_paths().bench_v2_root / "real_alerts" / "bench" / "manifest.json").is_file():
+        raise SourceError(
+            "SecAlertBench is not prepared; run warden bench init, extract, ingest and freeze, "
+            "each with --suite real_alerts"
+        )
 
 
 def clean(text: object) -> str:

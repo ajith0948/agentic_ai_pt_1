@@ -21,7 +21,9 @@ class WebArchive(_Model):
 
     name: str = Field(min_length=1)
     url: str = Field(pattern=r"^https://")
-    local: str = Field(pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\.zip$")  # under data/raw/new_data
+    local: str = Field(
+        pattern=r"^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\.(zip|csv|xlsx)$"
+    )  # under data/raw/new_data
     size_bytes: int = Field(gt=0)  # anything larger is refused
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     licence: str = Field(min_length=2)

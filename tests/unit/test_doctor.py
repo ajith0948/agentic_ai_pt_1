@@ -17,9 +17,11 @@ from pydantic import SecretStr
 from typer.testing import CliRunner
 
 from warden.cli import app
-from warden.doctor import run_live_checks, run_offline_checks, scan_for_secrets
+from warden.doctor import run_live_checks, run_local_checks, run_offline_checks, scan_for_secrets
+from warden.llm.providers import OLLAMA_BASE_URL, load_models_config
 from warden.paths import WardenPaths, get_paths
 from warden.settings import Settings
+from warden.web import value_model
 
 FAKE_GOOGLE = "AIza" + "x" * 35
 FAKE_GROQ = "gsk" + "_" + "a" * 52
@@ -109,6 +111,7 @@ def test_doctor_command_exits_zero_on_a_clean_offline_run(
     project: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("warden.cli.get_paths", lambda: _paths(project))
+    monkeypatch.setattr("warden.cli.run_local_checks", lambda paths: [])  # no request in a test
     result = CliRunner().invoke(app, ["doctor"])
     assert result.exit_code == 0, result.output
     assert "python" in result.output
@@ -119,6 +122,7 @@ def test_doctor_command_exits_one_when_a_secret_is_found(
 ) -> None:
     (project / "src" / "leak.py").write_text(f'TOKEN = "{FAKE_GOOGLE}"\n', encoding="utf-8")
     monkeypatch.setattr("warden.cli.get_paths", lambda: _paths(project))
+    monkeypatch.setattr("warden.cli.run_local_checks", lambda paths: [])  # no request in a test
     result = CliRunner().invoke(app, ["doctor"])
     assert result.exit_code == 1
     assert FAKE_GOOGLE not in result.output
@@ -226,3 +230,55 @@ def test_a_file_that_vanishes_during_the_secret_scan_is_skipped(
     listing = [(str(tmp_path), [], ["gone.tmp", "kept.txt"])]
     monkeypatch.setattr("warden.doctor.os.walk", lambda _root: iter(listing))
     assert scan_for_secrets(tmp_path) == []
+
+
+# --- local checks: the Ollama daemon and the web model ---
+
+
+def _local(project: Path, reply: httpx.Response | Exception) -> dict[str, tuple[str, str]]:
+    def answer(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == f"{OLLAMA_BASE_URL}/api/tags"
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    with httpx.Client(transport=httpx.MockTransport(answer)) as client:
+        results = run_local_checks(_paths(project), client=client)
+    return {result.name: (result.status, result.detail) for result in results}
+
+
+def _models_needed(project: Path) -> list[str]:
+    roles = load_models_config(project / "config" / "models.yaml").roles.values()
+    return sorted({r.model for chain in roles for r in chain if r.provider == "ollama"})
+
+
+def test_installed_local_models_are_ok_and_a_missing_one_is_named(project: Path) -> None:
+    needed = _models_needed(project)
+    tags = [{"name": name if ":" in name else f"{name}:latest"} for name in needed]
+    assert _local(project, httpx.Response(200, json={"models": tags}))["ollama"][0] == "ok"
+    status, detail = _local(project, httpx.Response(200, json={"models": tags[1:]}))["ollama"]
+    assert (status, detail) == ("warn", f"models missing, run: ollama pull {needed[0]}")
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [httpx.ConnectError("refused"), httpx.Response(500), httpx.Response(200, json=["odd"])],
+)
+def test_a_silent_or_odd_ollama_is_a_warning(
+    project: Path, reply: httpx.Response | Exception
+) -> None:
+    status, detail = _local(project, reply)["ollama"]
+    assert status == "warn"
+    assert "start Ollama" in detail
+
+
+def test_a_web_model_is_missing_or_changed(project: Path) -> None:
+    gone = httpx.ConnectError("refused")
+    status, detail = _local(project, gone)["web_model"]
+    assert status == "warn"
+    assert "warden web train" in detail
+    folder = _paths(project).bench_v2_root / "web_general" / "ml"
+    folder.mkdir(parents=True)
+    (folder / value_model.FILE).write_bytes(b"changed")
+    (folder / value_model.FILE).with_suffix(".sha256").write_text("0 0", encoding="ascii")
+    assert _local(project, gone)["web_model"][0] == "fail"

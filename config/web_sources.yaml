@@ -39,3 +39,64 @@ archives:
     size_bytes: 166700576
     sha256: "4a9aa68e444d8a21d3d9e8d961772a75a657137bec2ac1f954487146e9e46b45"
     licence: GPL-3.0
+  # Opened by the first web test on 2026-12-25 and learned from since (reports/final/general).
+  - name: blazehttp
+    url: https://github.com/chaitin/blazehttp/archive/afc88a94d03db1cd52156c34c3c9c58053c9f658.zip
+    local: sealed_blazehttp/afc88a94.zip
+    size_bytes: 58609250
+    sha256: "634948076079a471b88c7631453517e5bae888c1bd93b92924fa4dd59ad40397"
+    licence: GPL-3.0
+  - name: wafworth
+    url: https://github.com/zentinelproxy/wafworth/archive/c24c0277bf459a47c1c07f09a0fe5b747afab838.zip
+    local: sealed_wafworth/c24c0277.zip
+    size_bytes: 151536
+    sha256: "8fcd0296f6649ea387f6ef7fdba6722c471f70c33d28cdc8cb153ad698400e72"
+    licence: Apache-2.0
+  - name: modsec-wp
+    url: https://zenodo.org/api/records/21872151/files/combined_final_dataset_augmented.xlsx/content
+    local: sealed_modsecwp/v2.xlsx
+    size_bytes: 27822255
+    sha256: "f959c79e185502b03206f6fdeb29306a65571394c2f009dda503d43ba306d16d"
+    licence: CC-BY-4.0
+  - name: popovic-baseline-dataset
+    url: https://data.mendeley.com/public-files/datasets/zhzd5j9ffy/files/5df47930-293e-4504-af0e-acfded5746d5/file_downloaded
+    local: sealed_popovic/baseline_dataset.csv
+    size_bytes: 9163473
+    sha256: "d3b3509555924de6e1d37522806f2debd97ea6659e8254a95ad98d19c28a24d6"
+    licence: CC-BY-4.0
+  - name: popovic-llm-claude
+    url: https://data.mendeley.com/public-files/datasets/zhzd5j9ffy/files/ddf2b814-3330-4102-aaf5-85194464601a/file_downloaded
+    local: sealed_popovic/llm_claude.csv
+    size_bytes: 348586
+    sha256: "98132a2455e47aaabc701db0dac4ebb18c37318edea9c6e4bc114183daf1be63"
+    licence: CC-BY-4.0
+  - name: popovic-llm-qwen
+    url: https://data.mendeley.com/public-files/datasets/zhzd5j9ffy/files/c2a5698e-dffc-436c-a26f-e49b57f5113a/file_downloaded
+    local: sealed_popovic/llm_qwen.csv
+    size_bytes: 339639
+    sha256: "5a028daca12b5253398d653cc57b126e18d81733e843e88b8d34cdb7b5754bcd"
+    licence: CC-BY-4.0
+  - name: popovic-llm-round1
+    url: https://data.mendeley.com/public-files/datasets/zhzd5j9ffy/files/0e0da91e-00b4-4917-b14d-8ed86fe2852f/file_downloaded
+    local: sealed_popovic/llm_round1.csv
+    size_bytes: 505514
+    sha256: "536b77fd4734dfcab7e933f18caa93f8d428a53a97e6a27c2b75307abc49700a"
+    licence: CC-BY-4.0
+  - name: popovic-llm-round2
+    url: https://data.mendeley.com/public-files/datasets/zhzd5j9ffy/files/d58701a0-c96a-4d0f-8581-a8fa3266742c/file_downloaded
+    local: sealed_popovic/llm_round2.csv
+    size_bytes: 403862
+    sha256: "5cf76ab40b087160e14a821abc777bad2a07127d86351b06f71bc64fbad69c08"
+    licence: CC-BY-4.0
+  - name: popovic-llm-round3
+    url: https://data.mendeley.com/public-files/datasets/zhzd5j9ffy/files/7fbb4ec8-b724-45b1-88c3-f80fe80106c3/file_downloaded
+    local: sealed_popovic/llm_round3.csv
+    size_bytes: 438950
+    sha256: "b0bed3954f5686d1b16baa55ae80428d86770b76bb1d6e7ab256e0e979993b9a"
+    licence: CC-BY-4.0
+  - name: popovic-llm-round4
+    url: https://data.mendeley.com/public-files/datasets/zhzd5j9ffy/files/4b0b3c4b-4580-4678-b02d-c0ea30683425/file_downloaded
+    local: sealed_popovic/llm_round4.csv
+    size_bytes: 453750
+    sha256: "ce6ac0602badee7ae9d9a2e8b8b322d5995913f7b7d246a4c74a611c85e72f90"
+    licence: CC-BY-4.0

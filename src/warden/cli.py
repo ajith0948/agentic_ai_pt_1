@@ -26,7 +26,7 @@ from warden.detection.alert_builder import AlertError, run_detection
 from warden.detection.families import FamilyError, load_families
 from warden.detection.risk_score import RiskConfigError
 from warden.detection.sigma_runner import RuleError, load_rules
-from warden.doctor import run_live_checks, run_offline_checks
+from warden.doctor import run_live_checks, run_local_checks, run_offline_checks
 from warden.eval import new_data, web_general, web_sources
 from warden.eval.bench_builder import (
     DEFAULT_DEV_FRACTION,
@@ -228,9 +228,9 @@ def doctor(
         False, "--list-models", help="Print model ids (implies --live)."
     ),
 ) -> None:
-    """Check Python version, keys, models file, quota snapshot and secrets in project files."""
+    """Check Python, keys, models file, secrets in project files, Ollama and the web model."""
     paths = get_paths()
-    results = run_offline_checks(paths, get_settings())
+    results = run_offline_checks(paths, get_settings()) + run_local_checks(paths)
     listings: dict[str, list[str]] = {}
     if live or list_models:
         live_results, listings = run_live_checks(paths, get_settings(), list_models=list_models)
@@ -1656,7 +1656,7 @@ def web_check(
 
 @web_app.command("download")
 def web_download() -> None:
-    """Download the public sources the web model learns from (about 1.4 GB), each hash checked."""
+    """Download the public sources the web model learns from (about 1.6 GB), each hash checked."""
     try:
         for name, status in web_sources.fetch_archives():
             typer.echo(f"{status} {name}")
@@ -1668,7 +1668,11 @@ def web_download() -> None:
 @web_app.command("train")
 def web_train() -> None:
     """Learn the web model from every learning source."""
-    typer.echo(f"trained {web_general.train_final().version}")
+    try:
+        typer.echo(f"trained {web_general.train_final().version}")
+    except web_sources.SourceError as exc:
+        typer.echo(f"web train: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
 
 @web_app.command("final")

@@ -200,11 +200,18 @@ copy .env.example .env                    # (cp on Linux/macOS); no API key is n
 ollama pull qwen3.5:4b                    # field analyst and the v2 agents (docs/bakeoff.md)
 ollama pull llama3.2:3b-instruct-q4_K_M   # the v1 triage agents
 ollama pull nomic-embed-text              # local embeddings
-uv run warden doctor                      # environment checks
+ollama pull qwen3.5:9b                    # reads web requests
+uv run warden web download                # public web requests for the web model, about 1.6 GB
+# SecAlertBench, one of them, needs four steps: uv run warden bench STEP --suite real_alerts
+#   with STEP = init, extract, ingest, freeze
+uv run warden web train                   # train the web model, about 15 minutes
+uv run warden doctor                      # names every key, model or file that is missing
 uv run warden data download --minimal     # small public dataset slice
 uv run warden data ingest                 # normalise into the event store
 uv run warden detect                      # rules and thresholds → alerts
 uv run warden triage --alert-id <id>      # triage one alert end to end
+uv run warden shadow run --logs DIR --agents   # your own logs: a best guess per alert, for a person
+uv run warden shadow learn --run ID --sheet FILE   # keep that person's answers for the same pattern
 uv run warden ui                          # results dashboard
 uv run warden ledger verify               # check the audit hash chain
 ```

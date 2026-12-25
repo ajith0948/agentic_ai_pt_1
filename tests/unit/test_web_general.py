@@ -18,6 +18,7 @@ from warden.llm.router import NeedsHuman
 from warden.models.bench_v2 import BinaryLabel
 from warden.models.web_request import WebRequest, WebScore
 from warden.models.web_sources import LabelledRequest, WebResult
+from warden.paths import WardenPaths
 from warden.web.values import request_values
 
 
@@ -176,3 +177,21 @@ def test_a_source_with_another_hash_is_not_kept(tmp_path: Path) -> None:
         raise AssertionError("asked again")
 
     assert fetch_pinned(url, dest, sha256=good, size_bytes=4, fetch=never) == "present"
+
+
+def test_training_says_what_to_run_when_a_source_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    files = [tmp_path / archive.name for _, archive in ws._pinned()]
+    pinned = [(tmp_path / archive.name, archive) for _, archive in ws._pinned()]
+    assert "secalertbench" in {path.name for path in files}
+    monkeypatch.setattr(ws, "_pinned", lambda: iter(pinned))
+    for path in files[1:]:
+        path.write_bytes(b"")
+    with pytest.raises(ws.SourceError, match=f"{files[0].name}; run: warden web download"):
+        ws.check_ready()
+    files[0].write_bytes(b"")
+    empty = WardenPaths(root=tmp_path, data=tmp_path / "data", approver_key_dir=tmp_path)
+    monkeypatch.setattr(ws, "get_paths", lambda: empty)
+    with pytest.raises(ws.SourceError, match="warden bench init"):
+        ws.check_ready()

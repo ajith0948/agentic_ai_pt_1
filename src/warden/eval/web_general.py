@@ -54,6 +54,7 @@ def learning_rows() -> list[LabelledRequest]:
     """Every learning request, read once from the sources and kept."""
     path = root() / _ROWS
     if not path.is_file():
+        web_sources.check_ready()
         rows = [row for read in web_sources.LEARNING.values() for row in read()]
         rows += web_sealed.opened()
         partial = path.with_suffix(".partial")

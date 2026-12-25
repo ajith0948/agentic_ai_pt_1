@@ -1,8 +1,10 @@
 """`warden doctor`: environment, masked keys, models file and secret scan (TASKS T0.4, C-1).
 
-Offline checks run everywhere and never touch the network. ``--live`` asks each provider that has
-a key for its model list. Keys appear only as a masked suffix, never in full. Missing keys are
-warnings, because replay-only work needs no keys. A failing check makes the command exit 1.
+Offline checks run everywhere and never touch the network. The local checks ask the Ollama daemon
+on this computer which models it has, and look for the trained web model. ``--live`` asks each
+provider that has a key for its model list. Keys appear only as a masked suffix, never in full.
+Missing keys are warnings, because replay-only work needs no keys. A failing check makes the
+command exit 1.
 """
 
 from __future__ import annotations
@@ -17,9 +19,10 @@ from typing import Final, Literal
 import httpx
 from pydantic import SecretStr
 
-from warden.llm.providers import ModelsConfigError, load_models_config
+from warden.llm.providers import OLLAMA_BASE_URL, ModelsConfigError, load_models_config
 from warden.paths import WardenPaths
 from warden.settings import Settings
+from warden.web import value_model
 
 Status = Literal["ok", "warn", "fail"]
 
@@ -152,6 +155,47 @@ def run_offline_checks(paths: WardenPaths, settings: Settings) -> list[CheckResu
         _snapshot_check(paths),
         _secret_check(paths.root),
     ]
+
+
+def run_local_checks(
+    paths: WardenPaths, *, client: httpx.Client | None = None
+) -> list[CheckResult]:
+    """What the local layers need. All warnings: rules and replays work without any of it."""
+    return [_ollama_check(paths, client), _web_model_check(paths)]
+
+
+def _ollama_check(paths: WardenPaths, client: httpx.Client | None) -> CheckResult:
+    try:
+        config = load_models_config(paths.config / "models.yaml")
+    except ModelsConfigError:
+        return CheckResult("ollama", "warn", "not checked, models.yaml cannot be read")
+    needed = {r.model for chain in config.roles.values() for r in chain if r.provider == "ollama"}
+    url = f"{OLLAMA_BASE_URL}/api/tags"
+    try:
+        response = client.get(url) if client else httpx.get(url, timeout=3.0)
+        response.raise_for_status()
+        installed = {str(model["name"]) for model in response.json()["models"]}
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        return CheckResult("ollama", "warn", f"no answer from {OLLAMA_BASE_URL}; start Ollama")
+    missing = sorted(
+        name for name in needed if (name if ":" in name else f"{name}:latest") not in installed
+    )
+    if missing:
+        commands = "; ".join(f"ollama pull {name}" for name in missing)
+        return CheckResult("ollama", "warn", f"models missing, run: {commands}")
+    return CheckResult("ollama", "ok", f"all {len(needed)} models installed")
+
+
+def _web_model_check(paths: WardenPaths) -> CheckResult:
+    folder = paths.bench_v2_root.resolve() / "web_general" / "ml"
+    if not (folder / value_model.FILE).is_file():
+        detail = "not trained; run: warden web download, then warden web train"
+        return CheckResult("web_model", "warn", detail)
+    try:
+        value_model.load(folder)
+    except value_model.ValueModelError as exc:
+        return CheckResult("web_model", "fail", f"{exc}; run: warden web train")
+    return CheckResult("web_model", "ok", "trained, matches its SHA-256")
 
 
 def fetch_model_ids(provider: str, key: SecretStr | None, client: httpx.Client) -> list[str]:
