@@ -11,6 +11,8 @@ from typing import Any
 
 import pandas as pd
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 
 from warden.facts.build import build_alert_facts, flatten
 from warden.ml.alert_features import (
@@ -467,3 +469,23 @@ def test_hostile_identifiers_are_handled_quickly() -> None:
     started = time.perf_counter()
     _frame(alert, [event])
     assert time.perf_counter() - started < 2.0
+
+
+def test_event_ids_of_a_file_the_text_does_not_mention_cost_one_search() -> None:
+    text = "GET /index.php?id=1 " * 50_000
+    names = {f"gather/web/logs/access.log:{line}" for line in range(200_000)}
+    started = time.perf_counter()
+    assert _identifier_pattern(names, text) is None
+    assert time.perf_counter() - started < 5
+
+
+@given(
+    text=st.text(alphabet="aAb:1 ", max_size=30),
+    names=st.sets(st.text(alphabet="aAb:1", min_size=3, max_size=6), max_size=6),
+)
+def test_every_identifier_in_the_text_is_kept(text: str, names: set[str]) -> None:
+    found = _identifier_pattern(names, text)
+    expected = {name for name in names if name.lower() in text.lower()}
+    kept = set() if found is None else {n for n in names if re.escape(n) in found.pattern}
+    assert expected <= kept
+    assert (found is None) == (not expected)

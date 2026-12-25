@@ -128,7 +128,20 @@ def _identifier_pattern(identifiers: set[str], text: str) -> re.Pattern[str] | N
     at every position is slow enough for a hostile log to abuse.
     """
     folded = text.translate(_ASCII_LOOKALIKES).lower()
-    present = {v for v in identifiers if not v.isascii() or v.lower() in folded}
+    # Event ids are "<file>:<line>", and an alert can name 200,000 of them: one search for the part
+    # before the last colon rules out every id of a file the text does not mention.
+    heads: dict[str, bool] = {}
+
+    def is_present(value: str) -> bool:
+        if not value.isascii():
+            return True
+        value = value.lower()
+        head = value.rpartition(":")[0]
+        if head not in heads:
+            heads[head] = head in folded
+        return heads[head] and value in folded
+
+    present = {value for value in identifiers if is_present(value)}
     ordered = sorted(present, key=lambda value: (-len(value), value))
     alternatives = [
         re.escape(value)
