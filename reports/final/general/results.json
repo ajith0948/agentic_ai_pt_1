@@ -1,0 +1,198 @@
+{
+ "blazehttp": {
+  "requests": 300,
+  "attacks": 150,
+  "ML": {
+   "right": 0.7167,
+   "low": 0.66,
+   "high": 0.7625,
+   "attacks_found": 70,
+   "false_alarms": 5,
+   "no_answer": 0
+  },
+  "agents": {
+   "right": 0.9067,
+   "low": 0.8729,
+   "high": 0.9369,
+   "attacks_found": 127,
+   "false_alarms": 5,
+   "no_answer": 7
+  },
+  "combined": {
+   "right": 0.79,
+   "low": 0.7417,
+   "high": 0.8344,
+   "attacks_found": 89,
+   "false_alarms": 2,
+   "no_answer": 7
+  }
+ },
+ "modsecwp": {
+  "requests": 300,
+  "attacks": 150,
+  "ML": {
+   "right": 0.6933,
+   "low": 0.6078,
+   "high": 0.7965,
+   "attacks_found": 92,
+   "false_alarms": 34,
+   "no_answer": 0
+  },
+  "agents": {
+   "right": 0.7533,
+   "low": 0.5749,
+   "high": 0.935,
+   "attacks_found": 135,
+   "false_alarms": 59,
+   "no_answer": 0
+  },
+  "combined": {
+   "right": 0.76,
+   "low": 0.6366,
+   "high": 0.8915,
+   "attacks_found": 120,
+   "false_alarms": 42,
+   "no_answer": 0
+  }
+ },
+ "modsecwp_bruteforce": {
+  "requests": 40,
+  "attacks": 40,
+  "ML": {
+   "right": 0.525,
+   "low": 0.05,
+   "high": 1.0,
+   "attacks_found": 21,
+   "false_alarms": 0,
+   "no_answer": 0
+  },
+  "agents": {
+   "right": 0.375,
+   "low": 0.0,
+   "high": 0.75,
+   "attacks_found": 15,
+   "false_alarms": 0,
+   "no_answer": 0
+  },
+  "combined": {
+   "right": 0.025,
+   "low": 0.0,
+   "high": 0.05,
+   "attacks_found": 1,
+   "false_alarms": 0,
+   "no_answer": 0
+  }
+ },
+ "openappsec": {
+  "requests": 150,
+  "attacks": 0,
+  "ML": {
+   "right": 0.9533,
+   "low": 0.9184,
+   "high": 0.9865,
+   "attacks_found": 0,
+   "false_alarms": 7,
+   "no_answer": 0
+  },
+  "agents": {
+   "right": 0.98,
+   "low": 0.9533,
+   "high": 1.0,
+   "attacks_found": 0,
+   "false_alarms": 3,
+   "no_answer": 0
+  },
+  "combined": {
+   "right": 1.0,
+   "low": 1.0,
+   "high": 1.0,
+   "attacks_found": 0,
+   "false_alarms": 0,
+   "no_answer": 0
+  }
+ },
+ "popovic": {
+  "requests": 300,
+  "attacks": 150,
+  "ML": {
+   "right": 0.85,
+   "low": 0.8067,
+   "high": 0.8867,
+   "attacks_found": 113,
+   "false_alarms": 8,
+   "no_answer": 0
+  },
+  "agents": {
+   "right": 0.8533,
+   "low": 0.8133,
+   "high": 0.8933,
+   "attacks_found": 140,
+   "false_alarms": 34,
+   "no_answer": 0
+  },
+  "combined": {
+   "right": 0.8667,
+   "low": 0.8267,
+   "high": 0.9033,
+   "attacks_found": 127,
+   "false_alarms": 17,
+   "no_answer": 0
+  }
+ },
+ "popovic_rewritten": {
+  "requests": 150,
+  "attacks": 150,
+  "ML": {
+   "right": 0.7667,
+   "low": 0.66,
+   "high": 0.8667,
+   "attacks_found": 115,
+   "false_alarms": 0,
+   "no_answer": 0
+  },
+  "agents": {
+   "right": 0.94,
+   "low": 0.8867,
+   "high": 0.9867,
+   "attacks_found": 141,
+   "false_alarms": 0,
+   "no_answer": 0
+  },
+  "combined": {
+   "right": 0.84,
+   "low": 0.7467,
+   "high": 0.9333,
+   "attacks_found": 126,
+   "false_alarms": 0,
+   "no_answer": 0
+  }
+ },
+ "wafworth": {
+  "requests": 258,
+  "attacks": 150,
+  "ML": {
+   "right": 0.7093,
+   "low": 0.5753,
+   "high": 0.79,
+   "attacks_found": 89,
+   "false_alarms": 14,
+   "no_answer": 0
+  },
+  "agents": {
+   "right": 0.814,
+   "low": 0.7095,
+   "high": 0.8907,
+   "attacks_found": 118,
+   "false_alarms": 16,
+   "no_answer": 0
+  },
+  "combined": {
+   "right": 0.7946,
+   "low": 0.6719,
+   "high": 0.8754,
+   "attacks_found": 107,
+   "false_alarms": 10,
+   "no_answer": 0
+  }
+ }
+}
