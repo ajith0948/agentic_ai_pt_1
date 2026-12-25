@@ -425,9 +425,9 @@ The chosen rule finds more attacks than ML at about the same number of false ala
 
 **Why not a bigger or better trained model.** On new recordings ML fell from 80-85% to 35-77% (`reports/final/new_data/analysis.md`). Published work shows the same: detectors that learn letters of known attacks lose most of their skill on a family they have not seen, while general attack patterns keep it. So ML now gets general knowledge as input, the patterns of the **OWASP Core Rule Set** (commit in `config/web_signals.json`, Apache License 2.0), as features and never as verdicts, and looks at single values instead of whole requests.
 
-**Why two readers.** ML and a language model fail on different requests. Where they agree they are right far more often than either alone; where they differ a second, slower look decided correctly in 83 of 115 cases on sources left out. A long "thinking" mode took 30 to 90 seconds and often gave no answer; one written sentence before the verdict is enough.
+**Why ML and one reader.** They fail on different requests. ML is right on about 97% of the requests it is very sure of, so those never reach the language model. The first version asked a second reader when the two disagreed; it had looked good on the learning sources (83 of 115 right) but on sealed ones it was right on 151 of 267 where the first reader alone had 185. Two other local models (`Foundation-Sec-1.1-8B`, `qwen3:8b`) were worse still as a second opinion. So it was removed.
 
-**Why `qwen3.5:9b` for these roles.** The 4B model called 67% of harmless requests attacks. The 9B model fits an 8 GB graphics card and takes about 1.3 seconds per reading. All other roles keep the 4B model.
+**Why `qwen3.5:9b` for this role.** The 4B model called 67% of harmless requests attacks. The 9B model fits an 8 GB graphics card and takes about 1.3 seconds per reading. All other roles keep the 4B model.
 
 **Why a site memory.** Some harmless alerts are only harmless at one place. No general model can know that, and training on one company's habits is what made the first models fail elsewhere. The memory is code, holds hashes only, and is written by people alone.
 

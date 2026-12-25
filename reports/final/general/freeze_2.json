@@ -1,0 +1,11 @@
+{
+ "ml/value_model.joblib": "502f38e4d345a4449740ef66720edbb655dc50c1c411b7a39859ce70b6c0029a",
+ "config/web_signals.json": "578bcd5f2f74414402bdfd1f9e0a27b8227b5438795f9cdb1ce75174fad36e02",
+ "config/models.yaml": "0a9fd767f3240515e12d2348fe81e27d6077ce680d4cdad9fc50521186924f41",
+ "prompts/web_reader.md": "5b8fa9b4182538682f7b39ca264abd46796730eb1bb255c4c6ed49d0c171273a",
+ "agents/web_team.py": "76d77cdb7d9af7c02c75cf44b21d0425159b3427596439dba256d8e02aa35112",
+ "security/spotlight.py": "b0d3d00749bbdf45e45a83c235d66297e446c6050ae5852fa889ee04d119e7a0",
+ "web/signals.py": "c886ef7a17c9e5179e3ff4f8e1e712bbed73a90226f544599cff9136bd6a6c17",
+ "web/value_model.py": "f4d78c2a426795df1366a29302b63b425e10aaf95e144a290ac01ed007a98e19",
+ "web/values.py": "2c79a7be065bd26de1ca197359173bcaccbef10c1225ccfe9d2d91865388996a"
+}

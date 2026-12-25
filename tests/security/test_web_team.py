@@ -68,7 +68,7 @@ def _decide(router: _Router, signals: SignalSet, score: float, request: WebReque
 PLAIN = WebRequest(method="GET", url="/search?q=red+shoes")
 
 
-@pytest.mark.parametrize(("score", "word"), [(2.6, "attack"), (-4.1, "benign")])
+@pytest.mark.parametrize(("score", "word"), [(2.1, "attack"), (-2.1, "benign")])
 def test_when_ml_is_sure_no_model_is_asked(signals: SignalSet, score: float, word: str) -> None:
     router = _Router(NeedsHuman(web_team.READER, "must not be asked"))
     decision = _decide(router, signals, score, PLAIN)
@@ -77,7 +77,7 @@ def test_when_ml_is_sure_no_model_is_asked(signals: SignalSet, score: float, wor
 
 
 @pytest.mark.parametrize("word", ["attack", "benign"])
-@pytest.mark.parametrize("score", [2.4, 0.0, -3.9])
+@pytest.mark.parametrize("score", [1.9, 0.0, -1.9])
 def test_the_reader_decides_everything_between(signals: SignalSet, score: float, word: str) -> None:
     router = _Router(word)
     assert _decide(router, signals, score, PLAIN).verdict == word

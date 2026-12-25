@@ -32,10 +32,10 @@ from warden.web.value_model import ValueModel, telling_values
 from warden.web.values import decoded, request_of, shorten
 
 READER = "web_reader"
-# Set on sources that ML had not learned from (reports/final/general/round_2.md).
-SURE_ATTACK = 2.5
-SURE_HARMLESS = -4.0
-ML_ATTACK = 1.0  # where ML alone, without a reader, would say "attack"
+# Set on sources that ML had not learned from (reports/final/general/learning_2.md).
+SURE_ATTACK = 2.0
+SURE_HARMLESS = -2.0
+ML_ATTACK = 0.5  # where ML alone, without a reader, would say "attack"
 SHOWN_VALUES = 9
 _PATH_CHARS = 500
 _VALUE_CHARS = 420
