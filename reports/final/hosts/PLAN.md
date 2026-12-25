@@ -49,3 +49,17 @@ attack_data (Sysmon). Splunk recordings of a technique in the sealed half of ato
   and count more.
 - AIT's testbeds are built alike: the three sealed ones are new recordings, not a new kind of network.
 - Half the sample is attacks. A real queue holds far fewer, so more of its alerts would be false alarms.
+
+## Changes before the freeze (no sealed recording was open)
+
+- The old test part of the `windows` suite (EVTX-ATTACK-SAMPLES, evtx-baseline Windows 11 and the 2022 servers `azure` and `evtx`) is not used for
+  learning after all, only its development and calibration parts.
+- COMISET: the first 1 GB of the packed file (the download is slow). Only Sysmon events are kept, and of the most frequent kinds (3, 7, 10, 12) one in ten. 890,996 events,
+  SHA-256 `d2d74e39…b7e8`; the other sealed files match their publishers' MD5 where one is given.
+- ATLASv2: the Sysmon files are used. An alert whose trigger events the publisher only calls "contaminated" would be left out.
+- The caps of COMISET alerts: 30 per rule. The students' network is one recording.
+- "Agents" is the team without ML and expert rules: where those decide at once in the product, the test asks the reader as well.
+- Security-Gym, limit found in its description: the publisher removed failed logins and attack-like web requests from the lines of the real servers,
+  so its harmless side is easier than real life. Its result says little about false alarms.
+- What was looked at of the sealed files before the freeze: names and sizes of files, field names, counts, and the published descriptions and labels
+  of ATLASv2 (which program, which process id). No log line and no alert.

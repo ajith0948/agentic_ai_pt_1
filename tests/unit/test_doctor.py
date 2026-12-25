@@ -18,6 +18,7 @@ from typer.testing import CliRunner
 
 from warden.cli import app
 from warden.doctor import run_live_checks, run_local_checks, run_offline_checks, scan_for_secrets
+from warden.hosts import event_model
 from warden.llm.providers import OLLAMA_BASE_URL, load_models_config
 from warden.paths import WardenPaths, get_paths
 from warden.settings import Settings
@@ -282,3 +283,15 @@ def test_a_web_model_is_missing_or_changed(project: Path) -> None:
     (folder / value_model.FILE).write_bytes(b"changed")
     (folder / value_model.FILE).with_suffix(".sha256").write_text("0 0", encoding="ascii")
     assert _local(project, gone)["web_model"][0] == "fail"
+
+
+def test_a_host_model_is_missing_or_changed(project: Path) -> None:
+    gone = httpx.ConnectError("refused")
+    status, detail = _local(project, gone)["host_model"]
+    assert status == "warn"
+    assert "warden host train" in detail
+    folder = _paths(project).bench_v2_root / "host_general" / "ml"
+    folder.mkdir(parents=True)
+    (folder / event_model.FILE).write_bytes(b"changed")
+    (folder / event_model.FILE).with_suffix(".sha256").write_text("0 0", encoding="ascii")
+    assert _local(project, gone)["host_model"][0] == "fail"

@@ -435,6 +435,21 @@ The chosen rule finds more attacks than ML at about the same number of false ala
 
 **Rejected:** ML trained on whole requests (worse on sources left out), CRS as a judge (too many false alarms), CSIC 2010 "anomalous" requests as attacks (mostly typing errors).
 
+### ADR-033 — Windows and server logs: count sign-ins, let ML and expert rules only accuse, read the rest
+**Decision (2026-12-26, user decision: Windows and server logs to at least 70% combined, better 80%, then the project is final).** ARCHITECTURE §17.14; numbers in `reports/final/hosts/`.
+
+**Why code for sign-ins.** Whether failures are guessing depends on how many names and how fast, and that is a count. The language model called every one of 30 normal SSH logins an attack.
+
+**Why ML only accuses.** On sources left out, a score above 2 was wrong on about 4 of 100 harmless alerts, but a low score says little: attacks that use ordinary tools look ordinary. It also keeps the user's rule that ML closes nothing.
+
+**Why public expert rules as judges here, when CRS rules are only features for web requests.** Rules rated high describe single known attack tools and are rare in normal work, and those that match a harmless learning computer are left out by counting, like the hard signs of the web layer.
+
+**Why a linear model on words.** With a few hundred different attack alerts, its mistakes can be read off the words. The first model learned which of our rules fired, and failed wherever a rule fired for another reason.
+
+**No new dependency.** pySigma, scikit-learn and joblib were in use. `zstandard`, needed once to unpack a sealed data set, was already installed by another package.
+
+**Rejected:** low and medium expert rules as clues, learning from everything in whole-computer attack recordings (both cost harmless alerts), a separate ML for servers (too little labelled material).
+
 ## 4. Key external data sources
 
 | Source | Access | Version to pin |

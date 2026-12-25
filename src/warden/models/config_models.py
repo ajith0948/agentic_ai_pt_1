@@ -26,7 +26,7 @@ REQUIRED_ROLES = frozenset(
         "baseline",
     }
 )
-# Accepted but not required. The first two are hosted-only and not shipped (ADR-022). The last four
+# Accepted but not required. The first two are hosted-only and not shipped (ADR-022). The others
 # belong to v2 (ARCHITECTURE §17.6); the v1 graph runs without them.
 OPTIONAL_ROLES = frozenset(
     {
@@ -37,6 +37,7 @@ OPTIONAL_ROLES = frozenset(
         "host_reader",
         "triage_judge",
         "web_reader",
+        "host_team_reader",
         "proposer",
         "challenger",
         "judge",
@@ -206,6 +207,7 @@ POLICY_STAGES: frozenset[str] = frozenset(
         "host_reader",
         "triage_judge",
         "web_reader",
+        "host_team_reader",
         "proposer",
         "challenger",
         "judge",

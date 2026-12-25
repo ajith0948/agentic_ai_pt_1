@@ -88,6 +88,18 @@ roles:
       rpm: 120
       rpd: 20000
 
+  # The host team (ARCHITECTURE §17.14): the reader of raw Windows and server log alerts.
+  host_team_reader:
+    - provider: ollama
+      model: qwen3.5:9b
+      structured_method: json_schema
+      max_tokens: 120
+      num_ctx: 8192
+      think: false
+      timeout_s: 90
+      rpm: 120
+      rpd: 20000
+
   # The v2 agents (ARCHITECTURE §17.6). Chosen by the bake-off (docs/bakeoff.md, V4.2).
   proposer:
     - provider: ollama

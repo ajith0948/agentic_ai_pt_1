@@ -588,5 +588,16 @@ src/warden/
 ├── detection/web_detector.py             # alerts for web attacks that no rule knows
 ├── models/web_*.py                       # contracts of the web layer
 └── eval/web_sources.py, web_sealed.py, web_general.py   # learning sources, sealed sources, training and the tests
+config/host_signals.json                  # public expert rules for Windows events, made by scripts/build_host_signals.py
+prompts/host_team_reader.md               # the quarantined reader of Windows and server events
+src/warden/
+├── hosts/signins.py                      # sign-ins judged by counting
+├── hosts/expert_signs.py                 # run the expert rules on an alert's events
+├── hosts/event_model.py                  # the ML model for Windows events: train, score, save, load
+├── hosts/installed.py                    # where these parts are
+├── agents/host_team.py                   # counts, expert rules, ML and reader together
+├── models/host_*.py                      # contracts of this layer
+└── eval/host_learning.py, host_sealed.py, host_general.py   # learning rows, sealed recordings, training and the test
+reports/final/hosts/                                     # plan, practice numbers, freeze and results for Windows and servers
 reports/final/new_data/, reports/final/general/          # plans, freezes and results of the tests on unseen data
 ```

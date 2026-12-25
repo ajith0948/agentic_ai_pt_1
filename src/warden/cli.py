@@ -27,7 +27,14 @@ from warden.detection.families import FamilyError, load_families
 from warden.detection.risk_score import RiskConfigError
 from warden.detection.sigma_runner import RuleError, load_rules
 from warden.doctor import run_live_checks, run_local_checks, run_offline_checks
-from warden.eval import new_data, web_general, web_sources
+from warden.eval import (
+    host_general,
+    host_learning,
+    host_sealed,
+    new_data,
+    web_general,
+    web_sources,
+)
 from warden.eval.bench_builder import (
     DEFAULT_DEV_FRACTION,
     BenchBuilderError,
@@ -136,6 +143,7 @@ from warden.governance.detection_history import DetectionHistoryStore, record_de
 from warden.governance.replay import replay_case
 from warden.governance.run_history import RunHistoryStore, record_run
 from warden.graph import runner
+from warden.hosts.event_model import EventModelError
 from warden.ingest.event_store import EventStore
 from warden.ingest.handles import assign_handles
 from warden.ingest.pipeline import ingest
@@ -220,6 +228,8 @@ new_data_app = typer.Typer(
 app.add_typer(new_data_app, name="newdata")
 web_app = typer.Typer(help="The web-attack layer.", no_args_is_help=True)
 app.add_typer(web_app, name="web")
+host_app = typer.Typer(help="The Windows and server layer.", no_args_is_help=True)
+app.add_typer(host_app, name="host")
 
 
 @app.command()
@@ -1703,6 +1713,77 @@ def web_freeze() -> None:
         typer.echo(f"frozen: {web_general.freeze()}")
     except web_general.WebGeneralError as exc:
         typer.echo(f"web freeze: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@host_app.command("collect")
+def host_collect(
+    part: list[str] = typer.Option(list(host_learning.PARTS), "--part"),  # noqa: B008
+) -> None:
+    """Turn the recordings that may be studied into learning rows."""
+    try:
+        for name in part:
+            typer.echo(f"{name}: {host_learning.collect(name)} rows")
+    except host_learning.HostLearningError as exc:
+        typer.echo(f"host collect: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@host_app.command("check")
+def host_check() -> None:
+    """Score every learning source with a model that never saw it."""
+    try:
+        for source, found in host_general.check().items():
+            typer.echo(f"{source}: {found['ml']:.0%} of {found['alerts']:.0f} alerts right")
+    except host_learning.HostLearningError as exc:
+        typer.echo(f"host check: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@host_app.command("train")
+def host_train() -> None:
+    """Learn the event model from every learning source."""
+    try:
+        typer.echo(f"trained {host_general.train_final().version}")
+    except (host_learning.HostLearningError, EventModelError) as exc:
+        typer.echo(f"host train: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@host_app.command("freeze")
+def host_freeze() -> None:
+    """Hash the model, prompts, rules and code before the sealed recordings are opened."""
+    try:
+        typer.echo(f"frozen: {host_general.freeze()}")
+    except host_general.HostGeneralError as exc:
+        typer.echo(f"host freeze: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@host_app.command("open")
+def host_open(part: str = typer.Argument(help="One sealed source.")) -> None:
+    """Open one sealed source, once, and write its labelled alerts."""
+    if part not in host_sealed.PARTS:
+        raise typer.BadParameter(f"one of: {', '.join(host_sealed.PARTS)}")
+    try:
+        for (rule, label), count in sorted(host_general.build_sealed(part).items()):
+            typer.echo(f"{part} {label} {count} {rule}")
+    except (host_general.HostGeneralError, host_sealed.SealedError) as exc:
+        typer.echo(f"host open: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@host_app.command("final")
+def host_final(suite: str = typer.Argument(help="windows or servers")) -> None:
+    """Answer a sample of the sealed alerts with the frozen design and count."""
+    if suite not in ("windows", "servers"):
+        raise typer.BadParameter("windows or servers")
+    chosen: host_sealed.HostSuite = "windows" if suite == "windows" else "servers"
+    try:
+        for line in host_general.summary(host_general.final_test(chosen)):
+            typer.echo(line)
+    except host_general.HostGeneralError as exc:
+        typer.echo(f"host final: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
 

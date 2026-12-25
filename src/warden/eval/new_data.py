@@ -141,29 +141,33 @@ def _evtx_records(path: Path, name: str, channels: frozenset[str]) -> list[RawRe
     return [replace(r, source_file=name) for r in found if r.channel in channels]
 
 
-def recording_of(member: str) -> str | None:
-    """The open recording an archive member belongs to: one test run, or one single file."""
+def recording_of(member: str, *, sealed: bool = False) -> str | None:
+    """The recording of the open (or the ``sealed``) half an archive member belongs to: one test
+    run, or one single file."""
     parts = member.split("/")
     if not member.endswith(".evtx") or len(parts) < 3:
         return None
     if parts[1] == _ATOMIC_DIR:
         test = parts[-1].split("_", 1)[0]  # T1119-1_Security.evtx
         technique = _TECHNIQUE.match(test)
-        return None if technique is None or is_sealed(technique[0]) else f"atomic/{test}"
+        if technique is None or is_sealed(technique[0]) != sealed:
+            return None
+        return f"atomic/{test}"
     if parts[1].startswith(("TA00", "EVTX_full_APT")):
-        return None if is_sealed("/".join(parts[1:])) else "mitre/" + "/".join(parts[1:])
+        name = "/".join(parts[1:])
+        return f"mitre/{name}" if is_sealed(name) == sealed else None
     return None
 
 
-def _attack_files(raw: Path, target: Path) -> list[tuple[Path, str]]:
-    """Every open attack file, extracted under a number, with its recording."""
+def _attack_files(raw: Path, target: Path, *, sealed: bool = False) -> list[tuple[Path, str]]:
+    """Every open (or ``sealed``) attack file, extracted under a number, with its recording."""
     target.mkdir(parents=True, exist_ok=True)
     files: list[tuple[Path, str]] = []
     seen: set[str] = set()
     for archive in sorted([*raw.glob("atomic-evtx/*.zip"), *raw.glob("evtx-to-mitre/*.zip")]):
         with zipfile.ZipFile(archive) as source:
             for member in sorted(source.namelist()):
-                recording = recording_of(member)
+                recording = recording_of(member, sealed=sealed)
                 key = f"{recording}/{member.rsplit('/', 1)[-1]}"
                 if recording is None or key in seen:  # one test is filed under several tactics
                     continue
@@ -233,9 +237,9 @@ def _windows(part: str, files: list[tuple[Path, str]], label: BinaryLabel) -> li
 # --- server logs ----------------------------------------------------------------------------
 
 
-def _testbed(raw: Path, name: str) -> list[NewAlert]:
+def _testbed(testbeds: Path, name: str) -> list[NewAlert]:
     """One AIT testbed. An alert whose trigger holds a labelled line is an attack."""
-    roots = [p.parent for p in (raw / "ait" / name).rglob("gather") if p.is_dir()]
+    roots = [p.parent for p in (testbeds / name).rglob("gather") if p.is_dir()]
     if len(roots) != 1:
         raise NewDataError(f"{name}: expected one gather folder")
     root = roots[0]
@@ -437,7 +441,7 @@ def build(suite: NewSuite) -> list[NewAlert]:
             "office": lambda: _windows("office", benign, "benign"),
         }
     elif suite == "server_new":
-        jobs = {name: partial(_testbed, raw, name) for name in OPEN_TESTBEDS}
+        jobs = {name: partial(_testbed, raw / "ait", name) for name in OPEN_TESTBEDS}
     else:
         jobs = {"web": partial(_web, raw)}
     found: list[NewAlert] = []

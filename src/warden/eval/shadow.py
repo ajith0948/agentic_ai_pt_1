@@ -25,7 +25,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from warden.agents import web_team
+from warden.agents import host_team, web_team
 from warden.agents.case_memory import CaseMemory, CaseMemoryError, alert_pattern
 from warden.agents.triage_team import counts_name_hostile_act, explain, triage_alert
 from warden.datasets import sha256_of
@@ -43,6 +43,10 @@ from warden.eval.bench_v2.triage_runs import (
 )
 from warden.eval.labeling import LabelingError, cohens_kappa
 from warden.facts.build import build_alert_facts, flatten
+from warden.hosts import event_model
+from warden.hosts.installed import expert_signs
+from warden.hosts.installed import model_dir as host_model_dir
+from warden.hosts.signins import sign_in_finding
 from warden.ingest.event_store import EventStore
 from warden.ingest.loaders.apache_loader import iter_apache_batches
 from warden.ingest.loaders.evtx_loader import load_evtx
@@ -74,6 +78,7 @@ from warden.paths import get_paths, reset_caches
 from warden.web import value_model
 from warden.web.installed import hard_signs, model_dir, signal_set
 from warden.web.site_memory import SiteMemory, SiteMemoryError, pattern_of
+from warden.web.values import request_of
 
 SHEET_NAME = "review_sheet.csv"
 REPORT_NAME = "shadow_report.json"
@@ -493,6 +498,53 @@ def _web_layer(site: SiteMemory) -> web_team.WebLayer | None:
         raise ShadowError(f"the web layer cannot run: {exc}") from exc
 
 
+def _host_layer() -> host_team.HostLayer | None:
+    """The trained Windows and server layer, or None without a model."""
+    folder = host_model_dir()
+    if not folder.is_dir():
+        return None
+    try:
+        return host_team.HostLayer(signs=expert_signs(), model=event_model.load(folder))
+    except (event_model.EventModelError, OSError, ValueError) as exc:
+        raise ShadowError(f"the Windows and server layer cannot run: {exc}") from exc
+
+
+def _host_guess(
+    router: LLMRouter,
+    hosts: host_team.HostLayer,
+    alert: Alert,
+    events: Sequence[NormalizedEvent],
+    store: EventStore,
+    pattern: str | None,
+) -> ShadowGuess:
+    decision = host_team.decide(
+        router, hosts, events, claim=alert.rule_title, case_id=alert.alert_id, store=store
+    )
+    return ShadowGuess(
+        team=decision.reading.verdict if decision.reading else decision.verdict,
+        guess=decision.verdict,
+        why=host_team.explain(decision),
+        pattern=pattern,
+    )
+
+
+def layer_ml(
+    alert: Alert, store: EventStore, web: web_team.WebLayer, hosts: host_team.HostLayer
+) -> BinaryLabel | None:
+    """What the ML of the web or the host layer alone would say, or None when it cannot read the
+    alert. The product does not use it by itself; tests report it."""
+    try:
+        events = store.normalized_events(alert.trigger_event_ids)
+        request = web_team.worst_request(web, events)
+        if request is not None:
+            return web_team.ml_opinion(web.model.score(web.signals, request).score)
+        if not host_team.is_windows(events):
+            return None
+        return host_team.ml_opinion(hosts.model.score(hosts.signs, events))
+    except Exception:  # untrusted events can break a reader in many ways
+        return None
+
+
 def answers_path() -> Path:
     return _shadow_root() / ANSWERS_NAME
 
@@ -527,11 +579,12 @@ def guess_alerts(
     invoke: Invoker | None,
     web: web_team.WebLayer | None = None,
     site: SiteMemory | None = None,
+    hosts: host_team.HostLayer | None = None,
 ) -> dict[str, ShadowGuess]:
     """The agents on each sampled alert: the web team (§17.13) where ``web`` is given and the alert
-    holds a web request, else what people of this site answered before (``site``), else the triage
-    team. Password guessing found by counting is an attack whatever people answered. What fails
-    gives no answer, never "benign"."""
+    holds a web request, else what people of this site answered before (``site``), else the host
+    team (§17.14) where ``hosts`` is given, else the triage team. Password guessing found by
+    counting is an attack whatever people answered. What fails gives no answer, never "benign"."""
     path = get_paths().llm_db
     router = LLMRouter(
         models,
@@ -550,7 +603,13 @@ def guess_alerts(
                 found[alert.alert_id] = guess
                 continue
             facts = build_alert_facts(alert, events, [], None)
-            if not counts_name_hostile_act(facts):
+            is_host = hosts is not None and not any(request_of(event) for event in events)
+            guessing = (
+                sign_in_finding(events, store) in host_team.GUESSING
+                if is_host
+                else counts_name_hostile_act(facts)
+            )
+            if not guessing:
                 pattern = alert_pattern(alert, facts)
                 known = None if site is None else site.known(pattern)
                 if known is not None:
@@ -561,6 +620,9 @@ def guess_alerts(
                         pattern=pattern,
                     )
                     continue
+            if hosts is not None and is_host:
+                found[alert.alert_id] = _host_guess(router, hosts, alert, events, store, pattern)
+                continue
             decision = triage_alert(router, memory, alert, events)
             team, firm, why = decision.verdict, decision.firm, explain(decision)
         except Exception as exc:  # fail closed; the message could quote a log
@@ -621,12 +683,14 @@ def run_shadow(
     memory: CaseMemory | None = None
     web: web_team.WebLayer | None = None
     site: SiteMemory | None = None
+    hosts: host_team.HostLayer | None = None
     if agents:  # checked before any log is read
         try:
             memory = shared_memory(get_paths().bench_v2_root.resolve())
             models = local_models(get_paths().config)
             site = SiteMemory(answers_path())
             web = _web_layer(site)
+            hosts = _host_layer()
         except (AgentRunError, BenchIsolationError, CaseMemoryError, SiteMemoryError) as exc:
             raise ShadowError(f"the agents cannot run: {exc}") from exc
     root = _shadow_root()
@@ -680,7 +744,9 @@ def run_shadow(
 
         guesses: dict[str, ShadowGuess] = {}
         if memory is not None:
-            guesses = guess_alerts(picked, store, found.ml, memory, models, invoke, web, site)
+            guesses = guess_alerts(
+                picked, store, found.ml, memory, models, invoke, web, site, hosts
+            )
             _write_guesses(run_dir / GUESSES_NAME, picked, found.ml, guesses)
             notes.append(
                 "guesses.csv holds best guesses, not verdicts. Fill the review sheet before you "

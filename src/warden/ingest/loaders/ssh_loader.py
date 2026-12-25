@@ -12,9 +12,9 @@ forms common in real logs (``useradd`` group additions among them), become ``ses
 ``src_ip``. ``sshd`` PAM session lines repeat the ``Accepted`` line and stay skipped.
 
 Other messages and other programs' lines are skipped. A recognised line with an impossible date is
-malformed. syslog omits the year, so the caller passes it in, which keeps the timestamp
-deterministic. Files are streamed, so spans refer to the line's bytes (for ``.gz``, the
-decompressed line).
+malformed. Classic syslog omits the year, so the caller passes it in, which keeps the timestamp
+deterministic; the ISO timestamps of newer systems name their own. Files are streamed, so spans
+refer to the line's bytes (for ``.gz``, the decompressed line).
 """
 
 from __future__ import annotations
@@ -35,8 +35,9 @@ from warden.ingest.records import (
 from warden.ingest.spans import byte_offset
 
 HEADER = re.compile(
-    r"^(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+(?P<time>\d{2}:\d{2}:\d{2})\s+"
-    r"(?P<host>\S+)\s+(?P<program>sshd|sudo|su|CRON|systemd-logind|systemd|useradd|auth)"
+    r"^(?:(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+(?P<time>\d{2}:\d{2}:\d{2})"
+    r"|(?P<iso>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})))\s+"
+    r"(?P<host>\S+)\s+(?P<program>sshd(?:-session)?|sudo|su|CRON|systemd-logind|systemd|useradd|auth)"
     r"(?P<pid>\[\d+\])?:\s(?P<msg>.*)$"
 )
 FAILED = re.compile(
@@ -88,6 +89,16 @@ def _add(fields: dict[str, RawField], path: str, line: str, start: int, end: int
 def _derived(fields: dict[str, RawField], path: str, value: str) -> None:
     # Derived from the message, not copied from it, so it has no span.
     fields[path] = RawField(path=path, value=value, span=None)
+
+
+def _time(header: re.Match[str], year: int) -> datetime:
+    """The time of a line. ISO lines name their own year. Raises ValueError for no real date."""
+    if header.group("iso"):
+        return datetime.fromisoformat(header.group("iso")).astimezone(UTC)
+    return datetime.strptime(
+        f"{year} {header.group('mon')} {header.group('day')} {header.group('time')}",
+        "%Y %b %d %H:%M:%S",
+    ).replace(tzinfo=UTC)
 
 
 def _message_fields(line: str, program: str, offset: int) -> dict[str, RawField] | Rejected:
@@ -184,17 +195,18 @@ def iter_ssh_batches(
 
     def parse(line_no: int, line: str, raw: bytes) -> RawRecord | Rejected:
         header = HEADER.match(line)
-        if header is None or (header.group("program") == "sshd" and header.group("pid") is None):
+        if header is None:
             return "skipped"
-        found = _message_fields(line, header.group("program"), header.start("msg"))
+        # Since version 9.8 OpenSSH logs from a helper with its own name.
+        program = header.group("program").removesuffix("-session")
+        if program == "sshd" and header.group("pid") is None:
+            return "skipped"
+        found = _message_fields(line, program, header.start("msg"))
         if isinstance(found, str):
             return found
         try:
-            ts = datetime.strptime(
-                f"{year} {header.group('mon')} {header.group('day')} {header.group('time')}",
-                "%Y %b %d %H:%M:%S",
-            ).replace(tzinfo=UTC)
-        except ValueError:
+            ts = _time(header, year)
+        except (ValueError, OverflowError):
             return "malformed"
 
         fields: dict[str, RawField] = {}

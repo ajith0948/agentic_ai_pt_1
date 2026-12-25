@@ -511,6 +511,7 @@ def test_readiness_asks_only_for_the_models_the_active_ollama_routes_name(
         "host_reader",
         "triage_judge",
         "web_reader",
+        "host_team_reader",
         "proposer",
         "challenger",
         "judge",

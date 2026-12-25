@@ -19,6 +19,7 @@ from typing import Final, Literal
 import httpx
 from pydantic import SecretStr
 
+from warden.hosts import event_model
 from warden.llm.providers import OLLAMA_BASE_URL, ModelsConfigError, load_models_config
 from warden.paths import WardenPaths
 from warden.settings import Settings
@@ -161,7 +162,7 @@ def run_local_checks(
     paths: WardenPaths, *, client: httpx.Client | None = None
 ) -> list[CheckResult]:
     """What the local layers need. All warnings: rules and replays work without any of it."""
-    return [_ollama_check(paths, client), _web_model_check(paths)]
+    return [_ollama_check(paths, client), _web_model_check(paths), _host_model_check(paths)]
 
 
 def _ollama_check(paths: WardenPaths, client: httpx.Client | None) -> CheckResult:
@@ -196,6 +197,18 @@ def _web_model_check(paths: WardenPaths) -> CheckResult:
     except value_model.ValueModelError as exc:
         return CheckResult("web_model", "fail", f"{exc}; run: warden web train")
     return CheckResult("web_model", "ok", "trained, matches its SHA-256")
+
+
+def _host_model_check(paths: WardenPaths) -> CheckResult:
+    folder = paths.bench_v2_root.resolve() / "host_general" / "ml"
+    if not (folder / event_model.FILE).is_file():
+        detail = "not trained; run: warden host collect, then warden host train"
+        return CheckResult("host_model", "warn", detail)
+    try:
+        event_model.load(folder)
+    except event_model.EventModelError as exc:
+        return CheckResult("host_model", "fail", f"{exc}; run: warden host train")
+    return CheckResult("host_model", "ok", "trained, matches its SHA-256")
 
 
 def fetch_model_ids(provider: str, key: SecretStr | None, client: httpx.Client) -> list[str]:

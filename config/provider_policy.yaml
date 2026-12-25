@@ -23,6 +23,7 @@ stages:
   triage_judge: [ollama]
   # The web team (ARCHITECTURE §17.13). The reader is shown raw untrusted text.
   web_reader: [ollama]
+  host_team_reader: [ollama]
   proposer: [ollama]
   challenger: [ollama]
   judge: [ollama]
