@@ -420,6 +420,19 @@ The chosen rule finds more attacks than ML at about the same number of false ala
 
 ---
 
+### ADR-032 — One field done well on unseen sources: web attacks, and a memory of the site
+**Decision (2026-12-25, user decision: strong in one field rather than average in everything, and no chasing of one data set).** Web requests get their own layer (ARCHITECTURE §17.13), judged only by leaving whole sources out. For every kind of alert, people's answers are remembered per pattern.
+
+**Why not a bigger or better trained model.** On new recordings ML fell from 80-85% to 35-77% (`reports/final/new_data/analysis.md`). Published work shows the same: detectors that learn letters of known attacks lose most of their skill on a family they have not seen, while general attack patterns keep it. So ML now gets general knowledge as input, the patterns of the **OWASP Core Rule Set** (commit in `config/web_signals.json`, Apache License 2.0), as features and never as verdicts, and looks at single values instead of whole requests.
+
+**Why two readers.** ML and a language model fail on different requests. Where they agree they are right far more often than either alone; where they differ a second, slower look decided correctly in 83 of 115 cases on sources left out. A long "thinking" mode took 30 to 90 seconds and often gave no answer; one written sentence before the verdict is enough.
+
+**Why `qwen3.5:9b` for these roles.** The 4B model called 67% of harmless requests attacks. The 9B model fits an 8 GB graphics card and takes about 1.3 seconds per reading. All other roles keep the 4B model.
+
+**Why a site memory.** Some harmless alerts are only harmless at one place. No general model can know that, and training on one company's habits is what made the first models fail elsewhere. The memory is code, holds hashes only, and is written by people alone.
+
+**Rejected:** ML trained on whole requests (worse on sources left out), CRS as a judge (too many false alarms), CSIC 2010 "anomalous" requests as attacks (mostly typing errors).
+
 ## 4. Key external data sources
 
 | Source | Access | Version to pin |

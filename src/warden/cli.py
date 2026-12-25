@@ -1730,13 +1730,13 @@ def shadow_learn(
     run: str = typer.Option(..., "--run", help="Run id printed by shadow run."),
     sheet: Path = typer.Option(..., "--sheet", help="The filled review sheet."),  # noqa: B008
 ) -> None:
-    """Remember a person's answers on web alerts, so that recurring ones are known next time."""
+    """Remember a person's answers, so that recurring harmless alerts are known next time."""
     try:
         kept, others = learn_shadow(run, sheet)
     except ShadowError as exc:
         typer.echo(f"shadow learn: {exc}", err=True)
         raise typer.Exit(code=1) from exc
-    typer.echo(f"kept {kept} answers; {others} rows were unsure or not answered by the web team")
+    typer.echo(f"kept {kept} answers; {others} rows were unsure or cannot be learned")
 
 
 @shadow_app.command("score")

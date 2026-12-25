@@ -619,7 +619,7 @@ def test_with_a_web_model_the_web_team_reads_web_alerts_and_learns_from_people(
     _install_web_model()
     first = _WebModel("attack")
     report = run_shadow(web_logs, agents=True, invoke=first)
-    read = {i: found for i, found in report.guesses.items() if found.pattern is not None}
+    read = {i: found for i, found in report.guesses.items() if "worst value" in found.why}
     assert read
     assert "WebAnswers" in first.asked
     assert all(found.guess == "attack" for found in read.values())
@@ -629,7 +629,8 @@ def test_with_a_web_model_the_web_team_reads_web_alerts_and_learns_from_people(
     # A person says twice that this is harmless here: it is known from then on.
     sheet = _filled(report.sheet_path, tmp_path / "a.csv", ["benign"] * len(report.sampled_ids))
     kept, others = learn_shadow(report.run_id, sheet)
-    assert (kept, kept + others) == (len(read), len(report.sampled_ids))
+    assert kept >= len(read)
+    assert kept + others == len(report.sampled_ids)
     with pytest.raises(ShadowError, match="kept before"):
         learn_shadow(report.run_id, sheet)
     again = run_shadow(web_logs, agents=True, invoke=first)
@@ -640,8 +641,29 @@ def test_with_a_web_model_the_web_team_reads_web_alerts_and_learns_from_people(
     first.asked.clear()
     last = run_shadow(web_logs, agents=True, invoke=first)
     known = [found for found in last.guesses.values() if found.pattern is not None]
-    assert "WebAnswers" not in first.asked
+    assert first.asked == []
     assert all(found.guess == "benign" and "answered this pattern" in found.why for found in known)
+
+
+def test_answers_on_any_alert_are_learned_but_never_on_password_guessing(
+    tmp_data_dir: Path, tmp_path: Path, web_logs: Path
+) -> None:
+    _solved_cases(tmp_data_dir)  # no web model here: the triage team reads everything
+    model = _Model("attack")
+    for name in ("a.csv", "b.csv"):
+        report = run_shadow(web_logs, agents=True, invoke=model)
+        sheet = _filled(report.sheet_path, tmp_path / name, ["benign"] * len(report.sampled_ids))
+        kept, others = learn_shadow(report.run_id, sheet)
+        assert kept
+        assert others
+    model.asked.clear()
+    last = run_shadow(web_logs, agents=True, invoke=model)
+    assert model.asked == []
+    counted = [found for found in last.guesses.values() if "password guessing" in found.why]
+    assert counted
+    assert all(found.guess == "attack" and found.pattern is None for found in counted)
+    rest = [found for found in last.guesses.values() if found not in counted]
+    assert all(found.guess == "benign" and "answered this pattern" in found.why for found in rest)
 
 
 def test_a_damaged_web_model_stops_before_any_log_is_read(

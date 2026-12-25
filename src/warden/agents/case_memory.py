@@ -8,12 +8,15 @@ data they tell an attack recording from a normal computer, which is no property 
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from collections import Counter
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from warden.facts.build import flatten
+from warden.models.alerts import Alert
 from warden.models.facts import AlertFacts
 from warden.models.triage import SimilarCase, SolvedCase, fact_word
 
@@ -36,6 +39,13 @@ def case_facts(facts: AlertFacts) -> tuple[str, ...]:
             }
         )
     )
+
+
+def alert_pattern(alert: Alert, facts: AlertFacts) -> str:
+    """The key under which people's answers on such alerts are kept (§17.13): the rule and every
+    fact two alerts are compared by. A hash, so it shows no log text."""
+    text = json.dumps(["alert", alert.rule_id, *case_facts(facts)], ensure_ascii=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
 
 
 def _words(family: str, facts: Iterable[str]) -> frozenset[str]:
