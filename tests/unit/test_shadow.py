@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from test_bench_train import _real_alerts, _train, _train_portable, _windows
 from typer.testing import CliRunner
 
+from warden.agents import web_team
 from warden.agents.case_memory import save_cases
 from warden.cli import app
 from warden.detection.risk_score import RiskConfigError, load_weights
@@ -609,10 +610,12 @@ class _WebModel(_Model):
 
 
 def test_with_a_web_model_the_web_team_reads_web_alerts_and_learns_from_people(
-    tmp_data_dir: Path, tmp_path: Path, web_logs: Path
+    tmp_data_dir: Path, tmp_path: Path, web_logs: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _solved_cases(tmp_data_dir)
     _install_web_model()
+    monkeypatch.setattr(web_team, "SURE_ATTACK", 99.0)  # the reader is asked about every request
+    monkeypatch.setattr(web_team, "SURE_HARMLESS", -99.0)
     first = _WebModel("attack")
     report = run_shadow(web_logs, agents=True, invoke=first)
     read = {i: found for i, found in report.guesses.items() if "worst value" in found.why}
