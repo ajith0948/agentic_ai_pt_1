@@ -59,6 +59,7 @@ class ShadowReport(BaseModel):
     alerts_by_level: dict[str, int]
     sampled_by_level: dict[str, int]
     sampled_ids: list[str]  # the alert ids in the review sheet, in sheet order
+    web_raised: list[str] = Field(default_factory=list)  # those of them the web layer raised
     rule_errors: list[str]  # rules that could not run, so their silence means nothing
     notes: list[str]
     ml: dict[str, ShadowML] = Field(default_factory=dict)  # alert id; absent: not scored

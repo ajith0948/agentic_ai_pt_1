@@ -568,3 +568,25 @@ data/                                     # (gen) all git-ignored
 2. **Archives stay where they are.** Extraction goes to `<suite root>/extracted/`. Do not delete an archive unless the task says so; they are large to fetch again.
 3. **Disk.** D: had 18 GB free on 2026-11-11 after the downloads. Extract only the configured members. The two AIT archives may be deleted after `ait_rm` and `ait_santos` are frozen (their SHA-256 pins allow a re-download).
 4. **No model id in Python, no prompt inline** (CLAUDE.md rule 5) applies to every file above.
+
+## §C Files added after the frozen test (2026-12-25)
+
+```
+config/web_signals.json                   # attack patterns (OWASP rule set and nine own signs), made by scripts/build_web_signals.py
+config/web_hard_signs.json                # which of them real visitors almost never trigger, made by `warden web signs`
+config/web_sources.yaml                   # pinned downloads the web model learns from
+prompts/web_reader.md                     # the quarantined reader of web requests
+src/warden/
+├── web/values.py                         # split a request into its values and decode them
+├── web/signals.py                        # patterns and shape of one value
+├── web/hard_signs.py                     # patterns whose hit stands whatever a model says
+├── web/value_model.py                    # the ML model: train, score, save, load
+├── web/site_memory.py                    # people's answers per recurring pattern
+├── web/installed.py                      # where these parts are
+├── agents/web_team.py                    # memory, hard signs, ML and reader together
+├── agents/triage_team.py, case_memory.py # the agents that always answer (ARCHITECTURE §17.11)
+├── detection/web_detector.py             # alerts for web attacks that no rule knows
+├── models/web_*.py                       # contracts of the web layer
+└── eval/web_sources.py, web_sealed.py, web_general.py   # learning sources, sealed sources, training and the tests
+reports/final/new_data/, reports/final/general/          # plans, freezes and results of the tests on unseen data
+```

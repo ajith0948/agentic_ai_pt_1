@@ -29,10 +29,11 @@ from warden.agents import web_team
 from warden.agents.case_memory import CaseMemory, CaseMemoryError, alert_pattern
 from warden.agents.triage_team import counts_name_hostile_act, explain, triage_alert
 from warden.datasets import sha256_of
-from warden.detection.alert_builder import run_detection
+from warden.detection.alert_builder import build_alerts, run_detection
 from warden.detection.families import load_families
 from warden.detection.risk_score import load_weights, neighbours_of, score_alert
 from warden.detection.sigma_runner import load_rules
+from warden.detection.web_detector import RULE_PREFIX, web_hits
 from warden.eval.bench_v2.agent_runs import AgentRunError
 from warden.eval.bench_v2.context import BenchIsolationError
 from warden.eval.bench_v2.triage_runs import (
@@ -665,11 +666,17 @@ def run_shadow(
             load_rules(paths.config / "sigma"),
             families=load_families(paths.config / "alert_families.yaml"),
         )
-        store.store_alerts(detection.alerts)
-        picked = stratified_sample(detection.alerts, sample=sample, seed=seed)
+        alerts = list(detection.alerts)
+        if web is not None:
+            raised = {event_id for alert in alerts for event_id in alert.trigger_event_ids}
+            hits = web_hits(web, store.events_from(("apache", "json")), alerted=raised)
+            alerts += build_alerts(store, hits)
+            alerts.sort(key=lambda alert: (alert.first_seen, alert.rule_id, alert.host))
+        store.store_alerts(alerts)
+        picked = stratified_sample(alerts, sample=sample, seed=seed)
         sheet = run_dir / SHEET_NAME
-        found = assess(picked, detection.alerts, store, weights, model_roots)
-        _write_sheet(sheet, picked, _risks(picked, detection.alerts, weights), store, found)
+        found = assess(picked, alerts, store, weights, model_roots)
+        _write_sheet(sheet, picked, _risks(picked, alerts, weights), store, found)
 
         guesses: dict[str, ShadowGuess] = {}
         if memory is not None:
@@ -692,10 +699,11 @@ def run_shadow(
             sample=sample,
             files=files,
             events=events,
-            alerts=len(detection.alerts),
-            alerts_by_level=dict(Counter(a.rule_level for a in detection.alerts)),
+            alerts=len(alerts),
+            alerts_by_level=dict(Counter(a.rule_level for a in alerts)),
             sampled_by_level=dict(Counter(a.rule_level for a in picked)),
             sampled_ids=[a.alert_id for a in picked],
+            web_raised=[a.alert_id for a in picked if a.rule_id.startswith(RULE_PREFIX)],
             rule_errors=rule_errors,
             notes=[*_notes(files, events, rule_errors, agents=agents), *notes, *found.notes],
             ml=found.ml,
@@ -771,12 +779,14 @@ def score_shadow(run_id: str, sheet_a: Path, sheet_b: Path) -> ShadowScore:
             reason = str(exc)
 
     # A rule alert claims "attack", so the rules are right when the reviewers agree on attack.
-    correct = agreed.count("attack")
+    # Alerts that the web layer raised itself say nothing about the rules.
+    ruled = [a[i] for i in compared if a[i] == b[i] and i not in report.web_raised]
+    correct = ruled.count("attack")
     rules = MethodAccuracy(
         method="rules",
-        n=len(agreed),
+        n=len(ruled),
         correct=correct,
-        accuracy=correct / len(agreed) if agreed else None,
+        accuracy=correct / len(ruled) if ruled else None,
     )
     accuracy = [rules]
     if report.ml:

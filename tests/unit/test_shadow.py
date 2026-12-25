@@ -41,6 +41,7 @@ from warden.models.web_reading import WebAnswers
 from warden.models.web_request import WebRequest
 from warden.paths import get_paths
 from warden.web import value_model
+from warden.web.hard_signs import HardSigns
 from warden.web.installed import model_dir, signal_set
 
 SECRET = "zz-raw-marker"
@@ -616,6 +617,8 @@ def test_with_a_web_model_the_web_team_reads_web_alerts_and_learns_from_people(
     _install_web_model()
     monkeypatch.setattr(web_team, "SURE_ATTACK", 99.0)  # the reader is asked about every request
     monkeypatch.setattr(web_team, "SURE_HARMLESS", -99.0)
+    none = HardSigns(real_requests=1, real_sites=1, unusual_methods_seen=0, signs=())
+    monkeypatch.setattr("warden.eval.shadow.hard_signs", lambda: none)
     first = _WebModel("attack")
     report = run_shadow(web_logs, agents=True, invoke=first)
     read = {i: found for i, found in report.guesses.items() if "worst value" in found.why}

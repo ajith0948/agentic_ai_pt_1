@@ -324,6 +324,20 @@ class EventStore:
                 found.extend(_normalized(row) for row in rows)
         return sorted(found, key=lambda event: (event.ts, event.event_id))
 
+    def events_from(self, sources: Sequence[str]) -> Iterator[NormalizedEvent]:
+        """Every full event of these sources, read one batch at a time so that a large store does
+        not have to fit in memory. The order is that of the store."""
+        marks = ", ".join("?" for _ in sources)
+        with self.connect() as db:
+            rows = db.execute(
+                "SELECT event_id, source, source_file, source_sha256, ts, host, channel,"
+                " event_code, raw, raw_sha256, fields_json FROM events"
+                f" WHERE source IN ({marks})",
+                tuple(sources),
+            )
+            while batch := rows.fetchmany(_LOOKUP_CHUNK):
+                yield from map(_normalized, batch)
+
     def get_alert(self, alert_id: str) -> Alert | None:
         with self.connect() as db:
             row = db.execute(

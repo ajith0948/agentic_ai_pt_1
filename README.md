@@ -10,7 +10,7 @@ WARDEN is a hybrid system that investigates Security Operations Center (SOC) ale
 | **Codename** | WARDEN (see [Naming note](#11-naming-note)) |
 | **Course** | Professional Training I — Dept. of CSE, Sathyabama Institute of Science and Technology |
 | **Language / core stack** | Python 3.12 · LangGraph · Model Context Protocol (MCP) · **local models only, through Ollama** · scikit-learn · Qdrant (embedded) · SQLite · Streamlit |
-| **Status (2026-12-24)** | v2 is built and **measured once on held-back test data**. On 1,672 real SOC alerts of unseen types the ML layer scores **F1 0.862** [0.615, 0.983]. The agents are right when they answer but answer only about 40% of alerts, and combining the layers brought no gain over ML alone. Full account: [analysis.md](reports/final/bench_v2/analysis.md). |
+| **Status (2026-12-25)** | Strongest field: **attacks in web requests**, 91.7% and 98.3% right on two sources it had never seen ([§4](#4-where-the-project-stands-today)). Before that, v2 was **measured once on held-back test data**. On 1,672 real SOC alerts of unseen types the ML layer scores **F1 0.862** [0.615, 0.983]. The agents are right when they answer but answer only about 40% of alerts, and combining the layers brought no gain over ML alone. Full account: [analysis.md](reports/final/bench_v2/analysis.md). |
 
 ---
 
@@ -79,6 +79,26 @@ One more behaviour: **an injection attempt is itself evidence.** If WARDEN finds
 All five layers are built. In the fitted fusion the ML score decides almost alone (§4). Full detail: [ARCHITECTURE.md](ARCHITECTURE.md) (§17 for v2).
 
 ## 4. Where the project stands today
+
+### 4.1 Web attacks: the strong field
+
+Scores on familiar data say little about new data: on recordings from elsewhere the combined result fell from 84-90% to 66-80% ([analysis](reports/final/new_data/analysis.md)). So one field, attacks in web requests, was rebuilt and is judged only on sources it never learned from. Each test was run once, with a design frozen before its sources were opened. Right out of **all** requests:
+
+| Test (2026-12-25) | ML | Agent | **Combined** | Worst source |
+|---|---|---|---|---|
+| 1, four sources | 74.2% | 83.2% | **80.3%** | 76.0% |
+| 2, three sources, after a redesign | 68.8% | 66.2% | **67.1%** | 40.7% |
+| 3, two sources, after learning from the first seven | 87.5% | 94.2% | **95.0%** | 91.7% |
+
+- **Expect 80% to 95% on a new site.** The third design was not tested on the hard sources of test 2, because it has learned from them. With each opened source left out in turn it reaches 81.3%.
+- Requests of real people on 103 web sites never used before: 1 false alarm in 150.
+- **Weak:** probes for hidden files (15 of 45 found), attacks that look like ordinary use (forged payments, cache tricks), and SR-BH, where also many labels are wrong.
+- A third source of test 3 turned out to be a renamed copy of data we learn from. It is reported but does not count.
+- Details, mistakes included: [results](reports/final/general/results.md), [results_2](reports/final/general/results_2.md), [results_3](reports/final/general/results_3.md).
+
+How a request is judged: people's earlier answers on this site, then **rules** that real visitors almost never trigger, then **ML** if it is sure, and a local **language model** for the rest. It raises its own alerts, so an attack that no rule knows is still seen. All other alerts (Windows, servers) are helped by the same **site memory**: in a simulation 300 answers by people lift Windows from 66% to 81% and servers from 67% to 81%.
+
+### 4.2 The earlier tests: real SOC alerts and Windows
 
 Measured on 2026-12-24 on test data that was kept back until then. Every number is explained in [reports/final/bench_v2/analysis.md](reports/final/bench_v2/analysis.md); square brackets are 95% intervals.
 

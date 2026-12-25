@@ -146,10 +146,14 @@ class WebLayer:
 
 
 def worst_request(layer: WebLayer, events: Sequence[NormalizedEvent]) -> WebRequest | None:
-    """The request of an alert that ML finds most suspicious, or None when no event holds one."""
+    """The request of an alert to judge, or None when no event holds one: one with a hard sign, or
+    else the one that ML finds most suspicious."""
     requests = list(dict.fromkeys(r for event in events if (r := request_of(event)) is not None))
     if len(requests) < 2:
         return requests[0] if requests else None
+    for request in requests:
+        if hard_sign(layer.signs, layer.signals, request) is not None:
+            return request
     return max(requests, key=lambda request: layer.model.score(layer.signals, request).score)
 
 
