@@ -2598,3 +2598,12 @@ solved similar alerts (code) ─────────────────
 **Best guess** (`combined`, `eval/bench_v2/triage_runs.py`): "attack" if `ml` says so, or if the team says so **firmly** (`TriageDecision.firm`, stored as `MethodResult.firm`), else "benign". A team "attack" on a web request is firm when the reader named a hostile act and the judge says attack too; on any other event, or when the counts decided, it always is. Where `ml` has no answer the team's answer counts. If the team gave no answer, only an attack found by `ml` is an answer. The rule was chosen on `dev` (ADR-031). Stored `triage` answers without `firm` are refused.
 
 `src/warden/models/triage.py` holds `HostAnswers`, `HostReading`, `SolvedCase`, `SimilarCase`, `TriageVerdict` and `TriageDecision`. A `SolvedCase` fact must be in the closed vocabulary of §17.3.
+
+### 17.12 Test on new recordings (`eval/new_data.py`, `models/new_data.py`)
+
+`warden newdata build|run --suite windows_new|server_new|web_new` measures the unchanged system on public recordings the project had not used. The plan, written before any answer, is `reports/final/new_data/PLAN.md`. All output goes to `data/shadow/new_data/` (git-ignored).
+
+- **`build`** uses no model. It loads each part into its own event store, raises alerts with the normal rules (web: one alert per request, through the `real_alerts` adapter) and writes `alerts.jsonl` with the label, the recording and the group. On Windows every recording gets its own store host, so nothing links two recordings. `is_sealed` names the half of the material that is never opened.
+- **`run`** takes a seeded sample (`pick`: caps per label, group and recording) and answers it with the shadow run's own functions (`shadow.assess`, `shadow.guess_alerts`, §17.9), so ML, the triage team and the best guess (§17.11) are what a user gets. Finished chunks stay in `results.jsonl`; a restart goes on from there.
+- **`score`** counts right answers out of all alerts per method; no answer is wrong, and intervals resample whole groups.
+- **Trust.** Labels, file names and site names are untrusted, stay in the result files and reach no model. Archive members are written under a number, never under their own name.
