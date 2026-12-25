@@ -169,6 +169,25 @@ SEALED: Mapping[str, Callable[[], Iterator[LabelledRequest]]] = {
 }
 
 
+OPENED = ("blazehttp", "modsecwp", "popovic", "wafworth", "popovic_rewritten")
+_OPENED_CAP = 2500
+
+
+def opened() -> list[LabelledRequest]:
+    """The sources of the first test. They were opened by it, so later rounds learn from them. The
+    rewritten attacks count as one source with the ones they come from."""
+    found = []
+    for name in OPENED:
+        rows = [row for row in fresh(SEALED[name](), set()) if row.source == name]
+        for label in ("attack", "benign"):
+            own = [row for row in rows if row.label == label]
+            found += _spread(own, _OPENED_CAP, f"{SEED}/{label}")
+    return [
+        row.model_copy(update={"source": "popovic"}) if row.source == "popovic_rewritten" else row
+        for row in found
+    ]
+
+
 def key(request: WebRequest) -> tuple[str, str]:
     return request.url, request.body
 

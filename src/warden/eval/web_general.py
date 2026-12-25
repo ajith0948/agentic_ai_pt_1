@@ -32,7 +32,7 @@ from warden.web.installed import model_dir, signal_set
 from warden.web.signals import SignalSet
 
 CHUNK = 10
-_ROWS = "learning.jsonl"
+_ROWS = "learning_2.jsonl"  # the first round learned from six sources (learning.jsonl)
 
 
 class WebGeneralError(RuntimeError):
@@ -54,6 +54,7 @@ def learning_rows() -> list[LabelledRequest]:
     path = root() / _ROWS
     if not path.is_file():
         rows = [row for read in web_sources.LEARNING.values() for row in read()]
+        rows += web_sealed.opened()
         partial = path.with_suffix(".partial")
         _write(partial, rows, append=False)
         partial.replace(path)
