@@ -33,3 +33,12 @@ CSIC "anomalous" requests are mostly typing errors in parameter names, not attac
 
 - Some sealed payload lists share ancestors with the learning lists (SecLists and others). Overlap after removing copies is reported.
 - The sealed ModSecurity log of the first test is not a main source: its labels come from the same rule set that ML now uses as knowledge.
+
+## Added after the freeze, before any answer (2026-12-25)
+
+The frozen design is in `freeze.json`. Only then was the format of the sealed files read, which settled these points:
+
+- The **main sources** are BlazeHTTP, ModSec-WP, Popović and wafworth. The other two hold one label only, so they are reported beside the mean, not
+  in it: the attacks of Popović rewritten by language models (attacks found) and the sealed open-appsec sites (false alarms on real people's requests).
+- wafworth has 108 different harmless requests; all are taken. A test that expects "block" is an attack.
+- ModSec-WP writes one line per rule hit; a request is taken once.
