@@ -19,7 +19,7 @@ from itertools import batched
 from pathlib import Path
 
 from warden.agents.web_team import decide, explain
-from warden.eval import web_sources
+from warden.eval import web_sealed, web_sources
 from warden.eval.bench_v2.triage_runs import local_models
 from warden.llm.budget import Budget
 from warden.llm.cassette import Cassette
@@ -266,3 +266,46 @@ def summary(rows: Sequence[WebResult]) -> Iterator[str]:
                 f"  no answer {sum(answer(r) is None for r in own)}"
             )
         yield f"{name:9}mean of sources {sum(shares) / len(shares):.1%}, worst {min(shares):.1%}"
+
+
+def final_samples() -> dict[str, list[LabelledRequest]]:
+    """The sealed samples, drawn once and kept. Refused when the design changed since the freeze."""
+    check_freeze()
+    folder = root() / "final" / "samples"
+    if not folder.is_dir():
+        known = {web_sealed.key(row.request) for row in learning_rows()}
+        drawn: dict[str, list[LabelledRequest]] = {}
+        for source, read in web_sealed.SEALED.items():
+            rows = web_sealed.fresh(read(), known)
+            brute = [row for row in rows if row.source.endswith("_bruteforce")]
+            drawn[source] = web_sealed.draw([row for row in rows if row.source == source])
+            if brute:
+                sample = web_sealed.draw(brute)[: web_sealed.SMALL]
+                drawn[sample[0].source] = sample
+        partial = folder.with_name("samples.partial")
+        for source, rows in drawn.items():
+            _write(partial / f"{source}.jsonl", rows, append=False)
+        partial.replace(folder)
+    found = {}
+    for path in sorted(folder.glob("*.jsonl")):
+        with path.open(encoding="utf-8") as handle:
+            found[path.stem] = [LabelledRequest.model_validate_json(line) for line in handle]
+    return found
+
+
+def final_test() -> list[WebResult]:
+    """The frozen web team on every sealed source."""
+    signals = signal_set()
+    found = []
+    for source, rows in final_samples().items():
+        path = root() / "final" / "answers" / f"{source}.jsonl"
+        answer_all(path, rows, signals, lambda: vm.load(model_dir()))
+        found += results(path)
+    return found
+
+
+def final_summary(rows: Sequence[WebResult]) -> Iterator[str]:
+    """The main sources with their mean, then the ones that hold one label only."""
+    yield from summary([row for row in rows if row.source in web_sealed.MAIN])
+    rest = [row for row in rows if row.source not in web_sealed.MAIN]
+    yield from (line for line in summary(rest) if "mean of sources" not in line)

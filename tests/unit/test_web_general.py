@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from warden.eval import web_general as wg
+from warden.eval import web_sealed as sealed
 from warden.eval import web_sources as ws
 from warden.llm.router import NeedsHuman
 from warden.models.bench_v2 import BinaryLabel
@@ -119,3 +120,31 @@ def test_a_change_after_the_freeze_stops_the_test(
     part.write_bytes(b"one\nthree")
     with pytest.raises(wg.WebGeneralError, match=r"prompt\.md"):
         wg.check_freeze()
+
+
+def test_a_sheet_is_read_across_chunk_borders() -> None:
+    cell = '<c r="{}" t="inlineStr"><is><t>{}</t></is></c>'
+    head = '<row r="1">' + cell.format("A1", "id") + cell.format("B1", "body") + "</row>"
+    row = '<row r="2">' + cell.format("A2", "7") + cell.format("B2", "a&lt;b&amp;c") + "</row>"
+    empty = '<row r="3"><c r="A3" t="inlineStr"><is><t>8</t></is></c><c r="B3"/></row>'
+    data = f"<sheetData>{head}{row}{empty}</sheetData>".encode()
+    for size in (1, 7, 1000):
+        chunks = [data[i : i + size] for i in range(0, len(data), size)]
+        assert list(sealed.sheet_rows(chunks)) == [
+            {"id": "7", "body": "a<b&c"},
+            {"id": "8", "body": ""},
+        ]
+
+
+def test_the_final_sample_leaves_out_known_requests_and_takes_half_odd_ones() -> None:
+    rows = [_row(i, "benign", f"g{i % 9}") for i in range(400)]
+    for i in range(400, 800):
+        request = WebRequest(method="GET", url=f"/{i}?q=select+a+from+b+where+c")
+        rows.append(LabelledRequest(source="s", group="odd", label="benign", request=request))
+    rows += [_row(i, "attack", f"a{i % 5}") for i in range(800, 1200)]
+    kept = sealed.fresh([*rows, *rows], {sealed.key(rows[0].request)})
+    assert len(kept) == len(rows) - 1
+    chosen = sealed.draw(kept)
+    assert Counter(row.label for row in chosen) == {"attack": 150, "benign": 150}
+    assert sum(row.group == "odd" for row in chosen) == 75
+    assert chosen == sealed.draw(kept)

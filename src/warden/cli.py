@@ -1660,6 +1660,17 @@ def web_train() -> None:
     typer.echo(f"trained {web_general.train_final().version}")
 
 
+@web_app.command("final")
+def web_final() -> None:
+    """Answer the sealed sources with the frozen design and count."""
+    try:
+        for line in web_general.final_summary(web_general.final_test()):
+            typer.echo(line)
+    except web_general.WebGeneralError as exc:
+        typer.echo(f"web final: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
 @web_app.command("freeze")
 def web_freeze() -> None:
     """Hash the model, prompts, patterns and code before the sealed sources are opened."""

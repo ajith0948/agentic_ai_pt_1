@@ -76,7 +76,7 @@ def raw_request(text: str) -> WebRequest | None:
     return make_request(words[0], url, header_lines(headers), body.strip("\n"))
 
 
-def _archive(folder: str) -> zipfile.ZipFile:
+def open_archive(folder: str) -> zipfile.ZipFile:
     found = sorted((raw_root() / folder).glob("*.zip"))
     if len(found) != 1:
         raise SourceError(f"{folder}: one archive expected")
@@ -152,7 +152,7 @@ def _github() -> Iterator[LabelledRequest]:
 
 def _csic() -> Iterator[LabelledRequest]:
     """Ordinary traffic only: most "anomalous" requests are typing errors, not attacks."""
-    with _archive("csic2010") as archive:
+    with open_archive("csic2010") as archive:
         name = "OriginalDataSets/csic_2010/normalTrafficTraining.txt"
         text = _member(archive, name).decode("latin1")
     found = [r for part in _RAW_REQUEST.split(text) if (r := raw_request(part)) is not None]
@@ -164,7 +164,7 @@ def _csic() -> Iterator[LabelledRequest]:
 
 def _ecml() -> Iterator[LabelledRequest]:
     by_label: dict[BinaryLabel, list[LabelledRequest]] = {"attack": [], "benign": []}
-    with _archive("csic2010") as archive:
+    with open_archive("csic2010") as archive:
         for part in ("train", "test"):
             name = f"OriginalDataSets/ecml_pkdd/dataset_ecml_pkdd_train_test/xml_{part}.txt"
             text = _member(archive, name).decode("latin1").replace("\r", "")
@@ -194,7 +194,7 @@ def _query(values: Mapping[str, Any]) -> str:
 def _vulnapps() -> Iterator[LabelledRequest]:
     """Probes and ordinary requests sent to twelve deliberately weak applications."""
     seen = set()
-    with _archive("wapred") as archive:
+    with open_archive("wapred") as archive:
         for member in archive.namelist():
             if "data/raw" not in member or not member.endswith(".jsonl"):
                 continue
@@ -243,12 +243,12 @@ def _payloads() -> Iterator[LabelledRequest]:
     """HttpParamsDataset and the GoTestWAF test cases."""
     rng = random.Random(SEED)  # noqa: S311
     lists: dict[tuple[str, BinaryLabel], list[str]] = defaultdict(list)
-    with _archive("httpparams") as archive:
+    with open_archive("httpparams") as archive:
         text = _member(archive, "payload_full.csv").decode("utf-8", "replace")
     for row in csv.DictReader(io.StringIO(text)):
         label: BinaryLabel = "benign" if row["label"] == "norm" else "attack"
         lists[f"params/{row['attack_type']}", label].append(row["payload"])
-    with _archive("gotestwaf") as archive:
+    with open_archive("gotestwaf") as archive:
         for member in archive.namelist():
             # The large files repeat the small ones behind padding.
             if "/testcases/" not in member or re.search(r"\d{2,3}kb|/$", member):
