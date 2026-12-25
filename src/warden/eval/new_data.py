@@ -22,6 +22,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import replace
 from functools import partial
+from itertools import batched, repeat
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_plus, urlsplit
@@ -66,7 +67,8 @@ _ODD = re.compile(
 _CRS_ID = re.compile(r'\[id "(\d+)"\]')
 _AUDIT_PART = re.compile(r"(?ms)^--[0-9a-f]+-([A-Z])--\n(.*?)(?=^--[0-9a-f]+-[A-Z]--|\Z)")
 _CRS_TOTALS = ("949", "959", "980")  # rules that only add up the others
-_WORKERS = 6
+_WORKERS = 4
+_BATCH = 5000
 
 
 class NewDataError(RuntimeError):
@@ -115,8 +117,8 @@ def ecs_to_xml(row: dict[str, Any]) -> str | None:
     )
 
 
-def _office_records(path: Path, name: str, channels: frozenset[str]) -> list[RawRecord]:
-    records = []
+def _office_records(path: Path, name: str, channels: frozenset[str]) -> Iterator[RawRecord]:
+    """One line at a time: the largest of these files does not fit in memory as records."""
     with path.open(encoding="utf-8", errors="replace") as handle:
         for index, line in enumerate(handle):
             try:
@@ -125,10 +127,9 @@ def _office_records(path: Path, name: str, channels: frozenset[str]) -> list[Raw
                     continue
                 text = ecs_to_xml(row)
                 if text is not None:
-                    records.append(record_from_xml(index, text, name))
+                    yield record_from_xml(index, text, name)
             except (ValueError, KeyError, TypeError, AttributeError, SyntaxError):
                 continue
-    return records
 
 
 def _evtx_records(path: Path, name: str, channels: frozenset[str]) -> list[RawRecord]:
@@ -191,18 +192,28 @@ def _windows(part: str, files: list[tuple[Path, str]], label: BinaryLabel) -> li
     channels = rule_channels(load_rules(paths.config / "sigma"))
     provenance = load_provenance(paths.config / "field_provenance.yaml")
     store = EventStore(paths.warden_db)
-    read: Callable[..., list[RawRecord]] = _evtx_records if label == "attack" else _office_records
     recording: dict[str, str] = {}
-    with ProcessPoolExecutor(_WORKERS) as pool:
-        names = [f"{part}-{i:05d}" for i in range(len(files))]
-        numbers = {rec: n for n, rec in enumerate(dict.fromkeys(rec for _, rec in files))}
-        jobs = pool.map(read, [p for p, _ in files], names, [channels] * len(files))
-        for name, (_, rec), records in zip(names, files, jobs, strict=True):
-            recording[name] = rec
-            hosted = [replace(r, host=f"{r.host}-{numbers[rec]}") for r in records]
+    numbers = {rec: n for n, rec in enumerate(dict.fromkeys(rec for _, rec in files))}
+    names = [f"{part}-{i:05d}" for i in range(len(files))]
+
+    def store_all(name: str, rec: str, records: Iterable[RawRecord]) -> None:
+        recording[name] = rec
+        for batch in batched(records, _BATCH):
+            hosted = [replace(r, host=f"{r.host}-{numbers[rec]}") for r in batch]
             store.insert_events(
                 normalise_records(hosted, config=provenance, source_sha256={name: "0" * 64})
             )
+
+    if label == "benign":
+        for name, (path, rec) in zip(names, files, strict=True):
+            store_all(name, rec, _office_records(path, name, channels))
+    else:
+        with ProcessPoolExecutor(_WORKERS) as pool:
+            jobs = pool.map(
+                _evtx_records, [p for p, _ in files], names, repeat(channels), chunksize=16
+            )
+            for name, (_, rec), records in zip(names, files, jobs, strict=True):
+                store_all(name, rec, records)
     found = []
     for alert in _alerts(store):
         [first, *_] = store.normalized_events(alert.trigger_event_ids[:1])
