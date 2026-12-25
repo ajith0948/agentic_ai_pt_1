@@ -416,7 +416,7 @@ The chosen rule finds more attacks than ML at about the same number of false ala
 
 **Rejected.** Learned weights on the reader's words: on the full `dev` sample the team got worse (81% against 84%), and the weights described how this one dataset was labelled. Fine-tuning the 4B model: it needs new packages and hours on 8 GB of VRAM, and the examples in the prompt already gave the gain. A larger local model: slower and not better in the test. Using the reader's own web verdict: no better than chance on 500 `dev` alerts. Comparing the `context` facts: they recognise the recording, not the attack.
 
-**Honest limits.** The `windows` choices rest on 75 `dev` alerts, and the test splits had been seen by the time this was built. Only new recordings can prove the numbers.
+**Honest limits.** The `windows` choices rest on 75 `dev` alerts, and the test splits had been seen by the time this was built. Only new recordings can prove the numbers. The local model does not repeat itself exactly: a second run on `windows` `dev` gave 29 of 30 attacks and 4 of 45 false alarms. On the test alerts the combination was right on 89.8% on `windows`, better than ML and than the agents, and on 83.6% on `real_alerts`, slightly below ML; the rule was not changed because of that (`reports/final/after_freeze/analysis.md`).
 
 ---
 

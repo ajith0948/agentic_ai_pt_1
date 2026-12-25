@@ -82,6 +82,20 @@ All five layers are built. In the fitted fusion the ML score decides almost alon
 
 Measured on 2026-12-24 on test data that was kept back until then. Every number is explained in [reports/final/bench_v2/analysis.md](reports/final/bench_v2/analysis.md); square brackets are 95% intervals.
 
+**Built after that test (2026-12-25):** new agents that always answer, and a best guess that joins them with ML. Right out of **all** alerts, on the same test alerts:
+
+| | Real SOC alerts (1,672) | Windows (244) |
+|---|---|---|
+| ML (unchanged) | 84.9%, 4 of 789 attacks missed | 80.3%, 43 of 167 missed |
+| Agents, before | 38.5% of its 200 | 25.8% |
+| **Agents, now** | **89.4%**, 32 missed | **80.7%**, 38 missed |
+| Combined, before | 29.5% of its 200 | 54.1% |
+| **Combined, now** | **83.6%**, 3 missed | **89.8%**, 14 missed |
+
+These alerts had been seen by then, so this is **not** an independent proof. On another part of the real alerts (200 of `calibration`) the combination is right on only 71.0%, and on server logs it raises many false alarms. Intervals and weak spots: [reports/final/after_freeze/analysis.md](reports/final/after_freeze/analysis.md). The best guess is for a person: it closes nothing.
+
+The table below describes the frozen system.
+
 | Area | State |
 |---|---|
 | Ingestion, provenance, sentinel, tool broker, citation verifier, gate, approvals, ledger, replay | Built and tested. |
@@ -91,7 +105,7 @@ Measured on 2026-12-24 on test data that was kept back until then. Every number 
 | Combined decision | Built and measured. Real alerts: right on 59 of the 66 it answered (of 200). Windows: 132 of 138 (of 244). It gives almost the same answers as ML alone. |
 | WARDEN-Bench v2 | Five suites built from real or recorded data, frozen before the test. Measured facts in [docs/BENCH_V2_DATA_FINDINGS.md](docs/BENCH_V2_DATA_FINDINGS.md). |
 | Results dashboard (`warden ui`) | Shows the measured results only. |
-| Still open | The two-person review of web server alerts, a shadow run on your own logs, and the decision whether ML may close alerts. |
+| Still open | A test of the new agents on alerts nobody has looked at, more Windows rules, the two-person review of web server alerts, a shadow run on your own logs (`warden shadow run --logs DIR --agents`), and the decision whether ML may close alerts. |
 
 ## 5. Targets
 
@@ -103,7 +117,7 @@ Measured on 2026-12-24 on test data that was kept back until then. Every number 
 |---|---|---|---|---|
 | Rule risk score alone | Balanced accuracy (Windows suite) | ≥ 0.60 | 0.500 | No |
 | ML | F1 on the attack class | ≥ 0.80 | Real alerts 0.862 [0.615, 0.983], Windows 0.838 [0.769, 0.888] | Yes, but both intervals reach below 0.80 |
-| Multi-agent (local model) | F1 on decided alerts, with coverage | ≥ 0.70 at ≥ 70% coverage | Real alerts 0.969 at 41%, Windows 0.813 at 38% | No (coverage) |
+| Multi-agent (local model) | F1 on decided alerts, with coverage | ≥ 0.70 at ≥ 70% coverage | Real alerts 0.969 at 41%, Windows 0.813 at 38% | No (coverage). The new agents answer every alert: F1 0.895 and 0.846, on alerts already seen |
 | Hybrid with deferral | Accuracy on automated decisions | ≥ 0.90 at ≥ 60% automated | Real alerts 0.894 at 33%, Windows 0.957 at 57% | No |
 
 **The headline number** is measured on 1,672 real alerts from production SOCs, of alert types the system never saw in training (§6). Two references on the same alerts: always guessing the usual answer for the attack type gives F1 0.793, calling everything an attack 0.641. The dataset's authors report an average F1 of 0.71 across 16 LLMs on another split. Endpoint accuracy is reported separately on the Windows suite. Real server logs and testbed logs are reported as counts, because their labels cannot support a percentage.
