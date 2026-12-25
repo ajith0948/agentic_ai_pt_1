@@ -76,7 +76,7 @@ def _timestamp(value: str) -> datetime:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
 
 
-def _record(index: int, text: str, source_file: str) -> RawRecord:
+def record_from_xml(index: int, text: str, source_file: str) -> RawRecord:
     raw = text.encode("utf-8")
     # Windows never writes a DTD. Refusing one stops entity expansion before the parser runs.
     if any(marker in text.upper() for marker in _DTD_MARKERS):
@@ -126,7 +126,7 @@ def load_evtx(path: Path) -> LoadResult:
     with Evtx(str(path)) as log:
         for index, record in enumerate(log.records()):
             try:
-                records.append(_record(index, record.xml(), path.name))
+                records.append(record_from_xml(index, record.xml(), path.name))
             except _BAD_RECORD:
                 malformed += 1
     return LoadResult(records=records, malformed=malformed, skipped=0)
@@ -176,7 +176,7 @@ def _parse_chunk(buf: mmap.mmap, offset: int, source_file: str) -> _Chunk:
             index, seen = seen, seen + 1
             reached = record.offset() - offset
             try:
-                records.append(_record(index, record.xml(), source_file))
+                records.append(record_from_xml(index, record.xml(), source_file))
             except _BAD_RECORD:
                 malformed += 1
         # python-evtx stops in silence at damaged bytes. The header says where the last record

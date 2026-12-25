@@ -282,7 +282,7 @@ class _Scorer:
     variant: ModelVariant | None
 
 
-def _model_roots() -> dict[TrainingSuite, Path]:
+def model_roots_of() -> dict[TrainingSuite, Path]:
     """Where the trained models are. Ask before the run switches its data directory."""
     root = get_paths().bench_v2_root.resolve()
     return {"windows": root / "windows", "real_alerts": root / "real_alerts"}
@@ -297,7 +297,7 @@ def _scorer(suite: TrainingSuite, root: Path) -> _Scorer:
     return _Scorer(model, entry.decision_threshold, novel, suite, variant)
 
 
-def _assess(
+def assess(
     picked: Sequence[Alert],
     alerts: Sequence[Alert],
     store: EventStore,
@@ -408,7 +408,7 @@ def _shadow_root() -> Path:
 
 
 @contextmanager
-def _data_dir(run_dir: Path) -> Iterator[None]:
+def data_dir(run_dir: Path) -> Iterator[None]:
     """Point ``WARDEN_DATA_DIR`` at the run directory and restore it on exit, error or not."""
     previous = os.environ.get(_ENV_VAR)
     try:
@@ -446,7 +446,7 @@ def _notes(
     return notes
 
 
-def _guesses(
+def guess_alerts(
     picked: Sequence[Alert],
     store: EventStore,
     ml: Mapping[str, ShadowML],
@@ -535,9 +535,9 @@ def run_shadow(
     run_id = f"{datetime.now(UTC):%Y%m%dT%H%M%SZ}-{secrets.token_hex(3)}"
     run_dir = root / run_id
     run_dir.mkdir(parents=True, exist_ok=False)
-    model_roots = _model_roots()
+    model_roots = model_roots_of()
 
-    with _data_dir(run_dir):
+    with data_dir(run_dir):
         paths = get_paths()
         provenance = load_provenance(paths.config / "field_provenance.yaml")
         weights = load_weights(paths.config / "risk_score.yaml")  # before any log is read
@@ -569,12 +569,12 @@ def run_shadow(
         store.store_alerts(detection.alerts)
         picked = stratified_sample(detection.alerts, sample=sample, seed=seed)
         sheet = run_dir / SHEET_NAME
-        found = _assess(picked, detection.alerts, store, weights, model_roots)
+        found = assess(picked, detection.alerts, store, weights, model_roots)
         _write_sheet(sheet, picked, _risks(picked, detection.alerts, weights), store, found)
 
         guesses: dict[str, ShadowGuess] = {}
         if memory is not None:
-            guesses = _guesses(picked, store, found.ml, memory, models, invoke)
+            guesses = guess_alerts(picked, store, found.ml, memory, models, invoke)
             _write_guesses(run_dir / GUESSES_NAME, picked, found.ml, guesses)
             notes.append(
                 "guesses.csv holds best guesses, not verdicts. Fill the review sheet before you "

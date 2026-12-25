@@ -27,6 +27,7 @@ from warden.detection.families import FamilyError, load_families
 from warden.detection.risk_score import RiskConfigError
 from warden.detection.sigma_runner import RuleError, load_rules
 from warden.doctor import run_live_checks, run_offline_checks
+from warden.eval import new_data
 from warden.eval.bench_builder import (
     DEFAULT_DEV_FRACTION,
     BenchBuilderError,
@@ -165,6 +166,7 @@ from warden.models.alerts import Alert
 from warden.models.bench_v2 import BenchV2Config, BenchV2Manifest, Method, SplitV2, Suite
 from warden.models.config_models import ROLE_NOT_CONFIGURED
 from warden.models.facts import AlertFacts
+from warden.models.new_data import NewSuite
 from warden.models.state import RunConfig
 from warden.paths import WardenPaths, get_paths
 from warden.security.injection_sentinel import inspect_events
@@ -204,6 +206,11 @@ app.add_typer(bench_app, name="bench")
 
 shadow_app = typer.Typer(help="Shadow run over your own logs.", no_args_is_help=True)
 app.add_typer(shadow_app, name="shadow")
+
+new_data_app = typer.Typer(
+    help="Test on recordings the project had never used.", no_args_is_help=True
+)
+app.add_typer(new_data_app, name="newdata")
 
 
 @app.command()
@@ -1591,6 +1598,38 @@ def bench_bakeoff(
 
 def main() -> None:
     app()
+
+
+_NEW_SUITES: dict[str, NewSuite] = {
+    "windows_new": "windows_new",
+    "server_new": "server_new",
+    "web_new": "web_new",
+}
+
+
+@new_data_app.command("build")
+def new_data_build(suite: str = typer.Option(..., "--suite")) -> None:
+    """Turn the downloaded recordings into labelled alerts. No model is used."""
+    try:
+        alerts = new_data.build(_NEW_SUITES[suite])
+    except (KeyError, new_data.NewDataError) as exc:
+        typer.echo(f"newdata build: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"{suite}: {len(alerts)} alerts, {sum(a.label == 'attack' for a in alerts)} attacks")
+    typer.echo(f"sample: {len(new_data.sample_of(_NEW_SUITES[suite]))}")
+
+
+@new_data_app.command("run")
+def new_data_run(suite: str = typer.Option(..., "--suite")) -> None:
+    """Let the unchanged system answer the sample, with the local model."""
+    try:
+        new_data.run(_NEW_SUITES[suite])
+        found = new_data.results(_NEW_SUITES[suite])
+    except (KeyError, new_data.NewDataError) as exc:
+        typer.echo(f"newdata run: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    for line in new_data.score(found):
+        typer.echo(f"{suite} {line}")
 
 
 @shadow_app.command("run")

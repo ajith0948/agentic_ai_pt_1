@@ -15,9 +15,9 @@ import pytest
 from warden.ingest.loaders.evtx_loader import (
     CHUNK_RECORDS,
     EvtxStats,
-    _record,
     iter_evtx_batches,
     load_evtx,
+    record_from_xml,
     select_chunks,
 )
 from warden.ingest.records import LoadResult, RawField, merge_batches
@@ -39,7 +39,7 @@ SYSMON_EVENT_1 = (
 
 
 def test_system_fields_and_named_event_data_are_extracted() -> None:
-    record = _record(0, SYSMON_EVENT_1, "fixture.evtx")
+    record = record_from_xml(0, SYSMON_EVENT_1, "fixture.evtx")
     assert record.host == "WS-FIN-07"
     assert record.event_code == "1"
     assert record.channel == SYSMON
@@ -53,12 +53,12 @@ def test_system_fields_and_named_event_data_are_extracted() -> None:
 
 
 def test_timestamp_keeps_microseconds_and_is_utc() -> None:
-    record = _record(0, SYSMON_EVENT_1, "fixture.evtx")
+    record = record_from_xml(0, SYSMON_EVENT_1, "fixture.evtx")
     assert record.ts == datetime(2026, 10, 3, 12, 0, 1, 123456, tzinfo=UTC)
 
 
 def test_a_field_span_points_at_its_value_in_the_raw_record() -> None:
-    record = _record(0, SYSMON_EVENT_1, "fixture.evtx")
+    record = record_from_xml(0, SYSMON_EVENT_1, "fixture.evtx")
     span = record.fields["EventData.CommandLine"].span
     assert span is not None
     start, end = span
@@ -70,12 +70,12 @@ def test_a_record_that_declares_a_dtd_is_refused() -> None:
     # writes a DTD, so the loader refuses one before the XML parser sees it.
     hostile = f'<!DOCTYPE Event [<!ENTITY boom "x">]>{SYSMON_EVENT_1}'
     with pytest.raises(ValueError, match="DTD"):
-        _record(0, hostile, "fixture.evtx")
+        record_from_xml(0, hostile, "fixture.evtx")
 
 
 def test_a_record_without_a_system_element_is_refused() -> None:
     with pytest.raises(ValueError, match="System"):
-        _record(0, f"<Event {NS}></Event>", "fixture.evtx")
+        record_from_xml(0, f"<Event {NS}></Event>", "fixture.evtx")
 
 
 @pytest.mark.skipif(

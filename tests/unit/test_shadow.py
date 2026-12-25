@@ -407,7 +407,7 @@ def test_an_evtx_alert_gets_the_windows_model(tmp_data_dir: Path) -> None:
     store = EventStore(root / "warden.sqlite")
     alerts = [a for i in items[:4] if (a := store.get_alert(i.alert_id)) is not None]
     weights = load_weights(get_paths().config / "risk_score.yaml")
-    found = shadow._assess(alerts, alerts, store, weights, shadow._model_roots())
+    found = shadow.assess(alerts, alerts, store, weights, shadow.model_roots_of())
     assert set(found.ml) == {a.alert_id for a in alerts}
     model, _ = am.load_chosen_model(root)
     assert {m.model_version for m in found.ml.values()} == {model.model_version}
