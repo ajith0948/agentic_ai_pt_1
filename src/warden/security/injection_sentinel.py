@@ -16,14 +16,16 @@ choose them. Three detectors run over an alert's events:
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from collections.abc import Sequence
 from dataclasses import dataclass
+from operator import attrgetter
 from typing import Protocol
 
 from warden.models.events import FieldValue, NormalizedEvent, Tier
 from warden.models.security import InjectionClass, InjectionFinding, TaintReport, make_finding_id
 from warden.observability import get_logger
-from warden.security.injection_rules import scan_value
+from warden.security.injection_rules import ScanResult, scan_value
 
 CLASSIFIER_THRESHOLD = 0.5
 WINDOW_CHARS = 1500  # about 512 tokens, the Prompt Guard context window (TECH_DECISIONS ADR-013)
@@ -59,7 +61,10 @@ class _Stream:
     segments: tuple[_Segment, ...]
 
     def handles_overlapping(self, start: int, end: int) -> list[str]:
-        return sorted({s.handle for s in self.segments if s.start < end and start < s.end})
+        # Segments are in text order and never overlap, so the ones a span touches are neighbours.
+        first = bisect_right(self.segments, start, key=attrgetter("end"))
+        last = bisect_left(self.segments, end, key=attrgetter("start"))
+        return sorted({s.handle for s in self.segments[first:last]})
 
 
 class _ClassifierGate:
@@ -110,7 +115,7 @@ def _windows(length: int) -> list[tuple[int, int]]:
     return [(s, min(s + WINDOW_CHARS, length)) for s in range(0, length - WINDOW_OVERLAP, step)]
 
 
-def _rule_findings(value: FieldValue) -> list[InjectionFinding]:
+def _rule_findings(value: FieldValue, scan: ScanResult) -> list[InjectionFinding]:
     return [
         InjectionFinding(
             finding_id=make_finding_id("rules", hit.rule_id, [value.handle], hit.span),
@@ -122,7 +127,7 @@ def _rule_findings(value: FieldValue) -> list[InjectionFinding]:
             score=1.0,
             matched_span=hit.span,
         )
-        for hit in scan_value(value.value).hits
+        for hit in scan.hits
     ]
 
 
@@ -209,8 +214,11 @@ def inspect_events(
         if finding is not None:
             findings.setdefault(finding.finding_id, finding)
 
+    scans: dict[str, ScanResult] = {}  # a web scan repeats the same few values thousands of times
     for value in _ordered_values(ordered):
-        for finding in _rule_findings(value):
+        if value.value not in scans:
+            scans[value.value] = scan_value(value.value)
+        for finding in _rule_findings(value, scans[value.value]):
             add(finding)
         add(_classifier_finding(value, gate, threshold))
 

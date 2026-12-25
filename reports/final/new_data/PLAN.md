@@ -49,3 +49,10 @@ whatever comes out. A run that stops goes on where it was; no answer is replaced
 - On Windows, attacks and harmless activity come from different machines, so part of a good score can come from recognising the machine.
 - An attack recording also holds a few ordinary events; an alert on one of them counts as an attack.
 - The samples are half attacks. A real queue holds far fewer, so more of its alerts would be false alarms.
+
+**Speed change on 2026-12-25, before any server answer.** The first server run was stopped after an
+hour without an answer: the injection check slowed down sharply on alerts naming up to 209,086 log
+lines. Its lookup was made faster. On the 171 sampled server alerts with at most 10,000 trigger
+lines, the old and the new code gave identical reports; the 10 larger alerts were not compared. The
+Windows and web runs were already finished with the old code. Models, prompts, limits and the
+combining rule are unchanged.
