@@ -96,9 +96,25 @@ Scores on familiar data say little about new data: on recordings from elsewhere 
 - A third source of test 3 turned out to be a renamed copy of data we learn from. It is reported but does not count.
 - Details, mistakes included: [results](reports/final/general/results.md), [results_2](reports/final/general/results_2.md), [results_3](reports/final/general/results_3.md).
 
-How a request is judged: people's earlier answers on this site, then **rules** that real visitors almost never trigger, then **ML** if it is sure, and a local **language model** for the rest. It raises its own alerts, so an attack that no rule knows is still seen. All other alerts (Windows, servers) are helped by the same **site memory**: in a simulation 300 answers by people lift Windows from 66% to 81% and servers from 67% to 81%.
+How a request is judged: people's earlier answers on this site, then **rules** that real visitors almost never trigger, then **ML** if it is sure, and a local **language model** for the rest. It raises its own alerts, so an attack that no rule knows is still seen. All other alerts (Windows, servers) are helped by the same **site memory**: in a simulation with the older design, 300 answers by people lifted Windows from 66% to 81% and servers from 67% to 81%.
 
-### 4.2 The earlier tests: real SOC alerts and Windows
+### 4.2 Windows and server logs
+
+Rebuilt the same way and tested once on recordings that were sealed until the design was frozen (2026-12-26). Right out of **all** alerts:
+
+| | ML | Agents | **Combined** | Attacks found | False alarms |
+|---|---|---|---|---|---|
+| **Windows** (187 alerts, 4 sources) | 84.0% | 84.0% | **96.3%** [92.7, 98.7] | 135 of 141 | 1 of 46 |
+| **Servers** (199 alerts, 2 sources) | 57.3% | 77.9% | **81.4%** [71.4, 88.8] | 40 of 49 | 28 of 150 |
+
+- **Windows:** expect well above 80%, not a promise of 96%: only 46 harmless alerts, and most attacks are test runs of known techniques.
+- **Servers: expect about 65% to 80%.** On test networks of a kind it had learned from it is right on 94.4%, on real servers new to it on **65.9%**. It misses logins with a stolen password and slow password guessing from many addresses.
+- ML alone is weak on real work PCs (8 of 33). It may only call an attack when it is very sure, and never says "harmless".
+- Every mistake: [results](reports/final/hosts/results.md); plan and practice numbers beside it.
+
+How an alert is judged: **sign-ins** are counted by code, then **public expert rules** and **ML** may call an attack, and a local **language model** reads the rest (ARCHITECTURE §17.14).
+
+### 4.3 The earlier tests: real SOC alerts and Windows
 
 Measured on 2026-12-24 on test data that was kept back until then. Every number is explained in [reports/final/bench_v2/analysis.md](reports/final/bench_v2/analysis.md); square brackets are 95% intervals.
 
@@ -125,7 +141,7 @@ The table below describes the frozen system.
 | Combined decision | Built and measured. Real alerts: right on 59 of the 66 it answered (of 200). Windows: 132 of 138 (of 244). It gives almost the same answers as ML alone. |
 | WARDEN-Bench v2 | Five suites built from real or recorded data, frozen before the test. Measured facts in [docs/BENCH_V2_DATA_FINDINGS.md](docs/BENCH_V2_DATA_FINDINGS.md). |
 | Results dashboard (`warden ui`) | Shows the measured results only. |
-| Still open | A test of the new agents on alerts nobody has looked at, more Windows rules, the two-person review of web server alerts, a shadow run on your own logs (`warden shadow run --logs DIR --agents`), and the decision whether ML may close alerts. |
+| Still open | More Windows rules, the two-person review of web server alerts, a shadow run on your own logs (`warden shadow run --logs DIR --agents`), and slow password guessing from many addresses. |
 
 ## 5. Targets
 
@@ -225,6 +241,8 @@ uv run warden web download                # public web requests for the web mode
 # SecAlertBench, one of them, needs four steps: uv run warden bench STEP --suite real_alerts
 #   with STEP = init, extract, ingest, freeze
 uv run warden web train                   # train the web model, about 20 minutes
+uv run warden host collect                # Windows learning rows; the recordings are fetched by hand (reports/final/hosts/learning.md)
+uv run warden host train                  # train the Windows model, under a minute
 uv run warden doctor                      # names every key, model or file that is missing
 uv run warden data download --minimal     # small public dataset slice
 uv run warden data ingest                 # normalise into the event store

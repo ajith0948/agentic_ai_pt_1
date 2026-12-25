@@ -1,0 +1,78 @@
+{
+ "windows": {
+  "all": {
+   "alerts": 187,
+   "ml_right": 157,
+   "agents_right": 157,
+   "combined_right": 180,
+   "attacks": 141,
+   "attacks_found": 135,
+   "false_alarms": 1
+  },
+  "atlasv2": {
+   "alerts": 33,
+   "ml_right": 8,
+   "agents_right": 33,
+   "combined_right": 33,
+   "attacks": 16,
+   "attacks_found": 16,
+   "false_alarms": 0
+  },
+  "atomic": {
+   "alerts": 119,
+   "ml_right": 118,
+   "agents_right": 90,
+   "combined_right": 114,
+   "attacks": 119,
+   "attacks_found": 114,
+   "false_alarms": 0
+  },
+  "comiset": {
+   "alerts": 29,
+   "ml_right": 27,
+   "agents_right": 29,
+   "combined_right": 28,
+   "attacks": 0,
+   "attacks_found": 0,
+   "false_alarms": 1
+  },
+  "mitre": {
+   "alerts": 6,
+   "ml_right": 4,
+   "agents_right": 5,
+   "combined_right": 5,
+   "attacks": 6,
+   "attacks_found": 5,
+   "false_alarms": 0
+  }
+ },
+ "servers": {
+  "ait": {
+   "alerts": 108,
+   "ml_right": 48,
+   "agents_right": 85,
+   "combined_right": 102,
+   "attacks": 33,
+   "attacks_found": 32,
+   "false_alarms": 5
+  },
+  "all": {
+   "alerts": 199,
+   "ml_right": 114,
+   "agents_right": 155,
+   "combined_right": 162,
+   "attacks": 49,
+   "attacks_found": 40,
+   "false_alarms": 28
+  },
+  "secgym": {
+   "alerts": 91,
+   "ml_right": 66,
+   "agents_right": 70,
+   "combined_right": 60,
+   "attacks": 16,
+   "attacks_found": 8,
+   "false_alarms": 23
+  }
+ }
+}

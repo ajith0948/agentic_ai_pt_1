@@ -46,3 +46,8 @@ guessing. The reader's wording was improved on these alerts, so this number is t
 Splunk attack_data, OTRF Security-Datasets, atomic-evtx and EVTX-to-MITRE (open halves), Sigma regression data; harmless: BOTS v1 without the three
 machines its publisher attacked, the office computers of AInception variant 7, and three computers of evtx-baseline. The old test part of the
 `windows` suite (evtx-baseline Windows 11 and servers of 2022, EVTX-ATTACK-SAMPLES) was **not** used.
+
+There is no download command for these yet. Splunk attack_data (`github.com/splunk/attack_data`, Sysmon logs only) goes to
+`data/raw/new_data/splunk/`, the zip files of OTRF Security-Datasets (`github.com/OTRF/Security-Datasets`) to `otrf/`, the Sysmon part of BOTS v1
+(`github.com/splunk/botsv1`, JSON) to `botsv1/`. The rest comes from the earlier tests (`warden bench`, `../new_data/PLAN.md`). Without a trained model
+WARDEN says so in `warden doctor` and uses the older agents for these alerts.
