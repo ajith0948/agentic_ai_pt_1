@@ -1,8 +1,9 @@
-"""The sealed sources of the two web tests (ARCHITECTURE §17.13, reports/final/general).
+"""The sealed sources of the web tests (ARCHITECTURE §17.13, reports/final/general).
 
-``FIRST`` was opened by the first test (PLAN.md) and is learned from since (``opened``). ``SEALED``
-belongs to the second one (PLAN_2.md): ``web_general.final_test`` is its only caller and refuses to
-run when anything that decides an answer has changed since the freeze.
+``FIRST`` was opened by the first test (PLAN.md) and ``SECOND`` by the second (PLAN_2.md); both are
+learned from since (``opened``). ``SEALED`` belongs to the third one (PLAN_3.md):
+``web_general.final_test`` is its only caller and refuses to run when anything that decides an
+answer has changed since the freeze.
 
 The files are untrusted data: they are parsed, never run, and no message repeats their text.
 """
@@ -12,6 +13,7 @@ from __future__ import annotations
 import csv
 import html
 import io
+import json
 import random
 import re
 import zipfile
@@ -19,6 +21,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 
 import pandas as pd
 import yaml
@@ -267,35 +270,100 @@ def _srbh() -> Iterator[LabelledRequest]:
             yield _row(source, kind, "benign" if kind == "normal" else "attack", request)
 
 
+SECOND: Mapping[str, Callable[[], Iterator[LabelledRequest]]] = {
+    "srbh": _srbh,
+    "ojs": _ojs,
+    "aiwaf": _aiwaf,
+}
+
+
+def _table(folder: str, name: str) -> list[dict[Any, Any]]:
+    return pd.read_parquet(raw_root() / folder / name).to_dict("records")
+
+
+def _puyang() -> Iterator[LabelledRequest]:
+    for row in _table("sealed3_puyang", "heldout.parquet"):
+        headers = header_lines(_text(row["headers"]).replace("\r\n", "\n"))
+        request = make_request(row["method"], row["url"], headers, _text(row["body"]))
+        yield _row(
+            "puyang", row["label"], "benign" if row["label"] == "normal" else "attack", request
+        )
+
+
+_SECUREAI = ("normal", "sqli", "xss", "ssrf", "ssti", "lfi", "traversal")  # as its card says
+
+
+def _secureai() -> Iterator[LabelledRequest]:
+    """Only the address of each request is given."""
+    for row in _table("sealed3_secureai", "test.parquet"):
+        kind = _SECUREAI[row["label"]]
+        request = make_request("GET", row["request"], (), "")
+        yield _row("secureai", kind, "benign" if kind == "normal" else "attack", request)
+
+
+def _vyykaaa() -> Iterator[LabelledRequest]:
+    for row in _table("sealed3_vyykaaa", "test.parquet"):
+        request = raw_request(_text(row["raw_request"]))
+        label = _text(row["label"])
+        if request is not None and label:
+            kind = _text(row["attack_type"]) or label
+            yield _row("vyykaaa", kind, "benign" if label == "normal" else "attack", request)
+
+
+def _wafbench() -> Iterator[LabelledRequest]:
+    path = raw_root() / "sealed3_wafbench" / "test.jsonl"
+    for line in path.read_text(encoding="utf-8").splitlines():
+        row = json.loads(line)
+        query = "?" + urlencode(row["query"]) if row["query"] else ""
+        request = make_request(
+            row["method"], row["path"] + query, row["headers"].items(), row["body"]
+        )
+        label: BinaryLabel = "attack" if row["label"] == "malicious" else "benign"
+        yield _row("wafbench", row["category"], label, request)
+
+
+def _modsec30() -> Iterator[LabelledRequest]:
+    """Part B of each audit record: the request line and the headers. Bodies were not kept."""
+    with open_archive("sealed3_modsec30") as archive:
+        for name in sorted(n for n in archive.namelist() if n.endswith(".log")):
+            text = archive.read(name).decode("utf-8", "replace").replace("\r\n", "\n")
+            for match in re.finditer(r"(?ms)^--\w+-B--\n(.*?)^--\w+-[A-Z]--", text):
+                request = raw_request(match[1])
+                if request is not None:
+                    yield _row("modsec30", name.partition("/")[0], "attack", request)
+
+
 def _new_sites() -> Iterator[LabelledRequest]:
-    """Requests of real people on sites that neither training nor the first test used."""
-    used = {row.group for row in first_sample("openappsec")}
+    """Requests of real people on sites that neither training nor an earlier test used."""
+    used = {row.group for test in ("final", "final_2") for row in _sample(test, "openappsec")}
     return (row for row in sites(sealed=True, each=2) if row.group not in used)
 
 
-def first_sample(source: str) -> list[LabelledRequest]:
-    path = get_paths().bench_v2_root.resolve() / "web_general" / "final" / "samples"
+def _sample(test: str, source: str) -> list[LabelledRequest]:
+    path = get_paths().bench_v2_root.resolve() / "web_general" / test / "samples"
     with (path / f"{source}.jsonl").open(encoding="utf-8") as handle:
         return [LabelledRequest.model_validate_json(line) for line in handle]
 
 
 SEALED: Mapping[str, Callable[[], Iterator[LabelledRequest]]] = {
-    "srbh": _srbh,
-    "ojs": _ojs,
-    "aiwaf": _aiwaf,
+    "puyang": _puyang,
+    "secureai": _secureai,
+    "vyykaaa": _vyykaaa,
+    "wafbench": _wafbench,
+    "modsec30": _modsec30,  # attacks only
     "openappsec": _new_sites,  # harmless requests only
 }
-MAIN = ("srbh", "ojs", "aiwaf")  # these make the main number
+MAIN = ("puyang", "secureai", "vyykaaa")  # these make the main number
 
 
 _OPENED_CAP = 2500
 
 
 def opened() -> list[LabelledRequest]:
-    """The sources of the first test. They were opened by it, so later rounds learn from them. The
+    """The sources of the first two tests: a test opens them, so later rounds learn from them. The
     rewritten attacks count as one source with the ones they come from."""
     found = []
-    for name, read in FIRST.items():
+    for name, read in {**FIRST, **SECOND}.items():
         rows = [row for row in fresh(read(), set()) if row.source == name]
         for label in ("attack", "benign"):
             own = [row for row in rows if row.label == label]

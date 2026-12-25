@@ -177,6 +177,7 @@ from warden.models.state import RunConfig
 from warden.paths import WardenPaths, get_paths
 from warden.security.injection_sentinel import inspect_events
 from warden.settings import Settings, get_settings
+from warden.web.installed import signs_path
 
 app = typer.Typer(
     name="warden",
@@ -1663,6 +1664,15 @@ def web_download() -> None:
     except DatasetError as exc:
         typer.echo(f"web download: {exc}", err=True)
         raise typer.Exit(code=1) from exc
+
+
+@web_app.command("signs")
+def web_signs() -> None:
+    """Count which attack patterns real visitors almost never send, and keep those."""
+    found = web_general.count_hard_signs()
+    text = found.model_dump_json(indent=1) + "\n"
+    signs_path().write_text(text, encoding="utf-8", newline="\n")
+    typer.echo(f"{len(found.signs)} hard signs, counted on {found.real_requests} real requests")
 
 
 @web_app.command("train")

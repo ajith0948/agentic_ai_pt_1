@@ -17,6 +17,7 @@ from warden.llm.router import NeedsHuman
 from warden.models.web_reading import AttackKind, Payload, WebAnswers, WebDecision
 from warden.models.web_request import RequestValue, WebRequest, WebScore
 from warden.paths import get_paths
+from warden.web.installed import hard_signs
 from warden.web.signals import SignalSet, load_signals
 from warden.web.site_memory import NEEDED, SiteMemory, pattern_of
 from warden.web.value_model import ValueModel
@@ -68,7 +69,7 @@ def _decide(router: _Router, signals: SignalSet, score: float, request: WebReque
 PLAIN = WebRequest(method="GET", url="/search?q=red+shoes")
 
 
-@pytest.mark.parametrize(("score", "word"), [(2.1, "attack"), (-2.1, "benign")])
+@pytest.mark.parametrize(("score", "word"), [(2.1, "attack"), (-1.6, "benign")])
 def test_when_ml_is_sure_no_model_is_asked(signals: SignalSet, score: float, word: str) -> None:
     router = _Router(NeedsHuman(web_team.READER, "must not be asked"))
     decision = _decide(router, signals, score, PLAIN)
@@ -76,8 +77,24 @@ def test_when_ml_is_sure_no_model_is_asked(signals: SignalSet, score: float, wor
     assert web_team.explain(decision).endswith(f"ML is sure: {word}")
 
 
+def test_a_hard_sign_stands_against_ml_and_the_reader(signals: SignalSet) -> None:
+    router = _Router(NeedsHuman(web_team.READER, "must not be asked"))
+    request = WebRequest(method="GET", url="/a/../../../../etc/passwd")
+    decision = web_team.decide(
+        router,  # type: ignore[arg-type]
+        signals,
+        _Model(-9.0),
+        request,
+        case_id="c",
+        signs=hard_signs(),
+    )
+    assert (decision.verdict, decision.reading, router.sent) == ("attack", None, [])
+    assert decision.hard_sign == "file_access"
+    assert "real visitors almost never send: file_access" in web_team.explain(decision)
+
+
 @pytest.mark.parametrize("word", ["attack", "benign"])
-@pytest.mark.parametrize("score", [1.9, 0.0, -1.9])
+@pytest.mark.parametrize("score", [1.9, 0.0, -1.4])
 def test_the_reader_decides_everything_between(signals: SignalSet, score: float, word: str) -> None:
     router = _Router(word)
     assert _decide(router, signals, score, PLAIN).verdict == word

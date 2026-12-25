@@ -71,7 +71,7 @@ from warden.models.shadow import (
 )
 from warden.paths import get_paths, reset_caches
 from warden.web import value_model
-from warden.web.installed import model_dir, signal_set
+from warden.web.installed import hard_signs, model_dir, signal_set
 from warden.web.site_memory import SiteMemory, SiteMemoryError, pattern_of
 
 SHEET_NAME = "review_sheet.csv"
@@ -460,7 +460,13 @@ def _web_guess(
     if request is None or counts_name_hostile_act(build_alert_facts(alert, events, [], None)):
         return None
     decision = web_team.decide(
-        router, web.signals, web.model, request, case_id=alert.alert_id, memory=web.memory
+        router,
+        web.signals,
+        web.model,
+        request,
+        case_id=alert.alert_id,
+        signs=web.signs,
+        memory=web.memory,
     )
     return ShadowGuess(
         team=decision.reading.verdict if decision.reading else decision.verdict,
@@ -479,6 +485,7 @@ def _web_layer(site: SiteMemory) -> web_team.WebLayer | None:
         return web_team.WebLayer(
             signals=signal_set(),
             model=value_model.load(folder),
+            signs=hard_signs(),
             memory=site,
         )
     except (value_model.ValueModelError, OSError, ValueError) as exc:

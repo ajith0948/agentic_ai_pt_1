@@ -204,7 +204,7 @@ ollama pull qwen3.5:9b                    # reads web requests
 uv run warden web download                # public web requests for the web model, about 1.6 GB
 # SecAlertBench, one of them, needs four steps: uv run warden bench STEP --suite real_alerts
 #   with STEP = init, extract, ingest, freeze
-uv run warden web train                   # train the web model, about 15 minutes
+uv run warden web train                   # train the web model, about 20 minutes
 uv run warden doctor                      # names every key, model or file that is missing
 uv run warden data download --minimal     # small public dataset slice
 uv run warden data ingest                 # normalise into the event store

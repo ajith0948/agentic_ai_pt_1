@@ -427,6 +427,8 @@ The chosen rule finds more attacks than ML at about the same number of false ala
 
 **Why ML and one reader.** They fail on different requests. ML is right on about 97% of the requests it is very sure of, so those never reach the language model. The first version asked a second reader when the two disagreed; it had looked good on the learning sources (83 of 115 right) but on sealed ones it was right on 151 of 267 where the first reader alone had 185. Two other local models (`Foundation-Sec-1.1-8B`, `qwen3:8b`) were worse still as a second opinion. So it was removed.
 
+**Why hard signs.** In the second sealed test standard patterns fired on all 45 header injections, named scanners and path traversals, and ML, which had rarely seen these kinds, called most of them harmless with confidence. Letting every pattern decide would bring back the false alarms rule sets are known for. So a pattern decides only if real people's traffic almost never triggers it. That is counted on harmless traffic alone and therefore not fitted to any set of attacks. The count also refused signs that had looked safe: unsigned tokens are common in the cookies and headers of real sites.
+
 **Why `qwen3.5:9b` for this role.** The 4B model called 67% of harmless requests attacks. The 9B model fits an 8 GB graphics card and takes about 1.3 seconds per reading. All other roles keep the 4B model.
 
 **Why a site memory.** Some harmless alerts are only harmless at one place. No general model can know that, and training on one company's habits is what made the first models fail elsewhere. The memory is code, holds hashes only, and is written by people alone.

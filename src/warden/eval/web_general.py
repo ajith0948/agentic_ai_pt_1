@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import suppress
 from functools import partial
@@ -26,14 +26,17 @@ from warden.llm.budget import Budget
 from warden.llm.cassette import Cassette
 from warden.llm.router import LLMRouter, NeedsHuman, default_invoker
 from warden.models.bench_v2 import BinaryLabel
+from warden.models.web_request import Place, WebRequest
 from warden.models.web_sources import LabelledRequest, WebResult
 from warden.paths import get_paths
 from warden.web import value_model as vm
-from warden.web.installed import model_dir, signal_set
+from warden.web.hard_signs import HardSign, HardSigns, hard_sign, unusual_method
+from warden.web.installed import hard_signs, model_dir, signal_set, signs_path
 from warden.web.signals import SignalSet
+from warden.web.values import request_values
 
 CHUNK = 10
-_ROWS = "learning_2.jsonl"  # the first round learned from six sources (learning.jsonl)
+_ROWS = "learning_3.jsonl"  # each round learned from more sources than the one before
 
 
 class WebGeneralError(RuntimeError):
@@ -64,12 +67,64 @@ def learning_rows() -> list[LabelledRequest]:
         return [LabelledRequest.model_validate_json(line) for line in handle]
 
 
+REAL_HITS = 3  # of about 38,000 requests of real people
+OTHER_SHARE = 0.01  # of the harmless requests of the learning sources
+_EACH = 60  # odd and plain requests per real site
+# "The address of another server is a plain number": public sites cannot show that offices send this
+# all day.
+_NEVER_HARD = frozenset({"931100"})
+
+
+def count_hard_signs() -> HardSigns:
+    """Which patterns real visitors almost never send. Only harmless requests are looked at."""
+    signals = signal_set()
+
+    def fired(request: WebRequest) -> set[tuple[str, Place]]:
+        return {
+            (rule.rule_id, value.place)
+            for value in request_values(request)
+            for rule in signals.matches(value.place, value.text)
+        }
+
+    real: Counter[tuple[str, Place]] = Counter()
+    groups, requests, methods = set(), 0, 0
+    for row in web_sources.sites(sealed=False, each=_EACH):
+        real.update(fired(row.request))
+        groups.add(row.group)
+        requests += 1
+        methods += unusual_method(row.request)
+    harmless = [row for row in learning_rows() if row.label == "benign"]
+    other = Counter(key for row in harmless for key in fired(row.request))
+    return HardSigns(
+        real_requests=requests,
+        real_sites=len(groups),
+        unusual_methods_seen=methods,
+        signs=tuple(
+            HardSign(
+                rule_id=rule.rule_id,
+                place=place,
+                real_hits=real[rule.rule_id, place],
+                other_harmless_share=round(other[rule.rule_id, place] / len(harmless), 5),
+            )
+            for rule in signals.rules
+            for place in rule.places
+            if rule.level == 1
+            and rule.rule_id not in _NEVER_HARD
+            and real[rule.rule_id, place] <= REAL_HITS
+            and other[rule.rule_id, place] <= OTHER_SHARE * len(harmless)
+        ),
+    )
+
+
 def training(rows: Sequence[LabelledRequest]) -> list[vm.TrainingRequest]:
+    """Without the harmless rows that hold a hard sign: most of them carry a wrong label."""
+    signals, signs = signal_set(), hard_signs()
     return [
         vm.TrainingRequest(
             request=row.request, attack=row.label == "attack", source=row.source, group=row.group
         )
         for row in rows
+        if row.label == "attack" or hard_sign(signs, signals, row.request) is None
     ]
 
 
@@ -101,7 +156,7 @@ def _answer(
     with suppress(NeedsHuman):
         reader = read_request(router, signals, row.request, case_id=case_id).verdict
     with suppress(NeedsHuman):
-        decision = decide(router, signals, model, row.request, case_id=case_id)
+        decision = decide(router, signals, model, row.request, case_id=case_id, signs=hard_signs())
         combined, why = decision.verdict, explain(decision)
     score = model.score(signals, row.request).score
     return WebResult(
@@ -171,12 +226,13 @@ def frozen_files() -> dict[str, Path]:
     files = {
         "ml/value_model.joblib": model_dir() / vm.FILE,
         "config/web_signals.json": paths.config / "web_signals.json",
+        "config/web_hard_signs.json": signs_path(),
         "config/models.yaml": paths.config / "models.yaml",
         "prompts/web_reader.md": paths.prompts / "web_reader.md",
         "agents/web_team.py": package / "agents" / "web_team.py",
         "security/spotlight.py": package / "security" / "spotlight.py",
     }
-    for name in ("signals", "value_model", "values"):
+    for name in ("hard_signs", "signals", "value_model", "values"):
         files[f"web/{name}.py"] = package / "web" / f"{name}.py"
     return files
 
@@ -194,7 +250,7 @@ def _hashes() -> dict[str, str]:
 
 
 def freeze_path() -> Path:
-    return get_paths().root / "reports" / "final" / "general" / "freeze_2.json"
+    return get_paths().root / "reports" / "final" / "general" / "freeze_3.json"
 
 
 def freeze() -> Path:
@@ -271,7 +327,7 @@ def summary(rows: Sequence[WebResult]) -> Iterator[str]:
 def final_samples() -> dict[str, list[LabelledRequest]]:
     """The sealed samples, drawn once and kept. Refused when the design changed since the freeze."""
     check_freeze()
-    folder = root() / "final_2" / "samples"
+    folder = root() / "final_3" / "samples"
     if not folder.is_dir():
         known = {web_sealed.key(row.request) for row in learning_rows()}
         drawn: dict[str, list[LabelledRequest]] = {}
@@ -296,7 +352,7 @@ def final_test() -> list[WebResult]:
     signals = signal_set()
     found = []
     for source, rows in final_samples().items():
-        path = root() / "final_2" / "answers" / f"{source}.jsonl"
+        path = root() / "final_3" / "answers" / f"{source}.jsonl"
         answer_all(path, rows, signals, lambda: vm.load(model_dir()))
         found += results(path)
     return found

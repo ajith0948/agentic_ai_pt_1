@@ -5,7 +5,8 @@
 Only single request rules with a pattern or a word list are taken: half of a chained rule matches
 nearly everything. A rule that one of the hostile probes holds up for more than ``SLOW`` seconds is
 left out and named in the file: Python's ``re`` can backtrack where the rule set's engine cannot.
-So is a rule that matches one of the ``EVERYDAY`` texts: it says nothing.
+So is a rule that matches one of the ``EVERYDAY`` texts: it says nothing. The project's ``OWN``
+signs are added at the end and have to pass the same two tests.
 """
 
 from __future__ import annotations
@@ -46,6 +47,46 @@ _PLACES: dict[str, tuple[Place, ...]] = {
     "REQUEST_HEADERS": ("header",),
 }
 _ORDER: tuple[Place, ...] = ("path", "name", "argument", "cookie", "header")
+
+
+_VALUES: tuple[Place, ...] = ("name", "argument", "cookie", "header")
+# Signs the rule set keeps in chains, in word lists or in checks that are not patterns.
+OWN: tuple[tuple[str, tuple[Place, ...], str], ...] = (
+    # An object for PHP's, Java's, .NET's or a YAML reader's unserialize.
+    ("900100", _VALUES, r"(?:^|[;{:=\s\"'])[OC]:\+?\d{1,3}:\"[^\"\n]{1,120}\":\+?\d{1,4}:\{"),
+    ("900110", _VALUES, r"\brO0AB[QXY]|\bAAEAAAD/{4}|!!(?:python/|java[x.]|ruby/)|!ruby/object"),
+    # A sum inside a template mark, sent to see whether it is worked out.
+    ("900120", ("path", *_VALUES),
+     r"(?:[$#%@*]\{|\{\{|<%=?)\s{0,3}\(?\s{0,3}\d{1,10}\s{0,3}[-+*]\s{0,3}\d{1,10}"),
+    # Inner addresses: written as one number, in hex or octal, or that of a cloud's own data.
+    ("900130", ("path", *_VALUES),
+     r"://(?:0x[0-9a-f]{1,8}(?:\.0x[0-9a-f]{1,3}){0,3}|0[0-7]{1,11}(?:\.[0-7]{1,4}){0,3}|\d{8,10})"
+     r"(?::\d{1,5})?(?:[/?#]|$)|://(?:169\.254\.169\.254|metadata\.google\.internal|\[::)"),
+    ("900140", ("argument",), r"^\s{0,5}[a-z]{2,8}://(?:localhost|127\.\d|0\.0\.0\.0)"),
+    # A copy that an editor or a person left beside a page.
+    ("900150", ("path",), r"[^/]\.(?:bak|backup|old|orig|save|sav|swp|swo|bkp|copy)$|\w~$"),
+    # A token that says it needs no signature, and a way into every object of a script.
+    ("900160", _VALUES, r"\"alg\"\s{0,5}:\s{0,5}\"none\""),
+    ("900170", _VALUES, r"__proto__|constructor[\s\[.\"']{1,4}prototype"),
+    # A line break followed by the name of a header.
+    ("900180", ("path", *_VALUES),
+     r"[\r\n]\s{0,3}(?:set-cookie|location|content-(?:type|length)|transfer-encoding)\s{0,3}:"),
+)  # fmt: skip
+
+
+def own_rules() -> list[SignalRule]:
+    return [
+        SignalRule(
+            rule_id=rule_id,
+            family=rule_id[:3],
+            level=1,
+            places=tuple(place for place in _ORDER if place in places),
+            transforms=("urlDecodeUni",),
+            pattern=pattern,
+            ignore_case=rule_id != "900100" and rule_id != "900110",
+        )
+        for rule_id, places, pattern in OWN
+    ]
 
 
 def _pattern(text: str) -> str:
@@ -146,7 +187,7 @@ def is_useless(rule: SignalRule) -> bool:
 
 
 def main(archive: Path) -> None:
-    rules = read_rules(archive)
+    rules = read_rules(archive) + own_rules()
     with ProcessPoolExecutor(3) as pool:
         useless = list(pool.map(is_useless, rules, chunksize=4))
     made = SignalRules(

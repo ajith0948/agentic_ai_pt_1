@@ -22,6 +22,7 @@ from warden.web.values import decoded, unescaped, url_decoded
 
 _MAX_CACHED = 100_000
 FAMILIES: Mapping[str, str] = {
+    "900": "own_sign",  # written for this project (scripts/build_web_signals.py)
     "913": "scanner",
     "921": "protocol_attack",
     "930": "file_access",

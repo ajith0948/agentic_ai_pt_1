@@ -1,6 +1,6 @@
 # Third round for the web layer: plan
 
-Written 2026-12-25, about 19:55, after the second test missed the goal ([results_2.md](results_2.md)) and before any source below was downloaded. Of
+Written 2026-12-25, 19:22, after the second test missed the goal ([results_2.md](results_2.md)) and before any source below was downloaded. Of
 the new sources only the public description had been read. This is the third test on fresh sources. All three are reported, whatever they show, and
 the first two are not scored again.
 
@@ -33,3 +33,8 @@ are left out. A source that turns out to hold fewer than 100 fresh requests of a
 code are committed with their hashes, then everything is answered once.
 
 **Goal:** at least 80% right on each main source. Labels are taken as they are; errors found later are described, not corrected.
+
+Settled later, before the new sources were opened:
+
+- Pattern 931100, an address whose server is a plain number, met the limits (0 real hits, 0.96% of the other harmless requests) but was left out by
+  hand: the real sites are public ones and cannot show that offices send such addresses every day.

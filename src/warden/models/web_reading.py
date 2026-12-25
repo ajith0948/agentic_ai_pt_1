@@ -47,4 +47,5 @@ class WebDecision(BaseModel):
     verdict: BinaryLabel
     ml: WebScore
     known_here: bool = False  # people of this site answered the pattern; no model was asked
-    reading: WebAnswers | None  # None: the pattern is known here, or ML is sure
+    hard_sign: str | None = None  # the kind of a pattern that real visitors almost never send
+    reading: WebAnswers | None  # None: known here, a hard sign, or ML is sure

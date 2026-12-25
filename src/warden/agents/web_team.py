@@ -3,9 +3,10 @@
 1. Code splits the request into its values and decodes them, Base64 included (``web.values``).
 2. If people of this site have already answered the same pattern, their answer stands
    (``web.site_memory``).
-3. ML scores every value; the worst one counts (``web.value_model``). Above ``SURE_ATTACK`` it is an
+3. A pattern that real visitors almost never send makes it an attack (``web.hard_signs``).
+4. ML scores every value; the worst one counts (``web.value_model``). Above ``SURE_ATTACK`` it is an
    attack and below ``SURE_HARMLESS`` harmless, and no language model is asked.
-4. Everything between goes to a quarantined reader, which sees the path and the most telling
+5. Everything between goes to a quarantined reader, which sees the path and the most telling
    values, decoded, and answers in fixed words. Its verdict is the answer.
 
 Every value is spotlighted, parameter names included: an attacker chooses those too. A model that
@@ -26,15 +27,16 @@ from warden.models.web_reading import WebAnswers, WebDecision
 from warden.models.web_request import RequestValue, WebRequest, WebScore
 from warden.paths import get_paths
 from warden.security.spotlight import Spotlighter
+from warden.web.hard_signs import HardSigns, hard_sign
 from warden.web.signals import SignalSet
 from warden.web.site_memory import SiteMemory, pattern_of
 from warden.web.value_model import ValueModel, telling_values
 from warden.web.values import decoded, request_of, shorten
 
 READER = "web_reader"
-# Set on sources that ML had not learned from (reports/final/general/learning_2.md).
+# Set on sources that ML had not learned from (reports/final/general/learning_3.md).
 SURE_ATTACK = 2.0
-SURE_HARMLESS = -2.0
+SURE_HARMLESS = -1.5
 ML_ATTACK = 0.5  # where ML alone, without a reader, would say "attack"
 SHOWN_VALUES = 9
 _PATH_CHARS = 500
@@ -114,6 +116,7 @@ def decide(
     request: WebRequest,
     *,
     case_id: str,
+    signs: HardSigns | None = None,
     memory: SiteMemory | None = None,
 ) -> WebDecision:
     """The team's answer for one request. Raises ``NeedsHuman`` when the reader gives none."""
@@ -121,6 +124,9 @@ def decide(
     known = None if memory is None else memory.known(pattern_of(signals, request))
     if known is not None:
         return WebDecision(verdict=known, ml=score, known_here=True, reading=None)
+    sign = None if signs is None else hard_sign(signs, signals, request)
+    if sign is not None:
+        return WebDecision(verdict="attack", ml=score, hard_sign=sign, reading=None)
     if score.score > SURE_ATTACK:
         return WebDecision(verdict="attack", ml=score, reading=None)
     if score.score < SURE_HARMLESS:
@@ -135,6 +141,7 @@ class WebLayer:
 
     signals: SignalSet
     model: ValueModel
+    signs: HardSigns
     memory: SiteMemory
 
 
@@ -155,6 +162,8 @@ def explain(decision: WebDecision) -> str:
     ]
     if decision.known_here:
         parts.append(f"people here answered this pattern before: {decision.verdict}")
+    elif decision.hard_sign is not None:
+        parts.append(f"a pattern real visitors almost never send: {decision.hard_sign}")
     elif decision.reading is None:
         parts.append(f"ML is sure: {decision.verdict}")
     else:
