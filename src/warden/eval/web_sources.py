@@ -22,13 +22,15 @@ from urllib.parse import quote_plus
 
 import yaml
 
+from warden.datasets import Fetch, fetch_pinned, http_fetch
 from warden.eval.bench_v2.context import bench_context
 from warden.eval.bench_v2.freeze import load_manifest
 from warden.eval.new_data import is_sealed, looks_odd, raw_root
 from warden.ml.training_data import load_split
 from warden.models.bench_v2 import BinaryLabel
 from warden.models.web_request import WebRequest
-from warden.models.web_sources import LabelledRequest
+from warden.models.web_sources import LabelledRequest, WebArchive, WebArchives
+from warden.paths import get_paths
 from warden.web.values import request_of
 
 SEED = 7
@@ -38,6 +40,25 @@ _RAW_REQUEST = re.compile(r"(?m)^(?=(?:GET|POST|PUT) http)")
 
 class SourceError(ValueError):
     """A source is missing or not in the form expected. The message holds no request text."""
+
+
+def archives() -> tuple[WebArchive, ...]:
+    """The pinned downloads of ``config/web_sources.yaml``."""
+    text = (get_paths().config / "web_sources.yaml").read_text(encoding="utf-8")
+    return WebArchives.model_validate(yaml.safe_load(text)).archives
+
+
+def fetch_archives(fetch: Fetch = http_fetch) -> Iterator[tuple[str, str]]:
+    """Download what is missing. Yields each name with "present" or "downloaded"."""
+    for archive in archives():
+        status = fetch_pinned(
+            archive.url,
+            raw_root() / archive.local,
+            sha256=archive.sha256,
+            size_bytes=archive.size_bytes,
+            fetch=fetch,
+        )
+        yield archive.name, status
 
 
 def clean(text: object) -> str:
@@ -96,23 +117,27 @@ def json_request(row: Mapping[str, Any]) -> WebRequest:
 def sites(*, sealed: bool, each: int) -> Iterator[LabelledRequest]:
     """open-appsec: requests recorded while people used real sites, half of them odd-looking."""
     rng = random.Random(SEED)  # noqa: S311
-    for path in sorted((raw_root() / "openappsec" / "legit").rglob("*.json")):
-        if is_sealed(path.stem) != sealed:
-            continue
-        rows = json.loads(path.read_text("utf-8", "replace"))
-        rng.shuffle(rows)
-        for odd in (True, False):
-            alike = (
-                row for row in rows if looks_odd(str(row["url"]), str(row.get("data") or "")) == odd
-            )
-            for row, _ in zip(alike, range(each), strict=False):
-                yield LabelledRequest(
-                    source="openappsec",
-                    group=f"site/{path.stem}",
-                    kind="odd" if odd else "plain",
-                    label="benign",
-                    request=json_request(row),
+    with zipfile.ZipFile(raw_root() / "openappsec" / "legitimate.zip") as archive:
+        for member in sorted(name for name in archive.namelist() if name.endswith(".json")):
+            site = Path(member).stem
+            if is_sealed(site) != sealed:
+                continue
+            rows = json.loads(archive.read(member).decode("utf-8", "replace"))
+            rng.shuffle(rows)
+            for odd in (True, False):
+                alike = (
+                    row
+                    for row in rows
+                    if looks_odd(str(row["url"]), str(row.get("data") or "")) == odd
                 )
+                for row, _ in zip(alike, range(each), strict=False):
+                    yield LabelledRequest(
+                        source="openappsec",
+                        group=f"site/{site}",
+                        kind="odd" if odd else "plain",
+                        label="benign",
+                        request=json_request(row),
+                    )
 
 
 def _openappsec() -> Iterator[LabelledRequest]:

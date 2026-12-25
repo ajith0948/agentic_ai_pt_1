@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import random
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from warden.datasets import DatasetError, fetch_pinned
 from warden.eval import web_general as wg
 from warden.eval import web_sealed as sealed
 from warden.eval import web_sources as ws
@@ -148,3 +151,28 @@ def test_the_final_sample_leaves_out_known_requests_and_takes_half_odd_ones() ->
     assert Counter(row.label for row in chosen) == {"attack": 150, "benign": 150}
     assert sum(row.group == "odd" for row in chosen) == 75
     assert chosen == sealed.draw(kept)
+
+
+def test_every_learning_source_is_pinned() -> None:
+    found = ws.archives()
+    assert len({archive.local for archive in found}) == len(found) >= 6
+
+
+def test_a_source_with_another_hash_is_not_kept(tmp_path: Path) -> None:
+    dest = tmp_path / "a" / "b.zip"
+    good = hashlib.sha256(b"good").hexdigest()
+    url = "https://example.org/b.zip"
+    with pytest.raises(DatasetError, match="mismatch"):
+        fetch_pinned(url, dest, sha256=good, size_bytes=9, fetch=lambda _: iter([b"evil"]))
+    with pytest.raises(DatasetError, match="larger"):
+        fetch_pinned(url, dest, sha256=good, size_bytes=3, fetch=lambda _: iter([b"good"]))
+    assert not list(dest.parent.iterdir())
+    assert (
+        fetch_pinned(url, dest, sha256=good, size_bytes=4, fetch=lambda _: iter([b"good"]))
+        == "downloaded"
+    )
+
+    def never(url: str) -> Iterator[bytes]:
+        raise AssertionError("asked again")
+
+    assert fetch_pinned(url, dest, sha256=good, size_bytes=4, fetch=never) == "present"

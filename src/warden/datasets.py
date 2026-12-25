@@ -116,6 +116,24 @@ def _fetch_part(url: str, part: Path, *, limit: int, fetch: Fetch) -> tuple[str,
     return digest.hexdigest(), written
 
 
+def fetch_pinned(
+    url: str, dest: Path, *, sha256: str, size_bytes: int, fetch: Fetch = http_fetch
+) -> Status:
+    """Download one file whose hash is known. A file that already matches is left alone."""
+    if dest.is_file() and sha256_of(dest) == sha256:
+        return "present"
+    part = dest.with_name(dest.name + ".part")
+    try:
+        observed, _ = _fetch_part(url, part, limit=size_bytes, fetch=fetch)
+    except OSError as exc:
+        raise DatasetError(f"download failed for {dest.name}: {exc}") from exc
+    if observed != sha256:
+        part.unlink(missing_ok=True)
+        raise DatasetError(f"sha256 mismatch for {dest.name}: expected {sha256}, got {observed}")
+    os.replace(part, dest)
+    return "downloaded"
+
+
 def download(
     manifest: DatasetManifest,
     *,

@@ -1,0 +1,41 @@
+# What the web layer learns from (ARCHITECTURE 17.13, `warden web download`). Sizes and hashes are
+# pins: a mismatch is a failure, never a reason to edit them. All go to data/raw/new_data/
+# (git-ignored) and are never copied into this repository.
+# SecAlertBench, the sixth learning source, comes from the real_alerts suite (`warden bench`).
+archives:
+  - name: openappsec-malicious
+    url: https://downloads.openappsec.io/waf-comparison-project/malicious.zip
+    local: openappsec/malicious.zip
+    size_bytes: 452537
+    sha256: "131314e5c13b07ec686e6b16b8010008063d977b5ff8eb552819c138c00b7b2b"
+    licence: "no licence file; public download of the openappsec/waf-comparison-project"
+  - name: openappsec-legitimate
+    url: https://downloads.openappsec.io/waf-comparison-project/legitimate.zip
+    local: openappsec/legitimate.zip
+    size_bytes: 1203983791
+    sha256: "58faee18c54229759287a574f6f8cb1e3b951fa135e403ea9a679d2b18efd778"
+    licence: "no licence file; public download of the openappsec/waf-comparison-project"
+  - name: gotestwaf
+    url: https://github.com/wallarm/gotestwaf/archive/5daeba073823a57e79ba922beef0c2d92a8dd776.zip
+    local: gotestwaf/5daeba07.zip
+    size_bytes: 694706
+    sha256: "af2ac2da45bbdade700ff403505071e60e8383186fdee0cbcc0490d0a57871b5"
+    licence: MIT
+  - name: web-attack-prediction
+    url: https://github.com/niklioni/web-attack-prediction/archive/e08b2e7817a454d7ca8f48d989587af5ef533d0c.zip
+    local: wapred/e08b2e78.zip
+    size_bytes: 3619027
+    sha256: "4d3c0aaec402901c2ffef7d69a24a8e28ae4bb09ccaaff5ac41d50d29b50a8ad"
+    licence: MIT
+  - name: http-params
+    url: https://github.com/Morzeux/HttpParamsDataset/archive/926670a710283f87c05b554680facf3f9530548c.zip
+    local: httpparams/926670a7.zip
+    size_bytes: 875102
+    sha256: "6d91362a4cbeb1e7ede9ece7364ae7c64d0a69423a081aeb9c276d4b10500844"
+    licence: MIT
+  - name: csic-2010-and-ecml-2007
+    url: https://github.com/msudol/Web-Application-Attack-Datasets/archive/424c6e1c1951570473d9d6c0227eaaac6fdd6d02.zip
+    local: csic2010/424c6e1c.zip
+    size_bytes: 166700576
+    sha256: "4a9aa68e444d8a21d3d9e8d961772a75a657137bec2ac1f954487146e9e46b45"
+    licence: GPL-3.0

@@ -27,7 +27,7 @@ from warden.detection.families import FamilyError, load_families
 from warden.detection.risk_score import RiskConfigError
 from warden.detection.sigma_runner import RuleError, load_rules
 from warden.doctor import run_live_checks, run_offline_checks
-from warden.eval import new_data, web_general
+from warden.eval import new_data, web_general, web_sources
 from warden.eval.bench_builder import (
     DEFAULT_DEV_FRACTION,
     BenchBuilderError,
@@ -1652,6 +1652,17 @@ def web_check(
         web_general.check(name, per_label=per_label, seed=seed, only=source)
     ):
         typer.echo(line)
+
+
+@web_app.command("download")
+def web_download() -> None:
+    """Download the public sources the web model learns from (about 1.4 GB), each hash checked."""
+    try:
+        for name, status in web_sources.fetch_archives():
+            typer.echo(f"{status} {name}")
+    except DatasetError as exc:
+        typer.echo(f"web download: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
 
 
 @web_app.command("train")
