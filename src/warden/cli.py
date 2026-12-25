@@ -1660,6 +1660,16 @@ def web_train() -> None:
     typer.echo(f"trained {web_general.train_final().version}")
 
 
+@web_app.command("freeze")
+def web_freeze() -> None:
+    """Hash the model, prompts, patterns and code before the sealed sources are opened."""
+    try:
+        typer.echo(f"frozen: {web_general.freeze()}")
+    except web_general.WebGeneralError as exc:
+        typer.echo(f"web freeze: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+
+
 @shadow_app.command("run")
 def shadow_run(
     logs: Path = typer.Option(..., "--logs", help="Folder with your exported logs."),  # noqa: B008

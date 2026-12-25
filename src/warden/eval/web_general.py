@@ -9,6 +9,8 @@ Results are appended in small chunks, so a run that stops goes on where it was.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import random
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
@@ -159,6 +161,62 @@ def check(name: str, *, per_label: int, seed: int, only: Sequence[str] = ()) -> 
         answer_all(path, chosen, signals, partial(without, source))
         found += results(path)
     return found
+
+
+def frozen_files() -> dict[str, Path]:
+    """Everything that decides an answer."""
+    paths = get_paths()
+    package = Path(__file__).resolve().parents[1]
+    files = {
+        "ml/value_model.joblib": model_dir() / vm.FILE,
+        "config/web_signals.json": paths.config / "web_signals.json",
+        "config/models.yaml": paths.config / "models.yaml",
+        "prompts/web_reader.md": paths.prompts / "web_reader.md",
+        "prompts/web_second_reader.md": paths.prompts / "web_second_reader.md",
+        "agents/web_team.py": package / "agents" / "web_team.py",
+        "security/spotlight.py": package / "security" / "spotlight.py",
+    }
+    for name in ("signals", "value_model", "values"):
+        files[f"web/{name}.py"] = package / "web" / f"{name}.py"
+    return files
+
+
+def _hashes() -> dict[str, str]:
+    # Line ends differ between checkouts; the model file has none to change.
+    return {
+        name: hashlib.sha256(
+            path.read_bytes()
+            if path.suffix == ".joblib"
+            else path.read_bytes().replace(b"\r\n", b"\n")
+        ).hexdigest()
+        for name, path in frozen_files().items()
+    }
+
+
+def freeze_path() -> Path:
+    return get_paths().root / "reports" / "final" / "general" / "freeze.json"
+
+
+def freeze() -> Path:
+    """Write down what will be tested on the sealed sources. Done once, before they are opened."""
+    path = freeze_path()
+    if path.exists():
+        raise WebGeneralError("already frozen")
+    path.write_text(json.dumps(_hashes(), indent=1) + "\n", encoding="utf-8", newline="\n")
+    return path
+
+
+def check_freeze() -> None:
+    """Refuse a test of anything but the frozen design."""
+    path = freeze_path()
+    if not path.is_file():
+        raise WebGeneralError("nothing is frozen")
+    frozen, now = json.loads(path.read_text(encoding="utf-8")), _hashes()
+    changed = sorted(
+        name for name in frozen.keys() | now.keys() if frozen.get(name) != now.get(name)
+    )
+    if changed:
+        raise WebGeneralError(f"changed since the freeze: {', '.join(changed)}")
 
 
 def _share(rows: Sequence[WebResult], answer: Callable[[WebResult], BinaryLabel | None]) -> float:

@@ -100,3 +100,22 @@ def test_a_stopped_run_goes_on_and_a_silent_model_is_no_answer(
     assert path.read_text(encoding="utf-8").startswith(first)
     assert [row.number for row in found] == list(range(25))
     assert all(row.combined is None and row.why == "no answer" for row in found)
+
+
+def test_a_change_after_the_freeze_stops_the_test(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    part = tmp_path / "prompt.md"
+    part.write_bytes(b"one\r\ntwo")
+    monkeypatch.setattr(wg, "frozen_files", lambda: {"prompt.md": part})
+    monkeypatch.setattr(wg, "freeze_path", lambda: tmp_path / "freeze.json")
+    with pytest.raises(wg.WebGeneralError, match="nothing is frozen"):
+        wg.check_freeze()
+    wg.freeze()
+    part.write_bytes(b"one\ntwo")  # another checkout, the same text
+    wg.check_freeze()
+    with pytest.raises(wg.WebGeneralError, match="already frozen"):
+        wg.freeze()
+    part.write_bytes(b"one\nthree")
+    with pytest.raises(wg.WebGeneralError, match=r"prompt\.md"):
+        wg.check_freeze()
