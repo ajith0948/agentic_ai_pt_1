@@ -205,7 +205,7 @@ def _aiwaf() -> Iterator[LabelledRequest]:
 
 _NORMAL = "000 - Normal"
 _PASSWORDS = "16 - Dictionary-based Password Attack"
-_KEPT = 2000  # requests of each kind, drawn from 900,000
+_KEPT = 2000  # different requests of each kind, drawn from 900,000
 
 
 def _srbh_rows() -> Iterator[tuple[str, dict[Any, Any]]]:
@@ -236,7 +236,12 @@ def _srbh() -> Iterator[LabelledRequest]:
     rng = random.Random(SEED)  # noqa: S311
     kept: dict[str, list[dict[Any, Any]]] = {}
     seen: Counter[str] = Counter()
+    known: set[int] = set()
     for kind, row in _srbh_rows():
+        same = hash((row["request_http_request"], _text(row["request_body"])))
+        if same in known:  # most of the log is a few pages, asked for again and again
+            continue
+        known.add(same)
         seen[kind] += 1
         own = kept.setdefault(kind, [])
         if len(own) < _KEPT:

@@ -31,3 +31,5 @@ Settled when only the column names and label values were known, before any reque
 
 - SR-BH's "dictionary-based password attack" is reported beside the main number: one request cannot show it (the rule of the first round).
 - OJS keeps its four kinds of attack, also "csrf": a forged payment that looks like ordinary use, so most are expected to be missed.
+- After the freeze, before any answer: the first draw of SR-BH held only 74 different harmless requests, because repeated requests were removed after
+  drawing instead of before. The order was corrected and the sample drawn again.
