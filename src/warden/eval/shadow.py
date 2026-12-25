@@ -25,8 +25,9 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from warden.agents import web_team
 from warden.agents.case_memory import CaseMemory, CaseMemoryError
-from warden.agents.triage_team import explain, triage_alert
+from warden.agents.triage_team import counts_name_hostile_act, explain, triage_alert
 from warden.datasets import sha256_of
 from warden.detection.alert_builder import run_detection
 from warden.detection.families import load_families
@@ -40,7 +41,7 @@ from warden.eval.bench_v2.triage_runs import (
     shared_memory,
 )
 from warden.eval.labeling import LabelingError, cohens_kappa
-from warden.facts.build import flatten
+from warden.facts.build import build_alert_facts, flatten
 from warden.ingest.event_store import EventStore
 from warden.ingest.loaders.apache_loader import iter_apache_batches
 from warden.ingest.loaders.evtx_loader import load_evtx
@@ -57,6 +58,7 @@ from warden.ml.train import TrainedModel
 from warden.models.alerts import Alert
 from warden.models.bench_v2 import BinaryLabel
 from warden.models.config_models import ModelsConfig, ProvenanceConfig
+from warden.models.events import NormalizedEvent
 from warden.models.ml import ModelVariant, TrainingSuite
 from warden.models.risk import RiskWeights
 from warden.models.shadow import (
@@ -68,6 +70,9 @@ from warden.models.shadow import (
     ShadowScore,
 )
 from warden.paths import get_paths, reset_caches
+from warden.web import value_model
+from warden.web.installed import model_dir, signal_set
+from warden.web.site_memory import SiteMemory, SiteMemoryError, pattern_of
 
 SHEET_NAME = "review_sheet.csv"
 REPORT_NAME = "shadow_report.json"
@@ -85,6 +90,7 @@ SHEET_COLUMNS = (
     "note",
 )
 GUESSES_NAME = "guesses.csv"
+ANSWERS_NAME = "site_answers.jsonl"
 GUESS_COLUMNS = (
     "alert_id",
     "rule_title",
@@ -446,6 +452,64 @@ def _notes(
     return notes
 
 
+def _web_guess(
+    router: LLMRouter, web: web_team.WebLayer, alert: Alert, events: Sequence[NormalizedEvent]
+) -> ShadowGuess | None:
+    """The web team's answer, or None when the alert is not one for it."""
+    request = web_team.worst_request(web, events)
+    if request is None or counts_name_hostile_act(build_alert_facts(alert, events, [], None)):
+        return None
+    decision = web_team.decide(
+        router, web.signals, web.model, request, case_id=alert.alert_id, memory=web.memory
+    )
+    return ShadowGuess(
+        team=decision.reading.verdict if decision.reading else decision.verdict,
+        guess=decision.verdict,
+        why=web_team.explain(decision),
+        pattern=pattern_of(web.signals, request),
+    )
+
+
+def _web_layer() -> web_team.WebLayer | None:
+    """The trained web layer with what people answered on this computer, or None without a model."""
+    folder = model_dir()
+    if not folder.is_dir():
+        return None
+    try:
+        return web_team.WebLayer(
+            signals=signal_set(),
+            model=value_model.load(folder),
+            memory=SiteMemory(answers_path()),
+        )
+    except (value_model.ValueModelError, SiteMemoryError, OSError, ValueError) as exc:
+        raise ShadowError(f"the web layer cannot run: {exc}") from exc
+
+
+def answers_path() -> Path:
+    return _shadow_root() / ANSWERS_NAME
+
+
+def learn_shadow(run_id: str, sheet: Path) -> tuple[int, int]:
+    """Keep a person's answers on the web alerts of a run, so that the web team knows this site's
+    habits. Returns how many were kept and how many of the sheet's rows were not web alerts."""
+    report = _load_report(run_id)
+    labels = _read_sheet(sheet, report.sampled_ids)
+    try:
+        memory = SiteMemory(answers_path())
+        if memory.has_run(run_id):
+            raise ShadowError(f"the answers of run {run_id} were kept before")
+        kept = 0
+        for alert_id in report.sampled_ids:
+            guess, label = report.guesses.get(alert_id), labels[alert_id]
+            if guess is None or guess.pattern is None or label not in ("attack", "benign"):
+                continue
+            memory.add(guess.pattern, "attack" if label == "attack" else "benign", run_id=run_id)
+            kept += 1
+    except (SiteMemoryError, OSError) as exc:
+        raise ShadowError(str(exc)) from exc
+    return kept, len(report.sampled_ids) - kept
+
+
 def guess_alerts(
     picked: Sequence[Alert],
     store: EventStore,
@@ -453,8 +517,10 @@ def guess_alerts(
     memory: CaseMemory,
     models: ModelsConfig,
     invoke: Invoker | None,
+    web: web_team.WebLayer | None = None,
 ) -> dict[str, ShadowGuess]:
-    """The triage team on each sampled alert. Whatever fails gives no answer, never "benign"."""
+    """The agents on each sampled alert: the web team (§17.13) where ``web`` is given and the alert
+    holds a web request, else the triage team. What fails gives no answer, never "benign"."""
     path = get_paths().llm_db
     router = LLMRouter(
         models,
@@ -468,6 +534,9 @@ def guess_alerts(
         firm = False
         try:
             events = store.normalized_events(alert.trigger_event_ids)
+            if web is not None and (guess := _web_guess(router, web, alert, events)) is not None:
+                found[alert.alert_id] = guess
+                continue
             decision = triage_alert(router, memory, alert, events)
             team, firm, why = decision.verdict, decision.firm, explain(decision)
         except Exception as exc:  # fail closed; the message could quote a log
@@ -523,10 +592,12 @@ def run_shadow(
         raise ShadowError(f"not a directory: {logs_dir}")
     logs = logs_dir.resolve()
     memory: CaseMemory | None = None
+    web: web_team.WebLayer | None = None
     if agents:  # checked before any log is read
         try:
             memory = shared_memory(get_paths().bench_v2_root.resolve())
             models = local_models(get_paths().config)
+            web = _web_layer()
         except (AgentRunError, BenchIsolationError, CaseMemoryError) as exc:
             raise ShadowError(f"the agents cannot run: {exc}") from exc
     root = _shadow_root()
@@ -574,7 +645,7 @@ def run_shadow(
 
         guesses: dict[str, ShadowGuess] = {}
         if memory is not None:
-            guesses = guess_alerts(picked, store, found.ml, memory, models, invoke)
+            guesses = guess_alerts(picked, store, found.ml, memory, models, invoke, web)
             _write_guesses(run_dir / GUESSES_NAME, picked, found.ml, guesses)
             notes.append(
                 "guesses.csv holds best guesses, not verdicts. Fill the review sheet before you "

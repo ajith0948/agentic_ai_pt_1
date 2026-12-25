@@ -44,7 +44,7 @@ def test_budget_lists_each_configured_model_once_with_full_quota(temp_paths: War
 
     assert result.exit_code == 0, result.output
     lines = [line for line in result.output.splitlines() if "/" in line]
-    labels = [line.split(":")[0] for line in lines]
+    labels = [line.split(": ")[0] for line in lines]
     assert len(labels) == len(set(labels)), "each provider/model pair is listed once"
     flash_lite = "gemini/gemini-3.5-flash-lite: rpm 15/15, rpd 500/500"
     assert any(line.startswith(flash_lite) for line in lines)

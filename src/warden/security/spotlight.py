@@ -82,3 +82,18 @@ class Spotlighter:
             f"{_prepare(value)}\n"
             f"<<END_UNTRUSTED_DATA boundary={self.boundary}>>"
         )
+
+    def lines(self, *, tier: Tier, values: Sequence[tuple[str, str]]) -> str:
+        """Several values in one envelope, one per line, each behind a label that code chose.
+
+        A prepared value holds no line break and no "<", so it can neither add a line nor end the
+        envelope.
+        """
+        if not all(re.fullmatch(r"[a-z_]+", label) for label, _ in values):
+            raise ValueError("a label must be a plain word")
+        body = "\n".join(f"[{label}] {_prepare(value)}" for label, value in values)
+        return (
+            f"<<UNTRUSTED_DATA boundary={self.boundary} tier=T{int(tier)}>>\n"
+            f"{body}\n"
+            f"<<END_UNTRUSTED_DATA boundary={self.boundary}>>"
+        )

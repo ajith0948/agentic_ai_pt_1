@@ -27,7 +27,7 @@ from warden.detection.families import FamilyError, load_families
 from warden.detection.risk_score import RiskConfigError
 from warden.detection.sigma_runner import RuleError, load_rules
 from warden.doctor import run_live_checks, run_offline_checks
-from warden.eval import new_data
+from warden.eval import new_data, web_general
 from warden.eval.bench_builder import (
     DEFAULT_DEV_FRACTION,
     BenchBuilderError,
@@ -122,7 +122,13 @@ from warden.eval.report import (
     write_report_json,
 )
 from warden.eval.review_evidence import ReviewEvidenceError, run_export_evidence
-from warden.eval.shadow import GUESSES_NAME, ShadowError, run_shadow, score_shadow
+from warden.eval.shadow import (
+    GUESSES_NAME,
+    ShadowError,
+    learn_shadow,
+    run_shadow,
+    score_shadow,
+)
 from warden.facts.build import build_alert_facts, other_share
 from warden.governance.approvals import create_approver_keys
 from warden.governance.audit_ledger import AuditLedger
@@ -211,6 +217,8 @@ new_data_app = typer.Typer(
     help="Test on recordings the project had never used.", no_args_is_help=True
 )
 app.add_typer(new_data_app, name="newdata")
+web_app = typer.Typer(help="The web-attack layer.", no_args_is_help=True)
+app.add_typer(web_app, name="web")
 
 
 @app.command()
@@ -1632,6 +1640,26 @@ def new_data_run(suite: str = typer.Option(..., "--suite")) -> None:
         typer.echo(f"{suite} {line}")
 
 
+@web_app.command("check")
+def web_check(
+    name: str = typer.Option(..., "--name", help="Folder the answers go to."),
+    per_label: int = typer.Option(40, "--per-label", help="Attacks, and harmless requests, each."),
+    seed: int = typer.Option(1, "--seed", help="Sampling seed."),
+    source: list[str] = typer.Option([], "--source", help="Only these sources."),  # noqa: B008
+) -> None:
+    """Leave each learning source out in turn and let the web team answer a sample of it."""
+    for line in web_general.summary(
+        web_general.check(name, per_label=per_label, seed=seed, only=source)
+    ):
+        typer.echo(line)
+
+
+@web_app.command("train")
+def web_train() -> None:
+    """Learn the web model from every learning source."""
+    typer.echo(f"trained {web_general.train_final().version}")
+
+
 @shadow_app.command("run")
 def shadow_run(
     logs: Path = typer.Option(..., "--logs", help="Folder with your exported logs."),  # noqa: B008
@@ -1674,6 +1702,20 @@ def shadow_run(
         typer.echo(f"guesses: {report.run_dir / GUESSES_NAME}")
     if not report.events:
         raise typer.Exit(code=1)
+
+
+@shadow_app.command("learn")
+def shadow_learn(
+    run: str = typer.Option(..., "--run", help="Run id printed by shadow run."),
+    sheet: Path = typer.Option(..., "--sheet", help="The filled review sheet."),  # noqa: B008
+) -> None:
+    """Remember a person's answers on web alerts, so that recurring ones are known next time."""
+    try:
+        kept, others = learn_shadow(run, sheet)
+    except ShadowError as exc:
+        typer.echo(f"shadow learn: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"kept {kept} answers; {others} rows were unsure or not answered by the web team")
 
 
 @shadow_app.command("score")

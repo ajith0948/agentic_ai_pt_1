@@ -24,6 +24,7 @@ from warden.eval.bench_v2.triage_runs import CASE_SUITES, cases_path
 from warden.eval.shadow import (
     SHEET_COLUMNS,
     ShadowError,
+    learn_shadow,
     neutralise,
     run_shadow,
     score_shadow,
@@ -35,7 +36,11 @@ from warden.ml import alert_model as am
 from warden.models.alerts import Alert
 from warden.models.facts import AlertFacts
 from warden.models.triage import HostAnswers, SolvedCase, TriageVerdict
+from warden.models.web_reading import WebAnswers, WebSecondLook
+from warden.models.web_request import WebRequest
 from warden.paths import get_paths
+from warden.web import value_model
+from warden.web.installed import model_dir, signal_set
 
 SECRET = "zz-raw-marker"
 
@@ -571,3 +576,81 @@ def test_without_agents_no_model_is_called(tmp_data_dir: Path, web_logs: Path) -
     report = run_shadow(web_logs, invoke=model)
     assert (model.asked, report.guesses) == ([], {})
     assert not (report.run_dir / "guesses.csv").exists()
+
+
+# --- the web team on own logs (§17.13) --------------------------------------------------------
+
+
+def _install_web_model() -> None:
+    signals = signal_set()
+    rows = []
+    for i in range(60):
+        for source in ("one", "two"):
+            good = WebRequest(method="GET", url=f"/{source}/item?id={i}&note=hello+there")
+            bad = WebRequest(method="GET", url=f"/{source}/item?id={i}'+or+{i}={i}--")
+            rows.append(value_model.TrainingRequest(good, False, source, "a"))
+            rows.append(value_model.TrainingRequest(bad, True, source, "b"))
+    value_model.save(value_model.fit(value_model.prepare(signals, rows)), model_dir())
+
+
+class _WebModel(_Model):
+    """Both web readers say ``word``; anything else answers as before."""
+
+    def __init__(self, word: str) -> None:
+        super().__init__()
+        self.word = word
+
+    def __call__(self, route: Any, messages: Any, schema: type[BaseModel]) -> tuple[str, int]:
+        if schema is WebAnswers:
+            self.asked.append(schema.__name__)
+            words = {"payload": "normal_app_data", "kind": "none", "verdict": self.word}
+            return json.dumps(words), 1
+        if schema is WebSecondLook:
+            self.asked.append(schema.__name__)
+            said = {"value": SECRET, "what_it_would_do": SECRET, "verdict": self.word}
+            return json.dumps(said), 1
+        return super().__call__(route, messages, schema)
+
+
+def test_with_a_web_model_the_web_team_reads_web_alerts_and_learns_from_people(
+    tmp_data_dir: Path, tmp_path: Path, web_logs: Path
+) -> None:
+    _solved_cases(tmp_data_dir)
+    _install_web_model()
+    first = _WebModel("attack")
+    report = run_shadow(web_logs, agents=True, invoke=first)
+    read = {i: found for i, found in report.guesses.items() if found.pattern is not None}
+    assert read
+    assert "WebAnswers" in first.asked
+    assert all(found.guess == "attack" for found in read.values())
+    assert any("password guessing" in found.why for found in report.guesses.values())
+    assert SECRET not in (report.run_dir / "guesses.csv").read_text(encoding="utf-8-sig")
+
+    # A person says twice that this is harmless here: it is known from then on.
+    sheet = _filled(report.sheet_path, tmp_path / "a.csv", ["benign"] * len(report.sampled_ids))
+    kept, others = learn_shadow(report.run_id, sheet)
+    assert (kept, kept + others) == (len(read), len(report.sampled_ids))
+    with pytest.raises(ShadowError, match="kept before"):
+        learn_shadow(report.run_id, sheet)
+    again = run_shadow(web_logs, agents=True, invoke=first)
+    learn_shadow(
+        again.run_id,
+        _filled(again.sheet_path, tmp_path / "b.csv", ["benign"] * len(again.sampled_ids)),
+    )
+    first.asked.clear()
+    last = run_shadow(web_logs, agents=True, invoke=first)
+    known = [found for found in last.guesses.values() if found.pattern is not None]
+    assert "WebAnswers" not in first.asked
+    assert all(found.guess == "benign" and "answered this pattern" in found.why for found in known)
+
+
+def test_a_damaged_web_model_stops_before_any_log_is_read(
+    tmp_data_dir: Path, web_logs: Path
+) -> None:
+    _solved_cases(tmp_data_dir)
+    _install_web_model()
+    for path in model_dir().iterdir():
+        path.write_bytes(path.read_bytes() + b"x")
+    with pytest.raises(ShadowError, match="web layer"):
+        run_shadow(web_logs, agents=True, invoke=_Model())
+    assert not list((tmp_data_dir / "shadow").glob("*T*"))

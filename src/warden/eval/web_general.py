@@ -1,0 +1,210 @@
+"""The web layer on sources it did not learn from (ARCHITECTURE §17.13, reports/final/general).
+
+``check`` leaves one learning source out at a time: ML learns from the others and the web team
+answers a sample of the one left out. All design choices were made on these numbers.
+``train_final`` learns from all of them. The sealed sources are read by ``final_test`` only.
+
+Results are appended in small chunks, so a run that stops goes on where it was.
+"""
+
+from __future__ import annotations
+
+import random
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from functools import partial
+from itertools import batched
+from pathlib import Path
+
+from warden.agents.web_team import decide, explain
+from warden.eval import web_sources
+from warden.eval.bench_v2.triage_runs import local_models
+from warden.llm.budget import Budget
+from warden.llm.cassette import Cassette
+from warden.llm.router import LLMRouter, NeedsHuman, default_invoker
+from warden.models.bench_v2 import BinaryLabel
+from warden.models.web_sources import LabelledRequest, WebResult
+from warden.paths import get_paths
+from warden.web import value_model as vm
+from warden.web.installed import model_dir, signal_set
+from warden.web.signals import SignalSet
+
+CHUNK = 10
+_ROWS = "learning.jsonl"
+
+
+class WebGeneralError(RuntimeError):
+    """The step cannot run. The message holds no request text."""
+
+
+def root() -> Path:
+    return get_paths().bench_v2_root.resolve() / "web_general"
+
+
+def _write(path: Path, rows: Iterable[LabelledRequest | WebResult], *, append: bool) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a" if append else "w", encoding="utf-8", newline="\n") as out:
+        out.writelines(row.model_dump_json() + "\n" for row in rows)
+
+
+def learning_rows() -> list[LabelledRequest]:
+    """Every learning request, read once from the sources and kept."""
+    path = root() / _ROWS
+    if not path.is_file():
+        rows = [row for read in web_sources.LEARNING.values() for row in read()]
+        partial = path.with_suffix(".partial")
+        _write(partial, rows, append=False)
+        partial.replace(path)
+    with path.open(encoding="utf-8") as handle:
+        return [LabelledRequest.model_validate_json(line) for line in handle]
+
+
+def training(rows: Sequence[LabelledRequest]) -> list[vm.TrainingRequest]:
+    return [
+        vm.TrainingRequest(
+            request=row.request, attack=row.label == "attack", source=row.source, group=row.group
+        )
+        for row in rows
+    ]
+
+
+def train_final() -> vm.ValueModel:
+    model = vm.fit(vm.prepare(signal_set(), training(learning_rows())), seeds=3)
+    vm.save(model, model_dir())
+    return model
+
+
+def _router() -> LLMRouter:
+    path = root() / "llm.sqlite"
+    return LLMRouter(
+        local_models(get_paths().config),
+        cassette=Cassette(path, mode="record"),
+        budget=Budget(path),
+        invoke=default_invoker({}),  # no key: no hosted provider
+    )
+
+
+def _answer(
+    router: LLMRouter, signals: SignalSet, model: vm.ValueModel, row: LabelledRequest, number: int
+) -> WebResult:
+    ml = model.score(signals, row.request)
+    found = WebResult(
+        source=row.source,
+        number=number,
+        group=row.group,
+        kind=row.kind,
+        label=row.label,
+        ml="attack" if ml.score > 0 else "benign",
+        ml_score=ml.score,
+        reader=None,
+        second_look=None,
+        combined=None,
+        why="",
+    )
+    try:
+        decision = decide(router, signals, model, row.request, case_id=f"{row.source}-{number}")
+    except NeedsHuman:
+        return found.model_copy(update={"why": "no answer"})
+    return found.model_copy(
+        update={
+            "reader": decision.reading.verdict if decision.reading else None,
+            "second_look": decision.second_look,
+            "combined": decision.verdict,
+            "why": explain(decision),
+        }
+    )
+
+
+def results(path: Path) -> list[WebResult]:
+    if not path.is_file():
+        return []
+    with path.open(encoding="utf-8") as handle:
+        return [WebResult.model_validate_json(line) for line in handle]
+
+
+def answer_all(
+    path: Path,
+    rows: Sequence[LabelledRequest],
+    signals: SignalSet,
+    model: Callable[[], vm.ValueModel],
+) -> None:
+    """Answer ``rows`` of one source, skipping what ``path`` already holds."""
+    done = {result.number for result in results(path)}
+    left = [(number, row) for number, row in enumerate(rows) if number not in done]
+    if not left:
+        return
+    router, fitted = _router(), model()
+    for chunk in batched(left, CHUNK):
+        _write(path, [_answer(router, signals, fitted, row, n) for n, row in chunk], append=True)
+
+
+def check(name: str, *, per_label: int, seed: int, only: Sequence[str] = ()) -> list[WebResult]:
+    """Every learning source with both labels, each answered by a model that never saw it."""
+    rows, signals = learning_rows(), signal_set()
+    folder = root() / "check" / name
+    prepared: list[vm.Prepared] = []
+
+    def without(source: str) -> vm.ValueModel:
+        if not prepared:
+            prepared.append(vm.prepare(signals, training(rows)))
+        return vm.fit(prepared[0], without=source)
+
+    found = []
+    for source in web_sources.LEARNING:
+        own = [row for row in rows if row.source == source]
+        if len({row.label for row in own}) < 2 or (only and source not in only):
+            continue
+        path = folder / f"{source}.jsonl"
+        chosen = web_sources.sample(own, per_label, seed=seed)
+        answer_all(path, chosen, signals, partial(without, source))
+        found += results(path)
+    return found
+
+
+def _share(rows: Sequence[WebResult], answer: Callable[[WebResult], BinaryLabel | None]) -> float:
+    return sum(answer(row) == row.label for row in rows) / len(rows) if rows else float("nan")
+
+
+ANSWERS: dict[str, Callable[[WebResult], BinaryLabel | None]] = {
+    "ML": lambda row: row.ml,
+    "agents": lambda row: row.reader,
+    "combined": lambda row: row.combined,
+}
+
+
+def interval(
+    rows: Sequence[WebResult],
+    answer: Callable[[WebResult], BinaryLabel | None],
+    *,
+    draws: int = 1000,
+) -> tuple[float, float]:
+    """95% interval of the share that is right, drawing whole groups with replacement."""
+    groups: dict[tuple[str, str], list[bool]] = defaultdict(list)
+    for row in rows:
+        groups[row.source, row.group].append(answer(row) == row.label)
+    names, rng, shares = sorted(groups), random.Random(0), []  # noqa: S311
+    for _ in range(draws):
+        drawn = [x for name in rng.choices(names, k=len(names)) for x in groups[name]]
+        shares.append(sum(drawn) / len(drawn))
+    shares.sort()
+    return shares[int(draws * 0.025)], shares[int(draws * 0.975)]
+
+
+def summary(rows: Sequence[WebResult]) -> Iterator[str]:
+    """One line per source and answer; "mean" counts every source the same."""
+    sources = list(dict.fromkeys(row.source for row in rows))
+    for name, answer in ANSWERS.items():
+        shares = []
+        for source in sources:
+            own = [row for row in rows if row.source == source]
+            shares.append(_share(own, answer))
+            attacks = [row for row in own if row.label == "attack"]
+            harmless = [row for row in own if row.label == "benign"]
+            low, high = interval(own, answer)
+            yield (
+                f"{name:9}{source:14} right {shares[-1]:6.1%} [{low:.0%}, {high:.0%}] of {len(own)}"
+                f"  found {sum(answer(r) == 'attack' for r in attacks)}/{len(attacks)}"
+                f"  false alarms {sum(answer(r) == 'attack' for r in harmless)}/{len(harmless)}"
+                f"  no answer {sum(answer(r) is None for r in own)}"
+            )
+        yield f"{name:9}mean of sources {sum(shares) / len(shares):.1%}, worst {min(shares):.1%}"

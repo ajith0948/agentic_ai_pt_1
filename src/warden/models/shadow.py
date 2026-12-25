@@ -42,6 +42,7 @@ class ShadowGuess(BaseModel):
     team: BinaryLabel | None  # None: no accepted answer
     guess: BinaryLabel | None  # §17.11; None: a person looks
     why: str  # fixed words only
+    pattern: str | None = None  # §17.13, a hash; None: not answered by the web team
 
 
 class ShadowReport(BaseModel):
