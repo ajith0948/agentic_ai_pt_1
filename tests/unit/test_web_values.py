@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from hypothesis import given
@@ -49,6 +51,32 @@ def test_query_form_json_and_multipart_give_the_same_kind_of_values() -> None:
     assert ("user", "bob") in found
     assert ("f", "<?php") in found
     assert ("field or file name", "s.php") in found
+
+
+def test_readable_text_inside_base64_is_a_value_too() -> None:
+    once = base64.b64encode(b"; cat /etc/hosts && id #").decode()
+    twice = base64.b64encode(once.encode()).decode()
+    for wrapped in (once, twice, twice.rstrip("="), quote(twice)):
+        found = _texts(WebRequest(method="GET", url=f"/a?c={wrapped}"))
+        assert ("c", wrapped) in found
+        assert ("c (Base64)", "; cat /etc/hosts && id #") in found
+    plus = base64.b64encode(b"<?xml ~~~ >>> system('id') ?>").decode()
+    assert "+" in plus
+    assert any("system" in t for _, t in _texts(WebRequest(method="GET", url=f"/a?c={plus}")))
+    token = ".".join(
+        base64.urlsafe_b64encode(part).decode().rstrip("=")
+        for part in (b'{"alg":"none","typ":"JWT"}', b'{"sub":"1","admin":true}')
+    )
+    texts = [
+        t
+        for _, t in _texts(WebRequest(method="GET", url="/", headers=(("Auth", token),)), "header")
+    ]
+    assert '{"alg":"none","typ":"JWT"}' in texts
+
+
+def test_ids_and_random_strings_are_not_taken_for_base64() -> None:
+    for plain in ("479e5c321685f6e20cbbf93c38ae334c", "summer-collection-2024-shoes", "x" * 40):
+        assert _texts(WebRequest(method="GET", url=f"/a?c={plain}")) == [("c", plain)]
 
 
 def test_unparsed_bodies_are_kept_whole() -> None:

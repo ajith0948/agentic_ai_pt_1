@@ -14,11 +14,12 @@ import json
 import random
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextlib import suppress
 from functools import partial
 from itertools import batched
 from pathlib import Path
 
-from warden.agents.web_team import decide, explain
+from warden.agents.web_team import decide, explain, ml_opinion, read_request
 from warden.eval import web_sealed, web_sources
 from warden.eval.bench_v2.triage_runs import local_models
 from warden.llm.budget import Budget
@@ -90,31 +91,29 @@ def _router() -> LLMRouter:
 def _answer(
     router: LLMRouter, signals: SignalSet, model: vm.ValueModel, row: LabelledRequest, number: int
 ) -> WebResult:
-    ml = model.score(signals, row.request)
-    found = WebResult(
+    """The team's answer, and beside it what ML and the reader say on their own. The team asks the
+    reader about unclear requests only; here it reads every one, so that it can be judged."""
+    case_id = f"{row.source}-{number}"
+    reader: BinaryLabel | None = None
+    combined: BinaryLabel | None = None
+    why = "no answer"
+    with suppress(NeedsHuman):
+        reader = read_request(router, signals, row.request, case_id=case_id).verdict
+    with suppress(NeedsHuman):
+        decision = decide(router, signals, model, row.request, case_id=case_id)
+        combined, why = decision.verdict, explain(decision)
+    score = model.score(signals, row.request).score
+    return WebResult(
         source=row.source,
         number=number,
         group=row.group,
         kind=row.kind,
         label=row.label,
-        ml="attack" if ml.score > 0 else "benign",
-        ml_score=ml.score,
-        reader=None,
-        second_look=None,
-        combined=None,
-        why="",
-    )
-    try:
-        decision = decide(router, signals, model, row.request, case_id=f"{row.source}-{number}")
-    except NeedsHuman:
-        return found.model_copy(update={"why": "no answer"})
-    return found.model_copy(
-        update={
-            "reader": decision.reading.verdict if decision.reading else None,
-            "second_look": decision.second_look,
-            "combined": decision.verdict,
-            "why": explain(decision),
-        }
+        ml=ml_opinion(score),
+        ml_score=score,
+        reader=reader,
+        combined=combined,
+        why=why,
     )
 
 
@@ -173,7 +172,6 @@ def frozen_files() -> dict[str, Path]:
         "config/web_signals.json": paths.config / "web_signals.json",
         "config/models.yaml": paths.config / "models.yaml",
         "prompts/web_reader.md": paths.prompts / "web_reader.md",
-        "prompts/web_second_reader.md": paths.prompts / "web_second_reader.md",
         "agents/web_team.py": package / "agents" / "web_team.py",
         "security/spotlight.py": package / "security" / "spotlight.py",
     }
@@ -195,7 +193,7 @@ def _hashes() -> dict[str, str]:
 
 
 def freeze_path() -> Path:
-    return get_paths().root / "reports" / "final" / "general" / "freeze.json"
+    return get_paths().root / "reports" / "final" / "general" / "freeze_2.json"
 
 
 def freeze() -> Path:
@@ -272,17 +270,15 @@ def summary(rows: Sequence[WebResult]) -> Iterator[str]:
 def final_samples() -> dict[str, list[LabelledRequest]]:
     """The sealed samples, drawn once and kept. Refused when the design changed since the freeze."""
     check_freeze()
-    folder = root() / "final" / "samples"
+    folder = root() / "final_2" / "samples"
     if not folder.is_dir():
         known = {web_sealed.key(row.request) for row in learning_rows()}
         drawn: dict[str, list[LabelledRequest]] = {}
         for source, read in web_sealed.SEALED.items():
             rows = web_sealed.fresh(read(), known)
-            brute = [row for row in rows if row.source.endswith("_bruteforce")]
             drawn[source] = web_sealed.draw([row for row in rows if row.source == source])
-            if brute:
-                sample = web_sealed.draw(brute)[: web_sealed.SMALL]
-                drawn[sample[0].source] = sample
+            if beside := [row for row in rows if row.source != source]:
+                drawn[beside[0].source] = web_sealed.draw(beside)[: web_sealed.SMALL]
         partial = folder.with_name("samples.partial")
         for source, rows in drawn.items():
             _write(partial / f"{source}.jsonl", rows, append=False)
@@ -299,7 +295,7 @@ def final_test() -> list[WebResult]:
     signals = signal_set()
     found = []
     for source, rows in final_samples().items():
-        path = root() / "final" / "answers" / f"{source}.jsonl"
+        path = root() / "final_2" / "answers" / f"{source}.jsonl"
         answer_all(path, rows, signals, lambda: vm.load(model_dir()))
         found += results(path)
     return found

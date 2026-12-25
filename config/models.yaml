@@ -75,24 +75,13 @@ roles:
       rpm: 120
       rpd: 20000
 
-  # The web team (ARCHITECTURE §17.13): two readers of raw web requests. The larger model fits an
+  # The web team (ARCHITECTURE §17.13): the reader of raw web requests. The larger model fits an
   # 8 GB graphics card and was right on far more learning alerts than the 4B one.
   web_reader:
     - provider: ollama
       model: qwen3.5:9b
       structured_method: json_schema
       max_tokens: 120
-      num_ctx: 8192
-      think: false
-      timeout_s: 90
-      rpm: 120
-      rpd: 20000
-
-  web_second_reader:
-    - provider: ollama
-      model: qwen3.5:9b
-      structured_method: json_schema
-      max_tokens: 400
       num_ctx: 8192
       think: false
       timeout_s: 90

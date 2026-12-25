@@ -63,7 +63,6 @@ _LLM_STAGES: Final[tuple[tuple[str, str], ...]] = (
     ("host_reader", "Host-log reader"),
     ("triage_judge", "Triage judge"),
     ("web_reader", "Web reader"),
-    ("web_second_reader", "Second web reader"),
     ("proposer", "Proposer"),
     ("challenger", "Challenger"),
     ("judge", "Judge"),

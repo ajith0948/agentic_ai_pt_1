@@ -1,6 +1,6 @@
 # Second round: a better design, tested on new sealed sources
 
-Written 2026-12-25, 17:55, before any of the new sources was opened. The first round and its result stay as they are ([results.md](results.md)).
+Written 2026-12-25, 17:46, before any of the new sources was opened. The first round and its result stay as they are ([results.md](results.md)).
 
 **Why a second round.** The combined answer was right on 80.3% on average but missed the goal on three of four sources. The four sources are now
 known, so they can teach but no longer prove anything.
@@ -26,3 +26,8 @@ attack only if the original label says so. Main number: right out of all, combin
 source is reported beside it. Goal: at least 80% on each.
 
 A fourth candidate (an SQL injection set on Mendeley Data) was dropped because its download is behind a bot check.
+
+Settled when only the column names and label values were known, before any request was read:
+
+- SR-BH's "dictionary-based password attack" is reported beside the main number: one request cannot show it (the rule of the first round).
+- OJS keeps its four kinds of attack, also "csrf": a forged payment that looks like ordinary use, so most are expected to be missed.

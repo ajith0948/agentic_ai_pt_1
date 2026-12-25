@@ -1,6 +1,7 @@
-"""The sealed sources of the final web test (ARCHITECTURE §17.13, reports/final/general/PLAN.md).
+"""The sealed sources of the two web tests (ARCHITECTURE §17.13, reports/final/general).
 
-Written after the design was frozen. ``web_general.final_test`` is the only caller; it refuses to
+``FIRST`` was opened by the first test (PLAN.md) and is learned from since (``opened``). ``SEALED``
+belongs to the second one (PLAN_2.md): ``web_general.final_test`` is its only caller and refuses to
 run when anything that decides an answer has changed since the freeze.
 
 The files are untrusted data: they are parsed, never run, and no message repeats their text.
@@ -14,14 +15,18 @@ import io
 import random
 import re
 import zipfile
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
+import pandas as pd
 import yaml
 
 from warden.eval.new_data import looks_odd, raw_root
 from warden.eval.web_sources import (
     SEED,
+    SourceError,
     header_lines,
     make_request,
     open_archive,
@@ -31,10 +36,10 @@ from warden.eval.web_sources import (
 from warden.models.bench_v2 import BinaryLabel
 from warden.models.web_request import WebRequest
 from warden.models.web_sources import LabelledRequest
+from warden.paths import get_paths
 
 PER_LABEL = 150
 SMALL = 40  # brute force: one request cannot show it, so a few are enough to say so
-MAIN = ("blazehttp", "modsecwp", "popovic", "wafworth")  # these make the main number
 _CELL = re.compile(rb'<c r="([A-Z]+)\d+"[^>]*?(?:/>|>(.*?)</c>)', re.DOTALL)
 _TAG = re.compile(rb"<[^>]+>")
 _POPOVIC = {"1": "xss", "2": "sqli", "3": "cmdi", "4": "lfi", "5": "ssrf"}
@@ -155,21 +160,129 @@ def _modsecwp() -> Iterator[LabelledRequest]:
             yield _row(source, kind, "benign" if kind == "normal" else "attack", request)
 
 
-def _sealed_sites() -> Iterator[LabelledRequest]:
-    return sites(sealed=True, each=12)
-
-
-SEALED: Mapping[str, Callable[[], Iterator[LabelledRequest]]] = {
+FIRST: Mapping[str, Callable[[], Iterator[LabelledRequest]]] = {
     "blazehttp": _blazehttp,
     "modsecwp": _modsecwp,
     "popovic": _popovic,
     "wafworth": _wafworth,
     "popovic_rewritten": _popovic_rewritten,  # attacks only
-    "openappsec": _sealed_sites,  # harmless requests of real sites only
 }
 
 
-OPENED = ("blazehttp", "modsecwp", "popovic", "wafworth", "popovic_rewritten")
+def _text(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _headers(row: Mapping[Any, Any], columns: Mapping[str, str]) -> list[tuple[str, str]]:
+    return [(name, text) for name, column in columns.items() if (text := _text(row[column]))]
+
+
+def _ojs() -> Iterator[LabelledRequest]:
+    """Requests to a journal system. "csrf" is a forged payment: it looks like ordinary use."""
+    columns = {
+        "Host": "host",
+        "User-Agent": "user_agent",
+        "Referer": "referer",
+        "Origin": "origin",
+        "Content-Type": "content_type",
+    }
+    for row in pd.read_csv(raw_root() / "sealed2_ojs" / "ojs.csv").to_dict("records"):
+        body = _text(row["request_body"])
+        request = make_request(
+            row["method"], row["uri"], _headers(row, columns), "" if body == "-" else body
+        )
+        kind = str(row["label"])
+        yield _row("ojs", kind, "benign" if kind == "normal" else "attack", request)
+
+
+def _aiwaf() -> Iterator[LabelledRequest]:
+    table = pd.read_parquet(raw_root() / "sealed2_aiwaf" / "train.parquet")
+    for text, kind in zip(table["text"], table["label"], strict=True):
+        request = raw_request(text)
+        if request is not None:
+            yield _row("aiwaf", kind, "attack" if kind == "malicious" else "benign", request)
+
+
+_NORMAL = "000 - Normal"
+_PASSWORDS = "16 - Dictionary-based Password Attack"
+_KEPT = 2000  # requests of each kind, drawn from 900,000
+
+
+def _srbh_rows() -> Iterator[tuple[str, dict[Any, Any]]]:
+    """Kind and columns. Harmless only if the first and the corrected labels say so; an attack only
+    if the first ones do."""
+    folder = raw_root() / "sealed2_srbh"
+    first = pd.read_csv(folder / "data_capec_multilabel.csv", chunksize=50_000, low_memory=False)
+    fixed = pd.read_csv(
+        folder / "data_capec_multilabel_fix.csv",
+        chunksize=50_000,
+        usecols=[_NORMAL, "request_http_request"],
+        low_memory=False,
+    )
+    for part, other in zip(first, fixed, strict=True):
+        if not part["request_http_request"].equals(other["request_http_request"]):
+            raise SourceError("srbh: the two label files do not hold the same requests")
+        kinds = [name for name in part.columns if re.match(r"\d+ - ", name) and name != _NORMAL]
+        for row, still in zip(part.to_dict("records"), other[_NORMAL], strict=True):
+            named = [name for name in kinds if row[name] == 1]
+            if row[_NORMAL] == 1 and not named:
+                if still == 1:
+                    yield "normal", row
+            elif named:
+                yield named[0] if named != [_PASSWORDS] else _PASSWORDS, row
+
+
+def _srbh() -> Iterator[LabelledRequest]:
+    rng = random.Random(SEED)  # noqa: S311
+    kept: dict[str, list[dict[Any, Any]]] = {}
+    seen: Counter[str] = Counter()
+    for kind, row in _srbh_rows():
+        seen[kind] += 1
+        own = kept.setdefault(kind, [])
+        if len(own) < _KEPT:
+            own.append(row)
+        elif (place := rng.randrange(seen[kind])) < _KEPT:
+            own[place] = row
+    columns = {
+        "User-Agent": "request_user_agent",
+        "Referer": "request_referer",
+        "Origin": "request_origin",
+        "Cookie": "request_cookie",
+        "Content-Type": "request_content_type",
+    }
+    for kind, rows in sorted(kept.items()):
+        for row in rows:
+            request = make_request(
+                row["request_http_method"],
+                row["request_http_request"],
+                _headers(row, columns),
+                _text(row["request_body"]),
+            )
+            source = "srbh_passwords" if kind == _PASSWORDS else "srbh"
+            yield _row(source, kind, "benign" if kind == "normal" else "attack", request)
+
+
+def _new_sites() -> Iterator[LabelledRequest]:
+    """Requests of real people on sites that neither training nor the first test used."""
+    used = {row.group for row in first_sample("openappsec")}
+    return (row for row in sites(sealed=True, each=2) if row.group not in used)
+
+
+def first_sample(source: str) -> list[LabelledRequest]:
+    path = get_paths().bench_v2_root.resolve() / "web_general" / "final" / "samples"
+    with (path / f"{source}.jsonl").open(encoding="utf-8") as handle:
+        return [LabelledRequest.model_validate_json(line) for line in handle]
+
+
+SEALED: Mapping[str, Callable[[], Iterator[LabelledRequest]]] = {
+    "srbh": _srbh,
+    "ojs": _ojs,
+    "aiwaf": _aiwaf,
+    "openappsec": _new_sites,  # harmless requests only
+}
+MAIN = ("srbh", "ojs", "aiwaf")  # these make the main number
+
+
 _OPENED_CAP = 2500
 
 
@@ -177,8 +290,8 @@ def opened() -> list[LabelledRequest]:
     """The sources of the first test. They were opened by it, so later rounds learn from them. The
     rewritten attacks count as one source with the ones they come from."""
     found = []
-    for name in OPENED:
-        rows = [row for row in fresh(SEALED[name](), set()) if row.source == name]
+    for name, read in FIRST.items():
+        rows = [row for row in fresh(read(), set()) if row.source == name]
         for label in ("attack", "benign"):
             own = [row for row in rows if row.label == label]
             found += _spread(own, _OPENED_CAP, f"{SEED}/{label}")

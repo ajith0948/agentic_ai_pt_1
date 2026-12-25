@@ -7,11 +7,12 @@ hostile: every pattern is linear, and depth, number and length are bounded.
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import re
 from collections.abc import Iterator
-from urllib.parse import unquote_plus
+from urllib.parse import unquote, unquote_plus
 
 from warden.models.events import NormalizedEvent
 from warden.models.web_request import RequestValue, WebRequest
@@ -21,6 +22,9 @@ MAX_TEXT = 2000  # of one value; the middle of a longer one is left out
 _MAX_BODY = 200_000
 _MAX_DEPTH = 40
 _PLAIN_NAME = 80
+_BASE64 = re.compile(r"[A-Za-z0-9+/_-]{16,}={0,2}")
+_URL_SAFE = str.maketrans("-_", "+/")
+_MAX_WRAPPED = 5  # Base64 parts looked into per value
 _ROUNDS = 3  # how often a value is decoded
 # Headers that a browser or proxy fills in and that no attack list targets.
 _PLAIN_HEADERS = frozenset(
@@ -69,6 +73,35 @@ def decoded(text: str) -> str:
             break
         text = after
     return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def base64_texts(text: str) -> list[str]:
+    """What stands inside the Base64 parts of ``text``, also when wrapped more than once. Only
+    readable text counts: a random id decodes to noise."""
+    found = []
+    for part in _BASE64.findall(unquote(text))[:_MAX_WRAPPED]:
+        inner, readable = part, None
+        for _ in range(_ROUNDS):
+            opened = _base64_text(inner)
+            if opened is None:
+                break
+            inner = readable = opened
+        if readable is not None:
+            found.append(readable)
+    return found
+
+
+def _base64_text(text: str) -> str | None:
+    text = text.strip().rstrip("=")
+    if _BASE64.fullmatch(text) is None:
+        return None
+    try:
+        raw = base64.b64decode(text.translate(_URL_SAFE) + "=" * (-len(text) % 4), validate=True)
+        opened = raw.decode("utf-8")
+    except ValueError:
+        return None
+    readable = sum(c.isprintable() or c in "\r\n\t" for c in opened)
+    return opened if readable >= 0.95 * len(opened) else None
 
 
 def is_plain_name(name: str) -> bool:
@@ -157,13 +190,21 @@ def _clean(value: RequestValue) -> RequestValue:
     return value.model_copy(update={"text": text, "name": name})
 
 
+def _unwrapped(value: RequestValue) -> list[RequestValue]:
+    return [
+        value.model_copy(update={"name": f"{value.name} (Base64)".lstrip(), "text": text})
+        for text in base64_texts(value.text[:_MAX_BODY])
+    ]
+
+
 def request_values(request: WebRequest) -> list[RequestValue]:
     """The path first, then every value once, in the order of the request. Names of parameters are
-    values too when they are not plain ones."""
+    values too when they are not plain ones, and so is readable text inside Base64."""
     path, _, query = request.url.partition("?")
     found = [RequestValue(place="path", text=path)]
     for source in (_pairs(query) if query else (), _body(request.body), _headers(request.headers)):
         found += source
+    found = [inner for value in found for inner in (value, *_unwrapped(value))]
     if len(found) > MAX_VALUES:  # filler goes in the middle, as in ``shorten``
         found = found[: MAX_VALUES // 2] + found[-MAX_VALUES // 2 :]
     return list(dict.fromkeys(_clean(value) for value in found))

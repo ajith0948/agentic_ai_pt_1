@@ -61,7 +61,6 @@ def _result(label: BinaryLabel, combined: BinaryLabel | None, number: int = 0) -
         ml="attack",
         ml_score=1.0,
         reader=combined,
-        second_look=None,
         combined=combined,
         why="",
     )
@@ -94,6 +93,7 @@ def test_a_stopped_run_goes_on_and_a_silent_model_is_no_answer(
         raise NeedsHuman("web_reader", "no reply")
 
     monkeypatch.setattr(wg, "decide", silent)
+    monkeypatch.setattr(wg, "read_request", silent)
     rows = [_row(i, "attack", "g") for i in range(25)]
     path = tmp_path / "s.jsonl"
     signals = wg.signal_set()

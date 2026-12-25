@@ -14,7 +14,7 @@ from pydantic import BaseModel, ValidationError
 from warden.agents import web_team
 from warden.llm.prompts import load_prompt
 from warden.llm.router import NeedsHuman
-from warden.models.web_reading import AttackKind, Payload, WebAnswers, WebDecision, WebSecondLook
+from warden.models.web_reading import AttackKind, Payload, WebAnswers, WebDecision
 from warden.models.web_request import RequestValue, WebRequest, WebScore
 from warden.paths import get_paths
 from warden.web.signals import SignalSet, load_signals
@@ -39,13 +39,8 @@ class _Model(ValueModel):
 
 
 class _Router:
-    def __init__(self, first: str, second: str | Exception = "benign") -> None:
-        self.replies: dict[str, Mapping[str, str] | Exception] = {
-            web_team.READER: {**READ, "verdict": first},
-            web_team.SECOND_READER: second
-            if isinstance(second, Exception)
-            else {"value": SECRET, "what_it_would_do": SECRET, "verdict": second},
-        }
+    def __init__(self, reply: str | Exception) -> None:
+        self.reply = reply if isinstance(reply, Exception) else {**READ, "verdict": reply}
         self.sent: list[tuple[str, str]] = []
         self.guards: list[Any] = []
 
@@ -61,10 +56,9 @@ class _Router:
     ) -> tuple[BaseModel, None]:
         self.sent.append((role, messages[0]["content"]))
         self.guards.append(validate)
-        reply = self.replies[role]
-        if isinstance(reply, Exception):
-            raise reply
-        return schema.model_validate_json(json.dumps(reply)), None
+        if isinstance(self.reply, Exception):
+            raise self.reply
+        return schema.model_validate_json(json.dumps(self.reply)), None
 
 
 def _decide(router: _Router, signals: SignalSet, score: float, request: WebRequest) -> WebDecision:
@@ -74,32 +68,31 @@ def _decide(router: _Router, signals: SignalSet, score: float, request: WebReque
 PLAIN = WebRequest(method="GET", url="/search?q=red+shoes")
 
 
-@pytest.mark.parametrize(("score", "word"), [(1.0, "attack"), (-1.0, "benign")])
-def test_when_both_agree_nobody_else_is_asked(signals: SignalSet, score: float, word: str) -> None:
-    router = _Router(word)
+@pytest.mark.parametrize(("score", "word"), [(2.6, "attack"), (-4.1, "benign")])
+def test_when_ml_is_sure_no_model_is_asked(signals: SignalSet, score: float, word: str) -> None:
+    router = _Router(NeedsHuman(web_team.READER, "must not be asked"))
     decision = _decide(router, signals, score, PLAIN)
-    assert (decision.verdict, decision.second_look) == (word, None)
+    assert (decision.verdict, decision.reading, router.sent) == (word, None, [])
+    assert web_team.explain(decision).endswith(f"ML is sure: {word}")
+
+
+@pytest.mark.parametrize("word", ["attack", "benign"])
+@pytest.mark.parametrize("score", [2.4, 0.0, -3.9])
+def test_the_reader_decides_everything_between(signals: SignalSet, score: float, word: str) -> None:
+    router = _Router(word)
+    assert _decide(router, signals, score, PLAIN).verdict == word
     assert [role for role, _ in router.sent] == [web_team.READER]
 
 
-@pytest.mark.parametrize("last", ["attack", "benign"])
-@pytest.mark.parametrize(("score", "first"), [(1.0, "benign"), (-1.0, "attack")])
-def test_a_disagreement_is_settled_by_the_second_reader(
-    signals: SignalSet, score: float, first: str, last: str
-) -> None:
-    decision = _decide(_Router(first, last), signals, score, PLAIN)
-    assert decision.verdict == decision.second_look == last
-
-
 def test_a_missing_answer_is_never_benign(signals: SignalSet) -> None:
-    router = _Router("benign", NeedsHuman(web_team.SECOND_READER, "no reply"))
+    router = _Router(NeedsHuman(web_team.READER, "no reply"))
     with pytest.raises(NeedsHuman):
-        _decide(router, signals, 1.0, PLAIN)
+        _decide(router, signals, -1.0, PLAIN)
 
 
-def test_no_word_of_a_reader_that_quotes_the_request_leaves_the_module(signals: SignalSet) -> None:
+def test_no_word_of_the_request_leaves_the_module(signals: SignalSet) -> None:
     request = WebRequest(method="GET", url=f"/a?{SECRET}={SECRET}")
-    decision = _decide(_Router("attack", "attack"), signals, -1.0, request)
+    decision = _decide(_Router("attack"), signals, -1.0, request)
     assert SECRET not in decision.model_dump_json()
     assert SECRET not in web_team.explain(decision)
 
@@ -112,9 +105,9 @@ def test_everything_from_the_request_is_inside_an_envelope(signals: SignalSet) -
         headers=(("X-" + SECRET, text), ("Cookie", f"{SECRET}={SECRET}")),
         body=json.dumps({text: text}),
     )
-    router = _Router("attack", "attack")
+    router = _Router("attack")
     _decide(router, signals, -1.0, request)
-    assert len(router.sent) == 2
+    assert len(router.sent) == 1
     for _, prompt in router.sent:
         assert SECRET in prompt
         outside, inside = [], False
@@ -156,16 +149,11 @@ def test_the_first_reader_can_only_answer_in_fixed_words() -> None:
     assert SECRET not in str(caught.value)
 
 
-@pytest.mark.parametrize(
-    ("role", "schema"),
-    [(web_team.READER, WebAnswers), (web_team.SECOND_READER, WebSecondLook)],
-)
-def test_the_prompts_name_the_schema_and_every_word(role: str, schema: type[BaseModel]) -> None:
-    template = load_prompt(get_paths().prompts / f"{role}.md")
-    assert (template.role, template.schema) == (role, schema.__name__)
-    if schema is WebAnswers:
-        for word in (*get_args(Payload), *get_args(AttackKind)):
-            assert word in template.body
+def test_the_prompt_names_the_schema_and_every_word() -> None:
+    template = load_prompt(get_paths().prompts / f"{web_team.READER}.md")
+    assert (template.role, template.schema) == (web_team.READER, WebAnswers.__name__)
+    for word in (*get_args(Payload), *get_args(AttackKind)):
+        assert word in template.body
 
 
 def test_the_explanation_is_in_plain_fixed_words(signals: SignalSet) -> None:
@@ -175,18 +163,17 @@ def test_the_explanation_is_in_plain_fixed_words(signals: SignalSet) -> None:
         reading=WebAnswers(
             payload="code_or_commands", kind="sql_or_query_injection", verdict="attack"
         ),
-        second_look=None,
     )
     assert web_team.explain(decision) == (
         "ML score +2.0 on the worst value (argument); known attack patterns there: sql_injection; "
-        "reader: attack, code_or_commands, sql_or_query_injection; both agree"
+        "reader: attack, code_or_commands, sql_or_query_injection"
     )
 
 
 def test_a_pattern_that_people_of_the_site_answered_is_not_sent_to_a_model(
     signals: SignalSet,
 ) -> None:
-    memory, router = SiteMemory(), _Router("attack", "attack")
+    memory, router = SiteMemory(), _Router("attack")
     for _ in range(NEEDED):
         memory.add(pattern_of(signals, PLAIN), "benign")
     decision = web_team.decide(

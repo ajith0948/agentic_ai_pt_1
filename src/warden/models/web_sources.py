@@ -50,6 +50,5 @@ class WebResult(_Model):
     ml: BinaryLabel
     ml_score: float
     reader: BinaryLabel | None
-    second_look: BinaryLabel | None
     combined: BinaryLabel | None  # None: no answer, counted as wrong
     why: str

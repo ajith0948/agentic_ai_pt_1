@@ -36,7 +36,7 @@ from warden.ml import alert_model as am
 from warden.models.alerts import Alert
 from warden.models.facts import AlertFacts
 from warden.models.triage import HostAnswers, SolvedCase, TriageVerdict
-from warden.models.web_reading import WebAnswers, WebSecondLook
+from warden.models.web_reading import WebAnswers
 from warden.models.web_request import WebRequest
 from warden.paths import get_paths
 from warden.web import value_model
@@ -594,7 +594,7 @@ def _install_web_model() -> None:
 
 
 class _WebModel(_Model):
-    """Both web readers say ``word``; anything else answers as before."""
+    """The web reader says ``word``; anything else answers as before."""
 
     def __init__(self, word: str) -> None:
         super().__init__()
@@ -605,10 +605,6 @@ class _WebModel(_Model):
             self.asked.append(schema.__name__)
             words = {"payload": "normal_app_data", "kind": "none", "verdict": self.word}
             return json.dumps(words), 1
-        if schema is WebSecondLook:
-            self.asked.append(schema.__name__)
-            said = {"value": SECRET, "what_it_would_do": SECRET, "verdict": self.word}
-            return json.dumps(said), 1
         return super().__call__(route, messages, schema)
 
 
