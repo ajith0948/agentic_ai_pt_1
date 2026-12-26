@@ -75,7 +75,7 @@ flowchart LR
 | Agents | `warden.agents` | graph nodes (§5) | 3 nodes use LLMs |
 | Graph | `warden.graph` | graph builder, runner, checkpointer | — |
 | Governance | `warden.governance` | policy engine, evidence score, approvals (Ed25519), ledger, replay | No |
-| Interfaces | `warden.cli`, `warden.ui` | Typer CLI, Streamlit app | No |
+| Interfaces | `warden.cli`, `warden.console`, `warden.ui` | Typer CLI, web dashboard (§12.9), older Streamlit app | No |
 | Evaluation | `warden.eval`, `warden.baselines` | bench builder, injection generator, harness, metrics, reports, OpenSec adapter | Via graph |
 
 ---
@@ -1112,6 +1112,22 @@ Wired into the UI as `components._pending_alerts_section` (Overview's Dashboard 
 **Pages.** Each page shows every suite, `real_alerts` first, marked real-world or not. Overview shows all methods and titles `real_alerts` as the headline; the other pages show their own methods (`rule`; `agents` and `triage`; `ml` and `novelty`; `hybrid` and `combined`). `real_alerts` and `windows`: right answers out of all alerts, F1 and missed-attack rate, decided and strict, each with its 95% interval, plus coverage; a sampled method is followed by the reference rows on its own alerts, and `real_alerts` ends with its three reference rows. `real_web`, `ait_santos` and `ait_rm`: step coverage and benign load as counts only, never a score (FR-EV2-09); the two-reviewer sample of `real_web` is shown as counts on Overview and Combined Decision. `dev` numbers sit in a collapsed block labelled as development numbers. A missing run is `not run` and an undefined metric `n/a`, never zero. The summary's warnings are shown on every page, and each page explains the terms in plain English.
 
 **Safety and isolation, tested.** Text from the summary reaches only `st.dataframe` and `st.code`, which interpret no markup; `demo_view.py` uses no `unsafe_allow_html`. `tests/unit/test_demo_isolation.py` holds the import and call allowlists of `app.py`, `demo_view.py` and `results_data.py` and checks in a clean interpreter that no live module or provider SDK is loaded. `tests/unit/test_no_synthetic_results.py` checks that nothing under `ui/` or `eval/bench_v2/` imports a synthetic fixture and that `results_data` is the only dashboard module that reads a file (FR-RWD-01). `tests/integration/test_demo_ui.py` drives the pages under `AppTest` over a summary built in `tmp_path`.
+
+### 12.9 Web dashboard (`warden.console`, `warden dashboard`)
+
+The dashboard for daily use: seven pages (Dashboard, Threats, Incidents, Risk, Accuracy, Live status, Logs) in plain HTML, CSS and JavaScript, served by Python's own `http.server`. No new dependency, nothing loaded from the internet, no model is called. The Streamlit results dashboard (§12.8) stays as it is.
+
+**Data (`collect.py`, contracts in `models/console.py`).** Read only. Two kinds of run: `own`, a finished shadow run (`data/shadow/<run>/shadow_report.json` and its event store, §17.9), and `public-test`, the recorded answers of the sealed tests (§17.13 third web test, §17.14) with their alerts. Only a listed run can be read, so a name from the browser never becomes a path. An alert without an answer, or a run made without `--agents`, is `person`, never harmless. Accuracy is shown only where the truth is known: the "blocked by a firewall" recording (`modsec30`) has no truth, and `puyang` is left out because WARDEN learned from the same data. The Accuracy page lists every sealed test, the bad ones too.
+
+**What each layer said.** `rules` is `attack` when a known sign or counting decided, else nothing: silent rules prove nothing. In an own run the agents get a vote only if the reader was asked, because `ShadowGuess.team` repeats the final answer otherwise. The kind of a web attack comes from WARDEN's own fixed words in `why`.
+
+**Score (`scoring.py`).** Harmless 0, needs a person 50, attack 40 plus 20 for each layer that says attack by itself. Priority: critical 100, high 80, medium 50, low below. It sorts what a person sees first and nothing else; it is not the rule risk of §17.4. Attacks and unanswered alerts of one system without a gap of more than an hour are one incident; web requests without a time are grouped by source and kind.
+
+**The only thing it writes** is `data/shadow/console/status.json`: a person marks an incident open, in progress or resolved. This changes no answer and teaches WARDEN nothing. A broken file is an error and is not overwritten.
+
+**Safety (`server.py`).** It has no login, so it listens on 127.0.0.1 only and refuses any `Host` that is not its own address (DNS rebinding). A change needs the header `X-Warden: 1` and, when there is an `Origin`, our own. A fixed list of four files is served. The content policy allows this server only and no inline script or style. Log text is attacker text: it is cut, stripped of control and direction characters, sent as JSON and put on the page only as text; exported cells that start like a formula are defused. Errors name the kind of error and quote nothing. Tests: `tests/security/test_console_server.py`, `tests/unit/test_console_collect.py`.
+
+**Health (`health.py`).** Rules, expert signs, audit log, Ollama with its models and both ML models, each really checked at most every 30 seconds; processor and memory load come from Windows (elsewhere: not available).
 
 ---
 

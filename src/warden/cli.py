@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import webbrowser
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
@@ -447,6 +448,30 @@ def ui() -> None:
     )
     if result.returncode != 0:
         raise typer.Exit(code=result.returncode)
+
+
+@app.command()
+def dashboard(
+    port: int = typer.Option(8765, "--port", min=1024, max=65535),
+    browser: bool = typer.Option(True, "--browser/--no-browser", help="Open it in the browser."),
+) -> None:
+    """Open the web dashboard. Only this computer can reach it."""
+    from warden.console.server import ConsoleServer
+
+    try:
+        server = ConsoleServer(port)
+    except OSError:
+        typer.echo(f"dashboard: port {port} is in use; try --port {port % 65535 + 1}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(f"WARDEN dashboard: {server.url}  (stop it with Ctrl+C)")
+    if browser:
+        webbrowser.open(server.url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        typer.echo("dashboard stopped")
+    finally:
+        server.server_close()
 
 
 @data_app.command("download")

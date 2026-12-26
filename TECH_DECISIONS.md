@@ -450,6 +450,12 @@ The chosen rule finds more attacks than ML at about the same number of false ala
 
 **Rejected:** low and medium expert rules as clues, learning from everything in whole-computer attack recordings (both cost harmless alerts), a separate ML for servers (too little labelled material).
 
+### ADR-034 — A web dashboard of our own, without a framework
+- **Decision:** `warden dashboard` serves plain HTML, CSS and JavaScript from Python's `http.server` on 127.0.0.1 (ARCHITECTURE §12.9). Streamlit stays for the older results pages.
+- **Why:** The user wants a security-centre look (cards, dials, lists, details beside the list) that Streamlit does not give. Log text comes from attackers, so a page with a strict content policy and no foreign code is easier to trust than a front-end framework with its packages. It adds no dependency and works without internet.
+- **Not done, on purpose:** no world map, because placing addresses needs a location database and most addresses in the recordings are private or made up (a map of MITRE ATT&CK steps takes its place); no users or logins, because only this computer can open it; no blocking of anything, because all response actions are practice only.
+- **Price:** the charts are our own code, about 200 lines.
+
 ## 4. Key external data sources
 
 | Source | Access | Version to pin |

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import socket
 import sys
 from pathlib import Path
 
@@ -49,6 +50,7 @@ COMMANDS = (
     "detect",
     "replay",
     "ui",
+    "dashboard",
     "data",
     "kb",
     "eval",
@@ -747,3 +749,13 @@ def test_keys_new_writes_private_key_outside_repo_and_public_key_to_config(
     assert (temp_paths.approver_key_dir / "demo.key").exists()
     assert (temp_paths.config / "approvers" / "demo.pub").exists()
     assert not (temp_paths.config / "approvers" / "demo.key").exists()
+
+
+def test_dashboard_says_when_its_port_is_taken() -> None:
+    with socket.socket() as taken:
+        taken.bind(("127.0.0.1", 0))
+        taken.listen()
+        port = str(taken.getsockname()[1])
+        result = CliRunner().invoke(app, ["dashboard", "--no-browser", "--port", port])
+    assert result.exit_code == 1
+    assert "is in use" in result.output

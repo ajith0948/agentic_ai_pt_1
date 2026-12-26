@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WARDEN</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 2l8 3v6c0 5-3.4 9-8 11-4.6-2-8-6-8-11V5z' fill='%23338ced'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<aside class="side">
+  <div class="brand"><span id="logo"></span><div><b>WARDEN</b><small>AI security analyst</small></div></div>
+  <nav id="nav" aria-label="Pages"></nav>
+  <div class="local"><span class="dot good"></span><div><b>Runs on this computer</b><small>Nothing is sent out</small></div></div>
+</aside>
+<div class="body">
+  <header class="top">
+    <div><h1 id="title">WARDEN</h1><p id="crumb"></p></div>
+    <div class="filters">
+      <label>Data <select id="run"></select></label>
+      <label>Logs <select id="kind">
+        <option value="all">All logs</option><option value="web">Web requests</option>
+        <option value="windows">Windows logs</option><option value="servers">Server logs</option>
+      </select></label>
+    </div>
+  </header>
+  <p id="banner" class="banner" hidden></p>
+  <main id="page" tabindex="-1"><p class="empty">Loading…</p></main>
+</div>
+<dialog id="detail" aria-labelledby="detail-title"></dialog>
+<div id="tip" role="status" hidden></div>
+<script src="/charts.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

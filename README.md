@@ -140,7 +140,8 @@ The table below describes the frozen system.
 | Multi-agent investigation | Built and measured on a 4B local model. On 200 real alerts it answered 82 and was right on 77. It never closes an alert, and it is not proven to add to ML. |
 | Combined decision | Built and measured. Real alerts: right on 59 of the 66 it answered (of 200). Windows: 132 of 138 (of 244). It gives almost the same answers as ML alone. |
 | WARDEN-Bench v2 | Five suites built from real or recorded data, frozen before the test. Measured facts in [docs/BENCH_V2_DATA_FINDINGS.md](docs/BENCH_V2_DATA_FINDINGS.md). |
-| Results dashboard (`warden ui`) | Shows the measured results only. |
+| Web dashboard (`warden dashboard`) | Shows your own checked logs, or the final test on public recordings. Only this computer can open it (ARCHITECTURE §12.9). |
+| Older results dashboard (`warden ui`) | Shows the measured results only. |
 | Still open | More Windows rules, the two-person review of web server alerts, a shadow run on your own logs (`warden shadow run --logs DIR --agents`), and slow password guessing from many addresses. |
 
 ## 5. Targets
@@ -250,7 +251,8 @@ uv run warden detect                      # rules and thresholds → alerts
 uv run warden triage --alert-id <id>      # triage one alert end to end
 uv run warden shadow run --logs DIR --agents   # your own logs: a best guess per alert, for a person
 uv run warden shadow learn --run ID --sheet FILE   # keep that person's answers for the same pattern
-uv run warden ui                          # results dashboard
+uv run warden dashboard                   # web dashboard: threats, incidents, risk, accuracy, live status
+uv run warden ui                          # older dashboard: tables of the earlier benchmark
 uv run warden ledger verify               # check the audit hash chain
 ```
 

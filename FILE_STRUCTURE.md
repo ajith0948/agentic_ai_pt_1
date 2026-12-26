@@ -591,6 +591,13 @@ src/warden/
 config/host_signals.json                  # public expert rules for Windows events, made by scripts/build_host_signals.py
 prompts/host_team_reader.md               # the quarantined reader of Windows and server events
 src/warden/
+├── console/collect.py                    # stored runs → what the web dashboard shows
+├── console/scoring.py                    # what a person should look at first
+├── console/status.py                     # incident statuses set by a person
+├── console/health.py                     # is each part ready; processor and memory load
+├── console/server.py                     # the dashboard's server, this computer only
+├── console/static/                       # the page: index.html, app.css, charts.js, app.js
+├── models/console.py                     # contracts of the dashboard
 ├── hosts/signins.py                      # sign-ins judged by counting
 ├── hosts/expert_signs.py                 # run the expert rules on an alert's events
 ├── hosts/event_model.py                  # the ML model for Windows events: train, score, save, load
